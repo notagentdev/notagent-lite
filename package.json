@@ -1,0 +1,32 @@
+{
+	"name": "better-pi",
+	"version": "0.1.0",
+	"description": "A minimal terminal coding agent, compatible with pi extensions",
+	"license": "MIT",
+	"type": "module",
+	"bin": {
+		"bpi": "dist/cli.js"
+	},
+	"files": [
+		"dist",
+		"README.md",
+		"LICENSE"
+	],
+	"engines": {
+		"node": ">=22.19.0"
+	},
+	"scripts": {
+		"dev": "node src/cli.ts",
+		"build": "tsc -p tsconfig.build.json",
+		"typecheck": "tsc --noEmit",
+		"lint": "biome check .",
+		"format": "biome check --write .",
+		"test": "vitest run"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.6.9",
+		"@types/node": "22.19.19",
+		"typescript": "7.0.2",
+		"vitest": "5.1.1"
+	}
+}
