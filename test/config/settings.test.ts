@@ -245,3 +245,39 @@ it("honors a trusted project override for automatic session naming", async () =>
 	const trusted = await SettingsManager.create(cwd, agent, { projectTrusted: true });
 	expect(trusted.getAutoSessionName()).toBe(false);
 });
+
+it("defaults to bounded saved history and automatic unfocused notifications", () => {
+	const manager = SettingsManager.inMemory();
+	expect(manager.getHistorySettings()).toEqual({ persistence: "save-all", maxBytes: 1024 * 1024 });
+	expect(manager.getNotificationSettings()).toEqual({ enabled: true, method: "auto", condition: "unfocused" });
+});
+
+it("saves both switches and preserves the accompanying method, condition and history limit", async () => {
+	await writeFile(
+		global,
+		JSON.stringify({
+			history: { maxBytes: 2048 },
+			notifications: { method: "osc777", condition: "always" },
+		}),
+	);
+	const manager = await SettingsManager.create(cwd, agent);
+	manager.setHistoryPersistence("none");
+	manager.setNotificationsEnabled(false);
+	await manager.flush();
+	const reloaded = await SettingsManager.create(cwd, agent);
+	expect(reloaded.getHistorySettings()).toEqual({ persistence: "none", maxBytes: 2048 });
+	expect(reloaded.getNotificationSettings()).toEqual({ enabled: false, method: "osc777", condition: "always" });
+});
+
+it.each([
+	{ history: { persistence: "sometimes" } },
+	{ history: { maxBytes: -1 } },
+	{ history: { maxBytes: 0.5 } },
+	{ notifications: { enabled: "yes" } },
+	{ notifications: { method: "voice" } },
+	{ notifications: { condition: "focused" } },
+])("rejects invalid history and notification settings (%#)", async (invalid) => {
+	await writeFile(global, JSON.stringify(invalid));
+	const manager = await SettingsManager.create(cwd, agent);
+	expect(manager.drainErrors()).toEqual([expect.objectContaining({ scope: "global", path: global })]);
+});

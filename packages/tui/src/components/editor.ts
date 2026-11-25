@@ -474,6 +474,12 @@ export class Editor implements Component, Focusable {
 		}
 	}
 
+	setHistory(entries: readonly string[]): void {
+		this.exitHistoryBrowsing();
+		this.history = [];
+		for (const text of entries) this.addToHistory(text);
+	}
+
 	private isEditorEmpty(): boolean {
 		return this.state.lines.length === 1 && this.state.lines[0] === "";
 	}

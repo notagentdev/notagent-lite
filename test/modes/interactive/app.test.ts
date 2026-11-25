@@ -6,7 +6,6 @@ import { Text, TuiAltScreen, TuiMainScreen } from "@notagent-lite/tui";
 import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
 import { defineTool } from "../../../src/extensions/index.ts";
-import { TerminalSession } from "../../../src/modes/interactive/terminal-session.ts";
 import { deferred, fixture } from "../../core/fixture.ts";
 import { RecordingTerminal, start } from "./harness.ts";
 
@@ -578,23 +577,7 @@ it.each([
 	expect(await ui.closed).toBe(code);
 	expect(signals.eventNames()).toEqual([]);
 	expect(ui.terminal.output).toContain("drain");
-	expect(ui.terminal.output.slice(-2)).toEqual(["stop", "show"]);
-});
-
-it.each([
-	["darwin", "/tmp/O'Neil/$project/chat.jsonl", "'/tmp/O'\\''Neil/$project/chat.jsonl'"],
-	["win32", "C:\\Users\\O'Neil\\$project\\chat.jsonl", "'C:\\Users\\O''Neil\\$project\\chat.jsonl'"],
-] as const)("prints a shell-literal resume hint on %s", async (platform, path, literal) => {
-	const terminal = new RecordingTerminal();
-	terminal.columns = 120;
-	const session = new TerminalSession({
-		tui: new TuiAltScreen(terminal),
-		signal: new AbortController().signal,
-		onStart: () => undefined,
-		onStop: () => undefined,
-	});
-	await session.showResumeHint(path, platform);
-	expect(terminal.output.join("")).toContain(`notagent-lite --session ${literal}`);
+	expect(ui.terminal.output.slice(-3)).toEqual(["stop", "\x1b[23;0t", "show"]);
 });
 
 it("renders pending write and read-only edit previews before tools execute", async () => {

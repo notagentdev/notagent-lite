@@ -83,6 +83,18 @@ Two renderer modes exist; **`regular` is the default** (`settings_manager.rs:162
 
 pi-tui's `TuiMainScreen` corresponds to regular mode; implement regular mode first.
 
+The notagent-lite owner chose focus reporting for both render modes. Enable it while the
+interactive renderer owns the terminal. Consume focus events before dispatching input, and disable
+reporting at teardown and before suspending or handing the terminal to another program. Notifications
+use this focus state by default.
+
+The notagent-lite owner chose the terminal title `<session name> · <directory name>`. Use the same
+name as the footer, including the first-prompt fallback while generation is pending, and use
+`notagent-lite` until there is a name. While an agent run is active, prefix the title with `◐ ` and
+`◑ ` on alternating seconds. An extension title overrides the whole title. Sanitize titles and
+write them outside synchronized render frames. Restore the terminal's saved title when releasing
+the terminal.
+
 ### 1.2 Region order (top to bottom)
 
 Defined in `interactive_mode.rs:1615-1628` (regular) and `1571-1582` (fullscreen dock):

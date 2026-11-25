@@ -38,6 +38,8 @@ export interface EditorComponent extends Component {
 
 	/** Add text to history for up/down navigation */
 	addToHistory?(text: string): void;
+	/** Replace history with entries ordered oldest to newest. */
+	setHistory?(entries: readonly string[]): void;
 
 	// =========================================================================
 	// Advanced text manipulation (optional)

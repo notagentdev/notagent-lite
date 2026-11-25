@@ -47,6 +47,12 @@ const timeout: Validator = (value) =>
 
 const fields = {
 	$schema: string,
+	history: shape({ persistence: oneOf("save-all", "none"), maxBytes: tokenCount }),
+	notifications: shape({
+		enabled: boolean,
+		method: oneOf("auto", "osc9", "osc777", "bel"),
+		condition: oneOf("unfocused", "always"),
+	}),
 	defaultProvider: string,
 	defaultModel: string,
 	defaultThinkingLevel: thinking,

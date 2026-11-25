@@ -127,7 +127,7 @@ it.each(["built-in", "extension"] as const)(
 		}
 		await ui.see("Other workspace history");
 		await ui.see("Resume chose the incoming file theme");
-		await vi.waitFor(() => expect(ui.terminal.output).toContain("title notagent-lite"));
+		await vi.waitFor(() => expect(ui.terminal.output).toContain("title Other workspace · new workspace"));
 		expect(ui.screen()).not.toMatch(
 			/Old workspace status|Old workspace header|Draft placed by old extension|Unsubmitted old draft/,
 		);

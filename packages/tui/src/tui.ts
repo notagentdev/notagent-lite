@@ -20,7 +20,14 @@ import {
 	setCellDimensions,
 	stripImageSequences,
 } from "./terminal-image.ts";
-import { extractSegments, normalizeTerminalOutput, sliceByColumn, sliceWithWidth, visibleWidth } from "./utils.ts";
+import {
+	extractSegments,
+	normalizeTerminalOutput,
+	sliceByColumn,
+	sliceWithWidth,
+	stripTerminalSequences,
+	visibleWidth,
+} from "./utils.ts";
 
 /**
  * Component interface - all components must implement this
@@ -709,6 +716,11 @@ export abstract class TuiBase extends Container implements TUI {
 	private pendingTerminalColorQueries: PendingTerminalColorQuery[] = [];
 	private terminalColorSchemeListeners = new Set<(scheme: TerminalColorScheme) => void>();
 	private terminalColorSchemeNotificationsEnabled = false;
+	private terminalFocusReporting = false;
+	private terminalFocusListener?: (focused: boolean) => void;
+	private windowTitle?: string;
+	private pendingWindowTitle?: string;
+	private windowTitleScheduled = false;
 	/** Directory for debug/crash logs. When undefined, debug logging is disabled and crash dumps fall back to the OS temp directory. */
 	protected readonly logDirectory: string | undefined;
 
@@ -745,12 +757,12 @@ export abstract class TuiBase extends Container implements TUI {
 
 	/** Mode resets written before the terminal's own resets when the process exits without stop(). */
 	protected getExitRestorePrefix(): string {
-		return `${this.terminalColorSchemeNotificationsEnabled ? "\x1b[?2031l" : ""}\x1b[?25h`;
+		return `${this.terminalColorSchemeNotificationsEnabled ? "\x1b[?2031l" : ""}${this.terminalFocusReporting ? "\x1b[?1004l" : ""}\x1b[?25h`;
 	}
 
 	/** Mode resets written after the terminal's own resets when the process exits without stop(). */
 	protected getExitRestoreSuffix(): string {
-		return "";
+		return this.windowTitle === undefined ? "" : "\x1b[23;0t";
 	}
 
 	/**
@@ -1149,6 +1161,7 @@ export abstract class TuiBase extends Container implements TUI {
 		if (this.terminalColorSchemeNotificationsEnabled) {
 			this.terminal.write("\x1b[?2031h");
 		}
+		if (this.terminalFocusReporting) this.terminal.write("\x1b[?1004h");
 		this.queryCellSize();
 		this.requestRender();
 	}
@@ -1179,6 +1192,39 @@ export abstract class TuiBase extends Container implements TUI {
 		if (!this.stopped) {
 			this.terminal.write(enabled ? "\x1b[?2031h" : "\x1b[?2031l");
 		}
+	}
+
+	setTerminalFocusReporting(enabled: boolean): void {
+		if (this.terminalFocusReporting === enabled) return;
+		this.terminalFocusReporting = enabled;
+		if (this.ownsTerminal) this.terminal.write(enabled ? "\x1b[?1004h" : "\x1b[?1004l");
+	}
+
+	onTerminalFocusChange(listener: (focused: boolean) => void): void {
+		this.terminalFocusListener = listener;
+	}
+
+	protected terminalFocusChanged(focused: boolean): void {
+		this.terminalFocusListener?.(focused);
+	}
+
+	setWindowTitle(title: string): void {
+		if (!this.ownsTerminal || this.stopped) return;
+		const nextTitle = sanitizeWindowTitle(title);
+		if (nextTitle === (this.pendingWindowTitle ?? this.windowTitle)) return;
+		this.pendingWindowTitle = nextTitle;
+		if (this.windowTitleScheduled) return;
+		this.windowTitleScheduled = true;
+		// Component rendering may call into a host. Defer the title write until its frame has been queued.
+		queueMicrotask(() => {
+			this.windowTitleScheduled = false;
+			const next = this.pendingWindowTitle;
+			this.pendingWindowTitle = undefined;
+			if (this.stopped || next === undefined || next === this.windowTitle) return;
+			if (this.windowTitle === undefined) this.terminal.write("\x1b[22;0t");
+			this.windowTitle = next;
+			this.terminal.setTitle(next);
+		});
 	}
 
 	setSuspendSignalHandler(handler: (() => void) | undefined): void {
@@ -1214,17 +1260,26 @@ export abstract class TuiBase extends Container implements TUI {
 		this.forceRender = false;
 		process.off("exit", this.exitRestoreHandler);
 		this.cancelRenderTimer();
-		if (this.terminalColorSchemeNotificationsEnabled) {
-			this.terminal.write("\x1b[?2031l");
+		try {
+			if (this.terminalColorSchemeNotificationsEnabled) this.terminal.write("\x1b[?2031l");
+			if (this.terminalFocusReporting) this.terminal.write("\x1b[?1004l");
+			this.beforeTerminalStop(options);
+			this.terminal.showCursor();
+			this.terminal.stop();
+			this.afterTerminalStop(options);
+		} finally {
+			this.pendingWindowTitle = undefined;
+			try {
+				if (this.windowTitle !== undefined) {
+					this.windowTitle = undefined;
+					this.terminal.write("\x1b[23;0t");
+				}
+			} finally {
+				// Keep catching SIGTSTP until terminal restoration has been attempted.
+				this.ownsTerminal = false;
+				this.updateSuspendSignalListener();
+			}
 		}
-		this.beforeTerminalStop(options);
-		this.terminal.showCursor();
-		this.terminal.stop();
-		this.afterTerminalStop(options);
-		// Last, so a SIGTSTP during the restore above is caught (and dropped when the listener
-		// goes) instead of stopping the process with the terminal half restored.
-		this.ownsTerminal = false;
-		this.updateSuspendSignalListener();
 	}
 
 	renderNow(force = false): void {
@@ -1315,6 +1370,10 @@ export abstract class TuiBase extends Container implements TUI {
 	}
 
 	private handleTerminalInput(data: string): void {
+		if (data === "\x1b[I" || data === "\x1b[O") {
+			this.terminalFocusChanged(data === "\x1b[I");
+			return;
+		}
 		if (this.consumeTerminalColorResponse(data)) {
 			return;
 		}
@@ -1796,4 +1855,18 @@ export abstract class TuiBase extends Container implements TUI {
 			this.terminal.write(TERMINAL_COLOR_QUERY);
 		});
 	}
+}
+
+function sanitizeWindowTitle(title: string): string {
+	const normalized = stripTerminalSequences(title)
+		.replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}]/gu, "")
+		.replace(/[\p{Cc}--\p{White_Space}]/gv, "")
+		.replace(/\p{White_Space}+/gu, " ")
+		.trim();
+	const visible = [...normalized].slice(0, 240).join("").trimEnd();
+	if (!process.env.STY) return visible;
+	return visible
+		.replaceAll("◐", "(")
+		.replaceAll("◑", ")")
+		.replace(/[^ -~]/gu, "?");
 }

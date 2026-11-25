@@ -22,6 +22,7 @@ export interface InteractiveModeOptions {
 	themes?: () => readonly Theme[];
 	themePaths?: readonly string[] | ((cwd: string) => readonly string[]);
 	agentDir?: string;
+	env?: NodeJS.ProcessEnv;
 	hooks?: () => readonly HookDeclaration[];
 	hookDiagnostics?: readonly HookLoadDiagnostic[] | (() => readonly HookLoadDiagnostic[]);
 	startupEvents?: readonly RuntimeEvent[];

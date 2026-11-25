@@ -45,19 +45,37 @@ export function wrappedText(text: string): RegExp {
 
 export async function start(
 	runtime: SessionRuntime,
-	options: InteractiveModeOptions & { testSessionNaming?: boolean } = {},
+	options: InteractiveModeOptions & {
+		testSessionNaming?: boolean;
+		testHistory?: boolean;
+		testNotifications?: boolean;
+	} = {},
 	waitTimeoutMs?: number,
 ) {
-	const { testSessionNaming, ...appOptions } = options;
-	if (!testSessionNaming) {
+	const { testSessionNaming, testHistory, testNotifications, ...appOptions } = options;
+	const seen = new Set<SettingsManager>();
+	const configure = () => {
 		const manager = runtime.settingsManager;
 		if (!(manager instanceof SettingsManager)) throw new Error("Interactive test requires a SettingsManager");
-		manager.applyOverrides({ autoSessionName: false });
-	}
+		if (seen.has(manager)) return;
+		seen.add(manager);
+		manager.applyOverrides({
+			...(!testSessionNaming && { autoSessionName: false }),
+			...(!testHistory && { history: { persistence: "none" } }),
+			...(!testNotifications && { notifications: { enabled: false } }),
+		});
+	};
+	configure();
+	const unsubscribe = runtime.subscribe(configure);
 	const terminal = options.terminal instanceof RecordingTerminal ? options.terminal : new RecordingTerminal();
 	terminal.columns = 110;
-	const app = new InteractiveApp(runtime, { terminal, readKeybindings: () => undefined, ...appOptions });
-	const closed = app.run();
+	const app = new InteractiveApp(runtime, {
+		agentDir: runtime.sessionManager.getCwd(),
+		readKeybindings: () => undefined,
+		...appOptions,
+		terminal: appOptions.terminal ?? terminal,
+	});
+	const closed = app.run().finally(unsubscribe);
 	const screen = () => {
 		app.tui.renderNow();
 		const lines = app.tui instanceof TuiAltScreen ? app.tui.getScreenLines() : app.tui.render(terminal.columns);
@@ -86,7 +104,7 @@ export async function start(
 			terminal.enter("/quit");
 			expect(await closed).toBe(0);
 			expect(terminal.output).toContain("drain");
-			expect(terminal.output.slice(-3)).toContain("stop");
+			expect(terminal.output.slice(-4)).toContain("stop");
 			expect(terminal.output.at(-1)).toBe("show");
 		},
 	};

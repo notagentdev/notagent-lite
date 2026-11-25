@@ -15,7 +15,9 @@ import type {
 	CompactionModelOverride,
 	DefaultProjectTrust,
 	FullscreenExitOutput,
+	HistorySettings,
 	MermaidRenderingMode,
+	NotificationSettings,
 	PackageSource,
 	QuietStartup,
 	SessionShareDestination,
@@ -592,6 +594,22 @@ export class SettingsManager implements SettingsManagerContract {
 
 	getTuiMode(): TuiMode {
 		return this.settings.tuiMode === "regular" ? "regular" : "fullscreen";
+	}
+
+	getHistorySettings(): HistorySettings {
+		return { persistence: "save-all", maxBytes: 1024 * 1024, ...this.settings.history };
+	}
+
+	setHistoryPersistence(persistence: HistorySettings["persistence"]): void {
+		this.update("global", { history: { persistence } });
+	}
+
+	getNotificationSettings(): NotificationSettings {
+		return { enabled: true, method: "auto", condition: "unfocused", ...this.settings.notifications };
+	}
+
+	setNotificationsEnabled(enabled: boolean): void {
+		this.update("global", { notifications: { enabled } });
 	}
 
 	getFullscreenExitOutput(): FullscreenExitOutput {

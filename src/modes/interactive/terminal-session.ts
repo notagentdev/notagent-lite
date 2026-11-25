@@ -1,6 +1,4 @@
-import { Text, type TuiAltScreen, TuiMainScreen } from "@notagent-lite/tui";
-
-import { shellLiteral } from "../../process/index.ts";
+import type { TuiAltScreen, TuiMainScreen } from "@notagent-lite/tui";
 
 export type InteractiveRenderer = TuiAltScreen | TuiMainScreen;
 
@@ -57,17 +55,6 @@ export class TerminalSession {
 
 	async waitForHandoff(): Promise<void> {
 		await this.handoff;
-	}
-
-	async showResumeHint(path: string, platform?: NodeJS.Platform): Promise<void> {
-		const tui = new TuiMainScreen(this.options.tui.terminal);
-		tui.addChild(new Text(`Resume this session with notagent-lite --session ${shellLiteral(path, platform)}`));
-		try {
-			tui.start();
-			tui.renderNow();
-		} finally {
-			await release(tui, true);
-		}
 	}
 }
 

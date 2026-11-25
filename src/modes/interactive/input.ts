@@ -1,32 +1,27 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { type EditorComponent, getNativeClipboard } from "@notagent-lite/tui";
-import type { QueuedInput, SessionRuntime } from "../../core/index.ts";
+import type { QueuedInput } from "../../core/index.ts";
 import type { AppKeybinding } from "../../ui/index.ts";
 import { type AppKeybindingsManager, CustomEditor, type ExternalEditResult } from "../../ui/index.ts";
 import { imageAttachment, resolveAttachments } from "./attachments.ts";
-import type { Notices } from "./notices.ts";
+import { createPromptHistory, type PromptHistoryHost } from "./prompt-history.ts";
 
-interface InputHost {
-	runtime: SessionRuntime;
+interface InputHost extends PromptHistoryHost {
 	keys: AppKeybindingsManager;
-	editor(): EditorComponent;
 	command(text: string): Promise<void> | undefined;
 	nameSession(text: string): void;
 	shell(text: string): Promise<void>;
 	edit(text: string): Promise<ExternalEditResult>;
 	quit(): void;
 	suspend(): Promise<void>;
-	changed(): void;
-	notices: Notices;
 	toggleExpanded(): void;
 	toggleThinking(): void;
-	signal: AbortSignal;
 	pasteImage?(): Promise<ImageContent | undefined>;
 }
 
 export function createInput(host: InputHost) {
 	const { runtime } = host;
-	const history: string[] = [];
+	const history = createPromptHistory(host);
 	let attachments: ImageContent[] = [];
 	let escapeAt = Number.NEGATIVE_INFINITY;
 	let clearAt = Number.NEGATIVE_INFINITY;
@@ -61,11 +56,7 @@ export function createInput(host: InputHost) {
 		if (!text && !attachments.length) return;
 		const editor = host.editor();
 		editor.setText("");
-		if (text && history.at(-1) !== text) {
-			history.push(text);
-			if (history.length > 100) history.shift();
-			editor.addToHistory?.(text);
-		}
+		if (text) history.record(text, editor);
 		const images = attachments;
 		attachments = [];
 		const signal = AbortSignal.any([generation.signal, host.signal]);
@@ -215,6 +206,7 @@ export function createInput(host: InputHost) {
 	};
 	const pasteImage = () => launch(paste);
 	return {
+		history,
 		reset(preserveDraft: boolean) {
 			generation.abort();
 			generation = new AbortController();
@@ -244,7 +236,7 @@ export function createInput(host: InputHost) {
 		bind(editor: EditorComponent) {
 			editor.onSubmit = (text) => submit(text, "steer");
 			editor.onChange = host.changed;
-			for (const line of history) editor.addToHistory?.(line);
+			history.populate(editor);
 			if (editor instanceof CustomEditor) {
 				for (const [action, handler] of Object.entries(actions)) {
 					if (isAction(action) && handler) editor.onAction(action, handler);

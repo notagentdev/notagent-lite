@@ -44,6 +44,7 @@ interface CommandHost {
 	copyText(text: string): Promise<void>;
 	previewTheme(name: string): void;
 	toggleThinking(hide: boolean): void;
+	reloadHistory(): void;
 	signal: AbortSignal;
 	projectTrust?: InteractiveProjectTrust;
 }
@@ -289,6 +290,18 @@ export function createCommands(host: CommandHost) {
 							label: "Automatic session names",
 							value: manager.getAutoSessionName(),
 						},
+						{
+							kind: "boolean",
+							id: "prompt-history",
+							label: "Save prompt history",
+							value: manager.getHistorySettings().persistence === "save-all",
+						},
+						{
+							kind: "boolean",
+							id: "notifications",
+							label: "Terminal notifications",
+							value: manager.getNotificationSettings().enabled,
+						},
 						{ kind: "boolean", id: "thinking", label: "Hide thinking blocks", value: manager.getHideThinkingBlock() },
 						{
 							kind: "boolean",
@@ -333,6 +346,13 @@ export function createCommands(host: CommandHost) {
 							case "autoSessionName":
 								manager.setAutoSessionName(value === true);
 								if (value !== true) runtime.cancelSessionTitle();
+								break;
+							case "prompt-history":
+								manager.setHistoryPersistence(value === true ? "save-all" : "none");
+								host.reloadHistory();
+								break;
+							case "notifications":
+								manager.setNotificationsEnabled(value === true);
 								break;
 							case "thinking":
 								host.toggleThinking(value === true);

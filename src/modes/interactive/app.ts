@@ -53,11 +53,13 @@ import { watchGitBranch } from "./git-branch.ts";
 import type { InteractiveModeOptions } from "./index.ts";
 import { createInput } from "./input.ts";
 import { errorText, Notices } from "./notices.ts";
+import { completionMessage, notificationSequence } from "./notifications.ts";
 import { copyText, editExternally } from "./platform.ts";
 import { ShellPreview } from "./shell-preview.ts";
 import { TerminalSession } from "./terminal-session.ts";
 import { Themes } from "./themes.ts";
 import { TranscriptFeed } from "./transcript-feed.ts";
+import { WindowTitle } from "./window-title.ts";
 import { WorkingStatus } from "./working-status.ts";
 
 const ANTHROPIC_SUBSCRIPTION_AUTH_WARNING =
@@ -126,7 +128,8 @@ export class InteractiveApp {
 	private startupDiagnostics = true;
 	private anthropicWarningShown = false;
 	private anthropicWarningCheck?: { model: SessionRuntime["model"]; enabled: boolean };
-	private title?: string;
+	private readonly windowTitle: WindowTitle;
+	private runResponse = "";
 
 	constructor(runtime: SessionRuntime, options: InteractiveModeOptions = {}) {
 		this.runtime = runtime;
@@ -158,6 +161,10 @@ export class InteractiveApp {
 					})
 				: new TuiMainScreen(terminal, settings.getShowHardwareCursor());
 		this.tui.setClearOnShrink(settings.getClearOnShrink());
+		this.windowTitle = new WindowTitle(
+			(title) => this.tui.setWindowTitle(title),
+			() => ({ name: this.sessionName, cwd: this.session.getCwd() }),
+		);
 
 		this.themes = new Themes(settings, options.themes);
 		this.theme = this.themes.selected(settings) ?? this.themes.fallback();
@@ -176,11 +183,16 @@ export class InteractiveApp {
 			signal: this.lifetime.signal,
 			onStart: () => {
 				this.programStatus = "";
-				if (this.title !== undefined) this.tui.terminal.setTitle(this.title);
+				this.scheduler.setBlinkAllowed(this.focused && !this.dialogs.active);
+				this.windowTitle.start();
 				this.scheduler.start();
 				this.changed();
 			},
-			onStop: () => this.scheduler.stop(),
+			onStop: () => {
+				this.focused = true;
+				this.windowTitle.stop();
+				this.scheduler.stop();
+			},
 		});
 		const host = this;
 		const hints = createKeybindingHints(
@@ -253,7 +265,16 @@ export class InteractiveApp {
 		});
 		this.working = new WorkingStatus(this.status, this.scheduler);
 		this.footer = new Footer(this.theme, this.footerState());
-		this.dialogs = new Dialogs(this.tui, () => this.changed());
+		this.dialogs = new Dialogs(
+			this.tui,
+			() => this.changed(),
+			(blocked) => {
+				if (this.runtime.isStreaming) {
+					const label = blocked?.kind === "permission" ? "Approval requested" : "Question";
+					this.notifyTerminal(blocked?.message ? `${label}: ${blocked.message}` : `${label} awaiting an answer`);
+				}
+			},
+		);
 		const context = () => ({ theme: this.theme, keybindings: this.keys });
 		const signal = this.lifetime.signal;
 		const newEditor = (factory: EditorFactory | undefined) =>
@@ -337,8 +358,7 @@ export class InteractiveApp {
 			},
 			setTitle: (title) => {
 				if (this.lifetime.signal.aborted) return;
-				this.title = sanitizeLine(title);
-				if (this.terminalSession.started) this.tui.terminal.setTitle(this.title);
+				this.windowTitle.setExtensionTitle(title);
 			},
 			replaceHeader: (component) => {
 				const previous = this.customHeader;
@@ -427,9 +447,12 @@ export class InteractiveApp {
 				if (theme) this.applyTheme(theme);
 			},
 			toggleThinking: (hide) => this.setThinkingHidden(hide),
+			reloadHistory: () => void this.input.history.load(),
 		});
 		this.input = createInput({
 			runtime,
+			agentDir: this.agentDir,
+			reportHistoryError: (error) => reportFailure(error, this.options),
 			keys: this.keys,
 			signal,
 			editor: () => this.editor,
@@ -462,15 +485,13 @@ export class InteractiveApp {
 			if (theme && !this.dialogs.active) this.applyTheme(theme);
 		});
 		this.tui.setTerminalColorSchemeNotifications(true);
-		this.tui.addInputListener((data) => {
-			if (!this.acceptingInput && !this.dialogs.active) return { consume: true };
-			if (data === "\x1b[I" || data === "\x1b[O") {
-				this.focused = data === "\x1b[I";
-				this.scheduler.setBlinkAllowed(this.focused && !this.dialogs.active);
-				return { consume: true };
-			}
-			return undefined;
+		this.tui.setTerminalFocusReporting(true);
+		this.tui.onTerminalFocusChange((focused) => {
+			if (!this.terminalSession.started) return;
+			this.focused = focused;
+			this.scheduler.setBlinkAllowed(focused && !this.dialogs.active);
 		});
+		this.tui.addInputListener(() => (!this.acceptingInput && !this.dialogs.active ? { consume: true } : undefined));
 	}
 
 	get presentationStats() {
@@ -563,7 +584,7 @@ export class InteractiveApp {
 			workspace: this.options.workspaceInFooter
 				? { cwd: this.session.getCwd(), homeDir: homedir(), branch: this.branch }
 				: undefined,
-			sessionName: this.runtime.sessionName ?? this.runtime.sessionTitlePreview,
+			sessionName: this.sessionName,
 		};
 	}
 
@@ -622,8 +643,22 @@ export class InteractiveApp {
 		this.changed();
 	}
 
+	private get sessionName(): string | undefined {
+		return this.runtime.sessionName ?? this.runtime.sessionTitlePreview;
+	}
+
 	private refreshFooter(): void {
 		this.footer.setState(this.footerState());
+		this.windowTitle.refresh();
+	}
+
+	private notifyTerminal(message: string, preview = false): void {
+		if (!this.terminalSession.started || this.lifetime.signal.aborted) return;
+		const { enabled, condition, method } = this.runtime.settingsManager.getNotificationSettings();
+		if (!enabled || (condition === "unfocused" && this.focused)) return;
+		this.tui.terminal.write(
+			notificationSequence(method, preview ? completionMessage(message) : message, this.options.env ?? process.env),
+		);
 	}
 	private refreshPending(): void {
 		const { steering, followUp } = this.runtime.getQueueSnapshot();
@@ -698,8 +733,9 @@ export class InteractiveApp {
 		this.footerListeners.clear();
 		this.extension.reset();
 		this.input.reset(preserveDraft);
-		this.title = undefined;
-		if (this.terminalSession.started) this.tui.terminal.setTitle("notagent-lite");
+		this.windowTitle.setExtensionTitle(undefined);
+		if (!preserveDraft) this.input.history.loadSessionPrompts();
+		void this.input.history.load();
 		this.notices.reset();
 		this.startupRows.clear();
 		this.startupNotices.reset();
@@ -718,6 +754,8 @@ export class InteractiveApp {
 		this.refreshProviders();
 		this.watchBranch();
 		this.runStartedAt = undefined;
+		this.windowTitle.setWorking(false, this.terminalSession.started);
+		this.runResponse = "";
 		this.status.setState(undefined);
 		this.compactionId = undefined;
 		this.replay();
@@ -843,9 +881,25 @@ export class InteractiveApp {
 		switch (event.type) {
 			case "agent_start":
 				this.runStartedAt ??= now;
+				this.runResponse = "";
+				this.windowTitle.setWorking(true, this.terminalSession.started);
 				this.working.started(this.runStartedAt);
 				break;
+			case "agent_end": {
+				const response = event.messages.findLast((message) => message.role === "assistant");
+				if (response?.role === "assistant") {
+					this.runResponse = response.content
+						.flatMap((block) => (block.type === "text" ? [block.text] : []))
+						.join("\n");
+				}
+				break;
+			}
 			case "agent_settled":
+				if (this.runStartedAt !== undefined && !event.aborted) {
+					this.notifyTerminal(this.runResponse, true);
+				}
+				this.runResponse = "";
+				this.windowTitle.setWorking(false, this.terminalSession.started);
 				this.status.setState(
 					this.runStartedAt === undefined ? undefined : { kind: "settled", durationMs: now - this.runStartedAt },
 				);
@@ -1172,6 +1226,9 @@ export class InteractiveApp {
 		this.refreshProviders();
 		await this.maybeWarnAboutAnthropicSubscriptionAuth();
 		this.refreshShortcuts();
+		this.input.history.loadSessionPrompts();
+		await this.input.history.load();
+		this.lifetime.signal.throwIfAborted();
 		this.acceptingInput = true;
 		this.changed();
 		const pending =
@@ -1305,9 +1362,6 @@ export class InteractiveApp {
 				}
 				const resumeHint = this.runtime.settingsManager.getFullscreenExitOutput() === "resume-hint";
 				await this.terminalSession.stop(exitCode !== 0 || resumeHint);
-				if (exitCode === 0 && resumeHint && this.tui instanceof TuiAltScreen && this.runtime.sessionFile) {
-					await this.terminalSession.showResumeHint(this.runtime.sessionFile, this.options.platform);
-				}
 			} catch (error) {
 				this.cleanupErrors.push(error);
 			}
@@ -1318,7 +1372,7 @@ export class InteractiveApp {
 					this.cleanupErrors.push(error);
 				}
 				if (this.settingsWatcher) await this.flushSettings(this.settingsWatcher);
-				await Promise.all(this.settingsWrites);
+				await Promise.all([...this.settingsWrites, this.input.history.flush()]);
 			} finally {
 				try {
 					this.extension.reset();

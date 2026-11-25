@@ -39,6 +39,24 @@ The built-in ClinePass provider (`cline-pass`) uses `CLINE_API_KEY` or a Cline A
 `/login`. View its eight models with `notagent-lite --list-models cline-pass` or select one with
 `notagent-lite --provider cline-pass --model cline-pass/kimi-k3`.
 
+On interactive exit, recorded token usage prints on one line, with a resume command when the
+session is saved. In fullscreen, set `fullscreenExitOutput: "resume-hint"` to leave the summary
+without replaying the transcript into scrollback.
+
+Press Up to recall prompts from previous sessions. History is stored privately in the agent
+directory's `history.jsonl` by default (`history.persistence: "save-all"`). Set `history.maxBytes`
+to change the 1 MiB limit (0 disables trimming). Turn off persistence with
+`history.persistence: "none"` or **Save prompt history** in `/settings`.
+
+Terminal notifications announce completed runs and questions when you switch away. Toggle **Terminal
+notifications** in `/settings` or use `notifications.enabled`. Change `notifications.condition`
+from `"unfocused"` to `"always"` to include focused windows. `notifications.method` defaults to
+`"auto"` and also accepts `"osc9"`, `"osc777"` or `"bel"`.
+
+The terminal title shows the session name and workspace directory, with a working indicator
+during a run. `autoSessionName` controls automatic naming, `/name` sets a name manually, and an
+extension's title takes precedence.
+
 ## What it does
 
 - **Tools**: `read`, `write`, `edit`, `bash` (default set) and `grep`, `find`, `ls`, with pi-style tool names and notagent-lite’s file and shell implementations. On Windows the shell tool is `powershell` (PowerShell 7, else Windows

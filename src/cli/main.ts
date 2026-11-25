@@ -1,6 +1,7 @@
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
+import type { Terminal } from "@notagent-lite/tui";
 import {
 	type AppMode,
 	getAgentDir,
@@ -28,8 +29,9 @@ import { isSubcommand, runSubcommand } from "./subcommands.ts";
 
 export interface MainOptions {
 	stdin?: Readable & { isTTY?: boolean };
-	stdout?: Writable & { isTTY?: boolean };
+	stdout?: Writable & { isTTY?: boolean; hasColors?(count: number, env: NodeJS.ProcessEnv): boolean };
 	stderr?: Writable;
+	interactiveTerminal?: Terminal;
 	signals?: SignalSource;
 	platform?: NodeJS.Platform;
 	shellDiscovery?: ShellDiscovery;
@@ -496,8 +498,9 @@ async function start({
 					)
 				: undefined;
 			interactiveOwnsStartup = true;
-			return await runInteractiveMode(runtime, {
+			const exitCode = await runInteractiveMode(runtime, {
 				signals: streams.signals,
+				...(options.interactiveTerminal && { terminal: options.interactiveTerminal }),
 				platform: options.platform,
 				onSignalHandoff: onModeHandoff,
 				...initial,
@@ -524,10 +527,25 @@ async function start({
 					},
 				},
 				initializeRuntime: true,
+				env,
 				themePaths: () => generationResources.get(interactiveRuntime.settingsManager)?.themePaths ?? [],
 				agentDir,
 				signal,
 			});
+			const { formatExitSummary } = await import("./exit-summary.ts");
+			const { stdout } = streams;
+			const summary = formatExitSummary(runtime.getSessionStats(), {
+				cwd,
+				agentDir,
+				platform: options.platform,
+				color: !!stdout.isTTY && !env.NO_COLOR && (stdout.hasColors?.(16, env) ?? (!!env.TERM && env.TERM !== "dumb")),
+			});
+			if (summary) {
+				await new Promise<void>((resolve, reject) => {
+					stdout.write(`${summary}\n`, (error) => (error ? reject(error) : resolve()));
+				});
+			}
+			return exitCode;
 		}
 		runtime = new SessionRuntime(runtimeOptions, runtimeOptions.reportStartup);
 		setRuntime(runtime);

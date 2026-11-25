@@ -232,6 +232,9 @@ schema and returns an unsupported error for `export_html`.
 | `registerMcpServer`, `unregisterMcpServer`, `getMcpServers`, `mcp_servers_change` | The owner-scoped registry accepts configurations and reports changes. Connecting to servers or registering their tools requires an extension. |
 | `cache_warming_decision` | The event type is accepted. It never fires because notagent-lite has no cache warmer. |
 | `ui_prompt_start`, `ui_prompt_end` | Prompt notifications are emitted by bound UI contexts. The print and JSON no-op UI emits neither event. |
+| Terminal title and `ctx.ui.setTitle` | The interactive title follows the footer's session name and workspace directory, with an activity indicator during runs. An extension can override the title. |
+| Prompt history | Interactive Up/Down recall includes prompts saved across sessions in the agent directory, with the active session's prompts first. Use `history.persistence` to disable saving and loading. |
+| Terminal desktop notifications | Interactive run completions and questions use terminal notifications independently of the extension's in-chat `ctx.ui.notify`. They default to unfocused terminals. |
 | `ctx.ui.theme` and TUI theme helpers | Interactive mode supplies the selected notagent-lite theme. Print and JSON use a no-op UI. RPC uses wire requests for the supported UI operations. In print, JSON and RPC, `custom<T>()` skips the factory and resolves to `undefined`. |
 | RPC `export_html` | Returns a correlated error stating that HTML export is unavailable. |
 | RPC history and request IDs | Use `get_entries` with `since` and `limit`, or `get_messages` with `offset` and `limit`, to page through large histories. Overlapping requests require unique IDs. |

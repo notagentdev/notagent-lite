@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { basename } from "node:path";
 import {
 	type FauxProviderHandle,
 	type FauxResponseFactory,
@@ -42,7 +43,7 @@ function script(faux: FauxProviderHandle, title: FauxResponseFactory) {
 }
 
 it("shows the fallback in the footer, then persists the generated title as session metadata", async () => {
-	const { runtime, session, faux, model } = await fixture([], {
+	const { runtime, session, faux, model, cwd } = await fixture([], {
 		persist: true,
 		models: [{ id: "reasoning-model", reasoning: true }],
 		thinkingLevel: "high",
@@ -63,9 +64,16 @@ it("shows the fallback in the footer, then persists the generated title as sessi
 		return fauxAssistantMessage("“Fix login timeout!”");
 	});
 	const ui = await open(runtime);
+	const directory = basename(cwd);
+	const titleIs = (title: string) =>
+		vi.waitFor(() =>
+			expect(ui.terminal.output.findLast((write) => write.startsWith("title "))).toBe(`title ${title} · ${directory}`),
+		);
+	await titleIs("notagent-lite");
 	ui.terminal.enter("Fix the **login** timeout");
 	await ui.see(/^ +Fix the login timeout$/m);
 	await ui.see("Conversation answer");
+	await titleIs("Fix the login timeout");
 	expect(runtime.sessionName).toBeUndefined();
 	expect(session.getEntries().some(({ type }) => type === "session_info")).toBe(false);
 	ui.terminal.enter("Check the tests too");
@@ -74,9 +82,13 @@ it("shows the fallback in the footer, then persists the generated title as sessi
 	release.resolve();
 	await ui.see(/^ +Fix login timeout$/m);
 	expect(runtime.sessionName).toBe("Fix login timeout");
+	await titleIs("Fix login timeout");
+	ui.terminal.enter("/name Renamed by me");
+	await titleIs("Renamed by me");
 	const journal = await readFile(required(runtime.sessionFile), "utf8");
 	expect(journal.split("\n").filter((line) => line.includes('"type":"session_info"'))).toEqual([
 		expect.stringContaining('"name":"Fix login timeout"'),
+		expect.stringContaining('"name":"Renamed by me"'),
 	]);
 	expect(journal).not.toContain("Generate a concise");
 	await ui.quit();
@@ -295,4 +307,90 @@ it("uses the conversation's physical model without invoking a stateful virtual r
 	await vi.waitFor(() => expect(faux.state.callCount).toBe(3));
 	expect(states).toEqual([undefined, 1]);
 	await ui.quit();
+});
+
+it("alternates the working title once a second, honors an extension title, and clears the timer as soon as the run settles", async () => {
+	const entered = deferred();
+	const release = deferred();
+	const { runtime, cwd } = await fixture([
+		async () => {
+			entered.resolve();
+			await release.promise;
+			return fauxAssistantMessage("First run complete");
+		},
+	]);
+	const ui = await open(runtime, { testSessionNaming: false });
+	const intervals = vi.spyOn(globalThis, "setInterval");
+	const clears = vi.spyOn(globalThis, "clearInterval");
+	const title = () => ui.terminal.output.findLast((write) => write.startsWith("title "));
+	const stem = `notagent-lite · ${basename(cwd)}`;
+	try {
+		ui.terminal.enter("Long run");
+		await entered.promise;
+		await vi.waitFor(() => expect(title()).toBe(`title ◐ ${stem}`));
+		const index = intervals.mock.calls.findIndex(([, milliseconds]) => milliseconds === 1000);
+		const timer: ReturnType<typeof setInterval> = required(intervals.mock.results[index]).value;
+		expect(timer.hasRef()).toBe(false);
+		await vi.waitFor(() => expect(title()).toBe(`title ◑ ${stem}`), { timeout: 1800 });
+		await vi.waitFor(() => expect(title()).toBe(`title ◐ ${stem}`), { timeout: 1800 });
+		runtime.extensionRunner.getUIContext().setTitle("Owner\n\u202e override");
+		await vi.waitFor(() => expect(title()).toBe("title Owner override"));
+		release.resolve();
+		await runtime.waitForIdle();
+		await vi.waitFor(() => expect(clears).toHaveBeenCalledWith(timer));
+		expect(title()).toBe("title Owner override");
+		await ui.quit();
+		expect(ui.terminal.output.filter((write) => write === "\x1b[23;0t")).toHaveLength(1);
+	} finally {
+		release.resolve();
+		intervals.mockRestore();
+		clears.mockRestore();
+	}
+});
+
+it("removes the working indicator on idle and stops the timer when exiting mid-run", async () => {
+	const first = deferred();
+	const second = deferred();
+	const firstEntered = deferred();
+	const secondEntered = deferred();
+	const { runtime, cwd } = await fixture([
+		async () => {
+			firstEntered.resolve();
+			await first.promise;
+			return fauxAssistantMessage("Finished");
+		},
+		async () => {
+			secondEntered.resolve();
+			await second.promise;
+			return fauxAssistantMessage("Interrupted");
+		},
+	]);
+	const ui = await open(runtime, { testSessionNaming: false });
+	const intervals = vi.spyOn(globalThis, "setInterval");
+	const clears = vi.spyOn(globalThis, "clearInterval");
+	const stem = `notagent-lite · ${basename(cwd)}`;
+	const title = () => ui.terminal.output.findLast((write) => write.startsWith("title "));
+	try {
+		ui.terminal.enter("First run");
+		await firstEntered.promise;
+		await vi.waitFor(() => expect(title()).toBe(`title ◐ ${stem}`));
+		first.resolve();
+		await vi.waitFor(() => expect(title()).toBe(`title ${stem}`));
+		ui.terminal.enter("Second run");
+		await secondEntered.promise;
+		const timers = intervals.mock.calls.flatMap(([, ms], index) =>
+			ms === 1000 ? [required(intervals.mock.results[index]).value] : [],
+		);
+		expect(timers).toHaveLength(2);
+		const quitting = ui.quit();
+		await vi.waitFor(() => expect(ui.terminal.output).toContain("stop"));
+		expect(clears).toHaveBeenCalledWith(timers[1]);
+		second.resolve();
+		await quitting;
+	} finally {
+		first.resolve();
+		second.resolve();
+		intervals.mockRestore();
+		clears.mockRestore();
+	}
 });

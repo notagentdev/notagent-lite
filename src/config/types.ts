@@ -97,7 +97,20 @@ export interface CodemodeSettings {
 	inlineBudget?: number;
 }
 
+export type HistorySettings = {
+	persistence: "save-all" | "none";
+	maxBytes: number;
+};
+
+export type NotificationSettings = {
+	enabled: boolean;
+	method: "auto" | "osc9" | "osc777" | "bel";
+	condition: "unfocused" | "always";
+};
+
 export interface Settings {
+	history?: Partial<HistorySettings>;
+	notifications?: Partial<NotificationSettings>;
 	codemode?: CodemodeSettings;
 
 	/** Name a new session from its first prompt with one small model request. Default: true. */
@@ -528,6 +541,10 @@ export interface SettingsManager {
 	setTuiMode(mode: TuiMode): void;
 
 	getFullscreenExitOutput(): FullscreenExitOutput;
+	getHistorySettings(): HistorySettings;
+	setHistoryPersistence(persistence: HistorySettings["persistence"]): void;
+	getNotificationSettings(): NotificationSettings;
+	setNotificationsEnabled(enabled: boolean): void;
 
 	setFullscreenExitOutput(output: FullscreenExitOutput): void;
 

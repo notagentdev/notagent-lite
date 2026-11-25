@@ -26,14 +26,16 @@ export class Dialogs {
 	readonly slot = new Container();
 	private readonly tui: TuiAltScreen | TuiMainScreen;
 	private readonly changed: () => void;
+	private readonly opened: (blocked?: Blocked) => void;
 	private readonly stack: Dialog[] = [];
 	private readonly inlineTargets = new WeakSet<Component>();
 	private editor: Component | undefined;
 	private closed = false;
 
-	constructor(tui: TuiAltScreen | TuiMainScreen, changed: () => void) {
+	constructor(tui: TuiAltScreen | TuiMainScreen, changed: () => void, opened: (blocked?: Blocked) => void) {
 		this.tui = tui;
 		this.changed = changed;
+		this.opened = opened;
 	}
 
 	setEditor(editor: Component): void {
@@ -123,14 +125,17 @@ export class Dialogs {
 				dialog.focusTarget = captureInput(component);
 				this.inlineTargets.add(dialog.focusTarget);
 			}
+			let nonCapturing = false;
 			if (options.overlay) {
 				const getOptions = options.overlayOptions;
 				// The renderer retains the options object and reads it when resolving each frame.
 				const overlayOptions = typeof getOptions === "function" ? dynamicOptions(getOptions) : getOptions;
+				nonCapturing = overlayOptions?.nonCapturing === true;
 				dialog.overlay = this.tui.showOverlay(component, overlayOptions);
 				options.onHandle?.(dialog.overlay);
 			}
 			this.update();
+			if (!settled && (!nonCapturing || dialog.blocked)) this.opened(dialog.blocked);
 		};
 		try {
 			const component = factory(finish);
