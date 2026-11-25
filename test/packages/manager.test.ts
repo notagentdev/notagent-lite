@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getProjectPaths, SettingsManager } from "../../src/config/index.ts";
+import * as filesystem from "../../src/fs/index.ts";
 import { PACKAGE_HELP, PackageManager, type PackageProgressEvent } from "../../src/packages/index.ts";
 import * as processes from "../../src/process/index.ts";
 
@@ -136,10 +138,11 @@ it("installs, lists, updates and removes an npm tarball with lifecycle scripts d
 	});
 
 	await pack("1.1.0");
-	expect((await packages.update(source)).results).toMatchObject([
-		{ status: "updated", revision: "1.1.0", installedPath: path },
-	]);
-	expect(await readFile(join(path, "index.js"), "utf8")).toContain("1.1.0");
+	const [update] = (await packages.update(source)).results;
+	expect(update).toMatchObject({ status: "updated", revision: "1.1.0" });
+	if (!update?.installedPath) throw new Error("Missing updated path");
+	expect(await readFile(join(update.installedPath, "index.js"), "utf8")).toContain("1.1.0");
+	expect(await readFile(join(path, "index.js"), "utf8")).toContain("1.0.0");
 
 	expect(await packages.remove(source)).toMatchObject({ status: "removed" });
 	expect((await packages.list()).packages).toEqual([]);
@@ -222,19 +225,23 @@ it("installs separate git refs, updates the remote default branch, and removes t
 		{ sourceInfo: { scope: "project", source: `${source}@v1` } },
 	]);
 	const second = await publish("second");
-	expect(await packages.update(source)).toMatchObject({
+	const update = await packages.update(source);
+	expect(update).toMatchObject({
 		results: [
 			{ status: "updated", revision: second },
 			{ status: "unchanged", revision: first },
 		],
 		diagnostics: [],
 	});
-	expect(await readFile(join(main.installedPath, "extensions", "main.ts"), "utf8")).toBe("second");
+	const updated = update.results[0]?.installedPath;
+	if (!updated) throw new Error("Missing updated path");
+	expect(await readFile(join(updated, "extensions", "main.ts"), "utf8")).toBe("second");
+	expect(await readFile(join(main.installedPath, "extensions", "main.ts"), "utf8")).toBe("first");
 	expect(await readFile(join(tagged.installedPath, "extensions", "main.ts"), "utf8")).toBe("first");
 	const pinned = await packages.install(`${source}@${first}`);
 	expect(pinned).toMatchObject({ status: "installed", revision: first });
 	expect(pinned.installedPath).not.toBe(main.installedPath);
-	expect(await readFile(join(main.installedPath, "extensions", "main.ts"), "utf8")).toBe("second");
+	expect(await readFile(join(updated, "extensions", "main.ts"), "utf8")).toBe("second");
 	expect(await packages.remove(source)).toMatchObject({ status: "removed" });
 	expect(await readdir(store)).toEqual([]);
 	expect(await packages.remove(source, { local: true })).toMatchObject({ status: "removed" });
@@ -409,3 +416,66 @@ it("serializes concurrent installs across managers without duplicate npm work or
 	);
 	expect((await first.packages.list()).packages).toHaveLength(2);
 }, 30_000);
+
+it("Resolution and restart see a complete installation across each interrupted publication step", async () => {
+	const { source, publish } = await gitFixture();
+	const { packages, settingsManager } = await manager();
+	expect(await packages.install(source)).toMatchObject({ status: "installed" });
+	await publish("second");
+	async function content(reader: PackageManager) {
+		const { resources, diagnostics } = await reader.resolveAll();
+		expect(diagnostics).toEqual([]);
+		const extension = resources[0];
+		if (!extension) throw new Error("Missing configured extension");
+		return readFile(extension.path, "utf8");
+	}
+	const atomic = filesystem.writeFileAtomic;
+	const observed: string[] = [];
+	const pointer = vi.spyOn(filesystem, "writeFileAtomic").mockImplementation(async (path, data, options) => {
+		observed.push(await content((await manager({ offline: true })).packages));
+		await atomic(path, data, options);
+		observed.push(await content((await manager({ offline: true })).packages));
+	});
+	expect((await packages.update(source)).results).toMatchObject([{ status: "updated" }]);
+	expect(observed).toEqual(["first", "second"]);
+	pointer.mockRestore();
+
+	const remove = vi.spyOn(settingsManager, "setPackages").mockImplementationOnce(() => {
+		throw new Error("Interrupted before removal settings commit");
+	});
+	expect(await packages.remove(source)).toMatchObject({ status: "error" });
+	expect(await content((await manager({ offline: true })).packages)).toBe("second");
+	remove.mockRestore();
+
+	// Model a restart after settings committed and before the removal could rename the installation.
+	settingsManager.setPackages([]);
+	await settingsManager.flush();
+	const restarted = (await manager({ offline: true })).packages;
+	expect(await restarted.resolveAll()).toEqual({ resources: [], diagnostics: [] });
+	expect(await readdir(store)).not.toEqual([]);
+	expect(await restarted.remove(source)).toMatchObject({ status: "not-configured" });
+	expect(await readdir(store)).toEqual([]);
+}, 30_000);
+
+it("Reuses a legacy Git checkout only when its origin matches the full transport and account", async () => {
+	const { packages, settingsManager } = await manager({ offline: true });
+	const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+	const legacy = join(store, hash("git:example.org/team/repo"), hash(""), "repo");
+	const actual = "https://example.org/team/repo.git";
+	const conflicting = "ssh://other@example.org/team/repo.git";
+	await write(join(legacy, "extensions", "main.ts"), "legacy fixture");
+	await write(join(dirname(legacy), ".bpi-package.json"), '{"revision":"existing"}');
+	await command("git", ["init"], legacy);
+	await command("git", ["remote", "add", "origin", actual], legacy);
+	settingsManager.setPackages([conflicting, actual]);
+	await settingsManager.flush();
+
+	expect((await packages.list()).packages).toMatchObject([
+		{ source: conflicting, installedPath: undefined },
+		{ source: actual, installedPath: legacy, revision: "existing" },
+	]);
+	expect(await packages.remove(conflicting)).toMatchObject({ status: "removed" });
+	expect((await packages.list()).packages).toMatchObject([{ source: actual, installedPath: legacy }]);
+	expect(await packages.remove(actual)).toMatchObject({ status: "removed" });
+	expect(await readdir(store)).toEqual([]);
+});

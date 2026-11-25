@@ -11,6 +11,7 @@ import {
 	emitSessionShutdownEvent,
 	isToolCallEventType,
 	loadExtensions,
+	type SessionBoundaryDraft,
 } from "../../src/extensions/index.ts";
 import { bindHost, codingAgentEntry } from "./host-fixture.ts";
 
@@ -449,4 +450,21 @@ it("uses the first valid shell override and fails closed for invalid shell decis
 		{ event: "user_bash", error: expect.stringContaining("Invalid user_bash handler result") },
 	]);
 	expect(later).not.toHaveBeenCalled();
+});
+
+it.each(boundaryEvents)("A throwing boundary handler cannot bypass draft validation ($type)", async (event) => {
+	const mutate = ({ entries }: { entries: SessionBoundaryDraft[] }) => {
+		entries.push({ type: "custom", customType: "invalid" });
+		throw new Error("mutated and threw");
+	};
+	const { runner, errors } = await host((pi) => {
+		if (event.type === "turn_end") pi.on("turn_end", mutate);
+		else pi.on("agent_before_settle", mutate);
+	});
+	const result = await runner.emitBoundary(event, (entries) => {
+		if (entries.length) throw new Error("invalid draft");
+		return preview;
+	});
+	expect(result).toMatchObject({ valid: false, entries: [], continue: false });
+	expect(errors.map(({ error }) => error)).toEqual(["mutated and threw", "Invalid boundary entries: invalid draft"]);
 });

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createModels, type OAuthCredential } from "@earendil-works/pi-ai";
@@ -231,4 +231,38 @@ it("redacts the contents of malformed auth JSON from parse errors", async () => 
 	const read = store.read("provider");
 	await expect(read).rejects.toThrow("Invalid credential JSON");
 	await expect(read).rejects.not.toThrow("malformed-secret");
+});
+
+it.skipIf(process.platform === "win32")(
+	"An existing group- or world-readable credential file is rejected or made private",
+	async () => {
+		await mkdir(agent);
+		await writeFile(auth, JSON.stringify({ fixture: saved }));
+		await chmod(auth, 0o644);
+		const emit = vi.spyOn(process, "emitWarning").mockImplementation(() => undefined);
+		try {
+			await expect(new FileCredentialStore(agent).read("fixture")).resolves.toEqual(saved);
+			expect((await stat(auth)).mode & 0o777).toBe(0o600);
+			expect(emit).toHaveBeenCalledWith(expect.stringContaining(auth), { code: "BPI_AUTH_PERMISSIONS" });
+		} finally {
+			emit.mockRestore();
+		}
+	},
+);
+
+it("Credential helpers receive record-specific environments and report a nonzero exit safely", async () => {
+	const windows = process.platform === "win32";
+	const echo = windows ? "!Write-Output $env:BPI_TEST_TOKEN" : '!printf "%s" "$BPI_TEST_TOKEN"';
+	const fail = windows ? "!Write-Output sensitive; exit 2" : "!printf sensitive >&2; exit 2";
+	const store = new FileCredentialStore(agent);
+	for (const [id, key] of [
+		["first", echo],
+		["second", echo],
+		["failed", fail],
+	] as const) {
+		await store.modify(id, async () => ({ type: "api_key", key, env: { BPI_TEST_TOKEN: id } }));
+	}
+	expect((await store.read("first"))?.key).toBe("first");
+	expect((await store.read("second"))?.key).toBe("second");
+	await expect(store.read("failed")).rejects.toThrow(/^Configured credential helper failed \(exit 2\)$/);
 });

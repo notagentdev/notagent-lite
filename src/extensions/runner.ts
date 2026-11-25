@@ -1,8 +1,9 @@
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { ModelRegistry } from "../models/types.ts";
 import type { ResourceDiagnostic } from "../resources/types.ts";
 import type { ReadonlySessionManager } from "../session/types.ts";
 import type { KeybindingsConfig, Theme } from "../ui/types.ts";
-import { createContexts } from "./context.ts";
+import { bindModelRegistry, createContexts, withRegistryOwner } from "./context.ts";
 import { errorMessage } from "./helpers.ts";
 import { createEventReducers } from "./reducers.ts";
 import { collectFirst, resolveCommands, resolveShortcuts } from "./registrations.ts";
@@ -18,6 +19,7 @@ import type {
 	SessionShutdownEvent,
 	ToolRenderers,
 } from "./types.ts";
+import { createRegisteredTool } from "./wrapper.ts";
 
 export class ExtensionRunner implements RunnerContract {
 	private readonly extensions: readonly Extension[];
@@ -26,7 +28,12 @@ export class ExtensionRunner implements RunnerContract {
 	private readonly listeners = new Set<ExtensionErrorListener>();
 	private readonly reportedMcp = new Set<string>();
 	private shortcutDiagnostics: ResourceDiagnostic[] = [];
-	private tools?: { version: number; values: Map<string, RegisteredTool> };
+	private readonly toolOwners = new Map<
+		string,
+		{ rank: number; extension: Extension; winners: Map<string, RegisteredTool> }
+	>();
+	private readonly tools = new Map<string, { rank: number; owner: string; registration: RegisteredTool }>();
+	private readonly wrappedTools = new WeakMap<RegisteredTool, AgentTool>();
 	private commands?: { version: number; values: ReturnType<typeof resolveCommands> };
 
 	readonly bindCommandContext: ReturnType<typeof createContexts>["bindCommandContext"];
@@ -64,11 +71,25 @@ export class ExtensionRunner implements RunnerContract {
 		this.extensions = [...extensions];
 		this.runtime = runtime;
 		this.registry = modelRegistry;
+		const registries = new Map<string | undefined, ModelRegistry>();
+		runtime.modelRegistryFor = (owner) => {
+			runtime.assertActive();
+			let registry = registries.get(owner);
+			if (!registry) {
+				registry = bindModelRegistry(modelRegistry, runtime, owner);
+				registries.set(owner, registry);
+			}
+			return registry;
+		};
+		for (const [rank, extension] of this.extensions.entries()) {
+			this.toolOwners.set(extension.resolvedPath, { rank, extension, winners: new Map() });
+			for (const name of extension.tools.keys()) this.updateTool(extension.resolvedPath, name);
+		}
+		runtime.toolChanged = (owner, name) => this.updateTool(owner, name);
 		const contexts = createContexts(
 			runtime,
 			cwd,
 			sessionManager,
-			modelRegistry,
 			(type, prompt) => {
 				if (!this.active) return;
 				void this.emit({ type, reason: "ui_prompt", ...prompt }).catch((error: unknown) => {
@@ -92,6 +113,7 @@ export class ExtensionRunner implements RunnerContract {
 			this.createContext,
 			(error) => this.emitError(error),
 			runtime.assertActive,
+			(context, owner) => withRegistryOwner(context, runtime, owner),
 		);
 		this.emit = events.emit;
 		this.emitBoundary = events.emitBoundary;
@@ -263,22 +285,31 @@ export class ExtensionRunner implements RunnerContract {
 		return this.extensions.filter((extension) => !extension.hidden).map((extension) => extension.path);
 	}
 
-	private collectTools() {
-		return collectFirst(this.extensions, (extension) => extension.tools);
-	}
-
-	private toolCatalog() {
-		const version = this.runtime.versions.tools;
-		if (this.tools?.version !== version) this.tools = { version, values: this.collectTools() };
-		return this.tools.values;
+	private updateTool(owner: string, name: string): void {
+		const entry = this.toolOwners.get(owner);
+		const registration = entry?.extension.tools.get(name);
+		const previous = this.tools.get(name);
+		if (!entry || !registration || (previous && previous.rank < entry.rank)) return;
+		if (previous && previous.rank !== entry.rank) this.toolOwners.get(previous.owner)?.winners.delete(name);
+		entry.winners.set(name, registration);
+		this.tools.set(name, { rank: entry.rank, owner, registration });
 	}
 
 	getAllRegisteredTools() {
-		return [...this.toolCatalog().values()];
+		return [...this.toolOwners.values()].flatMap(({ winners }) => [...winners.values()]);
 	}
 
 	getToolDefinition(name: string) {
-		return this.toolCatalog().get(name)?.definition;
+		return this.tools.get(name)?.registration.definition;
+	}
+
+	wrapTool(tool: RegisteredTool): AgentTool {
+		let wrapped = this.wrappedTools.get(tool);
+		if (!wrapped) {
+			wrapped = createRegisteredTool(tool, this);
+			this.wrappedTools.set(tool, wrapped);
+		}
+		return wrapped;
 	}
 
 	getFlags() {

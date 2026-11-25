@@ -1,17 +1,19 @@
 import {
 	type Api,
+	type AssistantMessage,
 	type AssistantMessageEventStream,
 	type Context,
 	lazyStream,
 	type Model,
+	type ModelsApiStreamOptions,
 	type ModelsSimpleStreamOptions,
 	normalizeContext,
 	type ProviderHeaders,
 	type ProviderResponse,
 } from "@earendil-works/pi-ai";
-import { mergeHeaders } from "./provider.ts";
-import { effectiveThinkingLevel } from "./thinking.ts";
-import type { ModelRouteReason, ModelRuntime } from "./types.ts";
+import { mergeHeaders, requestBaseUrl } from "./provider.ts";
+import { effectiveThinkingLevel, isThinkingLevel } from "./thinking.ts";
+import type { ModelRoute, ModelRouteReason } from "./types.ts";
 
 export const VIRTUAL_MODEL_API = "pi-virtual";
 
@@ -24,35 +26,57 @@ export interface ProviderObservers {
 	providerStreamEvent?(data: unknown, model: Model<Api>): MaybePromise<void>;
 }
 
-export interface StreamOptions extends ModelsSimpleStreamOptions {
+type ApiRequestOptions = ModelsApiStreamOptions<Api>;
+
+export type StreamOptions = (
+	| (ModelsSimpleStreamOptions & { streamMode?: undefined })
+	| (ApiRequestOptions & { streamMode: "api" })
+) & {
+	baseUrl?: string;
+	/** Called with the physical destination before dispatch. May replace the context. */
+	beforeDispatch?: (route: ModelRoute, context: Context) => MaybePromise<Context | undefined>;
 	route?: {
 		reason: ModelRouteReason;
-		state?: unknown;
-		failed?: Parameters<ModelRuntime["resolveModel"]>[2]["failed"];
+		failed?: AssistantMessage;
 	};
-}
+};
 
-export function streamSimple(
-	runtime: Pick<ModelRuntime, "resolveModel">,
+export type ResolveRoute = (
+	model: Model<Api>,
+	messages: ReturnType<typeof normalizeContext>["messages"],
+	options: NonNullable<StreamOptions["route"]> & {
+		thinkingLevel: ModelRoute["thinkingLevel"];
+		signal?: AbortSignal;
+	},
+) => Promise<ModelRoute>;
+
+export function dispatchStream(
+	resolveRoute: ResolveRoute,
 	dispatch: (
 		model: Model<Api>,
 		context: Context,
-		options: ModelsSimpleStreamOptions,
+		options: ModelsSimpleStreamOptions | ApiRequestOptions,
+		mode: "api" | undefined,
 	) => Promise<AssistantMessageEventStream>,
 	model: Model<Api>,
 	context: Context,
 	options: StreamOptions = {},
 	observers: ProviderObservers = {},
 ): AssistantMessageEventStream {
-	const { route, ...request } = options;
+	const { route, beforeDispatch, baseUrl, streamMode, ...request } = options;
 	return lazyStream(
 		model,
 		async () => {
 			request.signal?.throwIfAborted();
-			const thinkingLevel = effectiveThinkingLevel(model, { explicit: request.reasoning });
+			const thinkingLevel = effectiveThinkingLevel(model, {
+				explicit:
+					"reasoning" in request && typeof request.reasoning === "string" && isThinkingLevel(request.reasoning)
+						? request.reasoning
+						: undefined,
+			});
 			const selected =
 				model.api === VIRTUAL_MODEL_API
-					? await runtime.resolveModel(model, normalizeContext(context).messages, {
+					? await resolveRoute(model, normalizeContext(context).messages, {
 							...route,
 							reason: route?.reason ?? "direct",
 							thinkingLevel,
@@ -65,47 +89,62 @@ export function streamSimple(
 			const onStreamEvent = observers.providerStreamEvent;
 			const { apiKey, env, headers, ...requestOptions } = request;
 			// A virtual selection can route to a different account. Its request overrides belong to the selected provider.
-			const auth = selected.model.provider === model.provider ? { apiKey, env, headers } : {};
+			const sameProvider = selected.model.provider === model.provider;
+			const auth = sameProvider ? { apiKey, env, headers } : {};
+			const endpoint = sameProvider && baseUrl !== undefined ? { [requestBaseUrl]: baseUrl } : {};
+			const transcript = (await beforeDispatch?.(selected, context)) ?? context;
+			request.signal?.throwIfAborted();
 			const maxTokens =
-				model.api === VIRTUAL_MODEL_API && request.maxTokens && selected.model.maxTokens > 0
-					? Math.min(request.maxTokens, selected.model.maxTokens)
+				model.api === VIRTUAL_MODEL_API && selected.model.maxTokens > 0
+					? Math.min(request.maxTokens ?? selected.model.maxTokens, selected.model.maxTokens)
 					: request.maxTokens;
-			return dispatch(selected.model, context, {
-				...requestOptions,
-				...auth,
-				maxTokens,
-				reasoning: selected.thinkingLevel === "off" ? undefined : selected.thinkingLevel,
-				onPayload: onPayload
-					? async (payload, physical) => {
-							const replaced = await request.onPayload?.(payload, physical);
-							const input = replaced === undefined ? payload : replaced;
-							const observed = await onPayload(input, physical);
-							return observed === undefined ? input : observed;
-						}
-					: request.onPayload,
-				transformHeaders: onHeaders
-					? async (headers) => {
-							const assembled = (await request.transformHeaders?.(headers)) ?? headers;
-							const mutable = { ...assembled };
-							await onHeaders(mutable);
-							return mergeHeaders(mutable);
-						}
-					: request.transformHeaders,
-				onResponse: onResponse
-					? async (response, physical) => {
-							await request.onResponse?.(response, physical);
-							await onResponse(response, physical);
-						}
-					: request.onResponse,
-				onProviderStreamEvent: onStreamEvent
-					? async (data, physical) => {
-							await request.onProviderStreamEvent?.(data, physical);
-							await onStreamEvent(data, physical);
-						}
-					: request.onProviderStreamEvent,
-			});
+			const useSimple = model.api === VIRTUAL_MODEL_API || streamMode !== "api";
+			return dispatch(
+				selected.model,
+				transcript,
+				{
+					...requestOptions,
+					...auth,
+					...endpoint,
+					maxTokens,
+					...(useSimple && { reasoning: selected.thinkingLevel === "off" ? undefined : selected.thinkingLevel }),
+					onPayload: onPayload
+						? async (payload, physical) => {
+								const replaced = await request.onPayload?.(payload, physical);
+								const input = replaced === undefined ? payload : replaced;
+								const observed = await onPayload(input, physical);
+								return observed === undefined ? input : observed;
+							}
+						: request.onPayload,
+					transformHeaders: onHeaders
+						? async (headers) => {
+								const assembled = (await request.transformHeaders?.(headers)) ?? headers;
+								const mutable = { ...assembled };
+								await onHeaders(mutable);
+								return mergeHeaders(mutable);
+							}
+						: request.transformHeaders,
+					onResponse: onResponse
+						? async (response, physical) => {
+								await request.onResponse?.(response, physical);
+								await onResponse(response, physical);
+							}
+						: request.onResponse,
+					onProviderStreamEvent: onStreamEvent
+						? async (data, physical) => {
+								await request.onProviderStreamEvent?.(data, physical);
+								await onStreamEvent(data, physical);
+							}
+						: request.onProviderStreamEvent,
+				},
+				useSimple ? undefined : streamMode,
+			);
 		},
 		undefined,
 		options.signal,
 	);
+}
+
+export function simpleToolChoice(value: unknown): ModelsSimpleStreamOptions["toolChoice"] {
+	return value === "auto" || value === "none" ? value : undefined;
 }

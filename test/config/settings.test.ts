@@ -184,3 +184,14 @@ it("reports a queued write failure to every concurrent flush caller", async () =
 	]);
 	await manager.flush();
 });
+
+it("Invalid defaultTools entries surface a settings diagnostic and cannot disable tools silently", async () => {
+	const corrupt = '{"defaultTools":[1],"futureSetting":{"keep":true}}';
+	await writeFile(global, corrupt);
+	const manager = await SettingsManager.create(cwd, agent);
+	expect(manager.getDefaultTools()).toBeUndefined();
+	await expect(manager.flush()).rejects.toThrow("Invalid defaultTools setting");
+	manager.setTheme("changed");
+	await expect(manager.flush()).rejects.toThrow("Invalid defaultTools setting");
+	expect(await readFile(global, "utf8")).toBe(corrupt);
+});

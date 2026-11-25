@@ -14,7 +14,7 @@ export {
 	selectInitialModel,
 } from "./resolve.ts";
 export { ModelRuntime, type ModelRuntimeOptions } from "./runtime.ts";
-export { type ProviderObservers, type StreamOptions, streamSimple, VIRTUAL_MODEL_API } from "./stream.ts";
+export { type ProviderObservers, type StreamOptions, VIRTUAL_MODEL_API } from "./stream.ts";
 export {
 	DEFAULT_THINKING_LEVEL,
 	effectiveThinkingLevel,

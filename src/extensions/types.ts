@@ -2034,6 +2034,7 @@ export type InlineExtension =
 // ============================================================================
 
 export interface RegisteredTool {
+	owner?: string;
 	definition: ToolDefinition;
 	sourceInfo: SourceInfo;
 }
@@ -2115,7 +2116,7 @@ export interface ExtensionRuntimeState {
 	/** Virtual model registrations queued during extension loading, processed when runner binds. */
 	pendingVirtualModelRegistrations: Array<{ definition: VirtualModelDefinition; extensionPath: string }>;
 	/** Create an extension context. Throws before the runner binds. */
-	createContext: () => ExtensionContext;
+	createContext: (owner?: string) => ExtensionContext;
 	/** Throws when this extension instance is stale after runtime replacement. */
 	assertActive: () => void;
 	/** Marks this extension instance as stale after runtime replacement or reload. */
@@ -2689,7 +2690,9 @@ export interface ExtensionRunner {
 	 * Create the context for executing the tool call `toolCallId`: the extension context plus
 	 * `tools` and `executeTool()`. `signal` is the default signal of nested calls.
 	 */
-	createToolContext(toolCallId: string, signal: AbortSignal | undefined): ExtensionToolContext;
+	createToolContext(toolCallId: string, signal: AbortSignal | undefined, owner?: string): ExtensionToolContext;
+
+	wrapTool?(tool: RegisteredTool): AgentTool;
 
 	createCommandContext(): ExtensionCommandContext;
 

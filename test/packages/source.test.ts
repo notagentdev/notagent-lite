@@ -30,10 +30,10 @@ describe("package sources", () => {
 			["git@github.com:owner/repo.git", undefined, "git@github.com:owner/repo.git"],
 		]) {
 			if (source === undefined) throw new Error("Missing test source");
-			expect(parse(source)).toMatchObject({ kind: "git", identity: "git:github.com/owner/repo", url, ref });
+			expect(parse(source)).toMatchObject({ kind: "git", identity: `git:${url}`, url, ref });
 		}
 		expect(parse("ssh://git@gitlab.example:2222/team/nested/pi.git")).toMatchObject({
-			identity: "git:gitlab.example:2222/team/nested/pi",
+			identity: "git:ssh://git@gitlab.example:2222/team/nested/pi.git",
 		});
 	});
 
@@ -83,4 +83,17 @@ describe("package sources", () => {
 	])("rejects unsafe package source %j", (source) => {
 		expect(() => parse(source)).toThrow();
 	});
+});
+
+it("A different transport or SSH account cannot reuse an unrelated installed checkout", () => {
+	const remotes = [
+		"http://example.org/owner/repo",
+		"https://example.org/owner/repo",
+		"ssh://first@example.org/owner/repo",
+		"ssh://second@example.org/owner/repo",
+		"ssh://first@example.org:2222/owner/repo",
+		"first@example.org:owner/repo",
+	];
+	expect(new Set(remotes.map((remote) => parse(remote).identity)).size).toBe(remotes.length);
+	expect(parse("ssh://first@EXAMPLE.ORG:022/owner/repo").identity).toBe(parse(remotes[2] ?? "").identity);
 });

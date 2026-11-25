@@ -1,5 +1,6 @@
 import type { Provider } from "@earendil-works/pi-ai";
 import type { VirtualModelDefinition } from "../models/index.ts";
+import type { ModelRegistry } from "../models/types.ts";
 import { createEventBus } from "./event-bus.ts";
 import { McpServers } from "./mcp-servers.ts";
 import type { EventBus, ExtensionActions, ExtensionError, ExtensionRuntime, ProviderConfig } from "./types.ts";
@@ -107,7 +108,10 @@ export interface HostedExtensionRuntime extends ExtensionRuntime {
 	providers: OwnedRegistrations<ProviderRegistration>;
 	virtualModels: OwnedRegistrations<VirtualModelDefinition>;
 	baselineFlags: Map<string, boolean | string>;
-	versions: { tools: number; commands: number };
+	versions: { commands: number };
+	createContext(owner?: string): ReturnType<ExtensionRuntime["createContext"]>;
+	modelRegistryFor(owner?: string): ModelRegistry;
+	toolChanged(owner: string, name: string): void;
 }
 
 export function createExtensionRuntime(bus: EventBus = createEventBus()): HostedExtensionRuntime {
@@ -141,7 +145,9 @@ export function createExtensionRuntime(bus: EventBus = createEventBus()): Hosted
 		virtualModels,
 		flagValues: new Map(),
 		baselineFlags: new Map(),
-		versions: { tools: 0, commands: 0 },
+		versions: { commands: 0 },
+		modelRegistryFor: notInitialized,
+		toolChanged: () => undefined,
 		get pendingProviderRegistrations() {
 			return providers.pending.flatMap(({ owner: extensionPath, value }) =>
 				value.kind === "legacy" ? [{ name: value.name, config: value.config, extensionPath }] : [],

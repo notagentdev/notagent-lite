@@ -72,7 +72,7 @@ type EventFor<K extends EventType> = Extract<ExtensionEvent, { type: K }>;
 type ResultFor<K> = K extends keyof PolicyResults ? PolicyResults[K] | undefined : undefined;
 type ContextFor<K> = K extends "project_trust" ? ProjectTrustContext : ExtensionContext;
 type RegisteredHandler = NonNullable<ReturnType<Extension["handlers"]["get"]>>[number];
-type OwnedHandler = { path: string; handler: RegisteredHandler };
+type OwnedHandler = { path: string; owner: string; handler: RegisteredHandler };
 type Reduction = boolean | undefined;
 type Reduce<K> = (result: ResultFor<K>, path: string) => Reduction | Promise<Reduction>;
 type Reporter = (error: ExtensionError) => void;
@@ -87,25 +87,28 @@ function report(reporter: Reporter, extensionPath: string, event: EventType, err
 }
 
 function snapshot(extensions: readonly Extension[], type: EventType): OwnedHandler[] {
-	return extensions.flatMap(({ path, handlers }) => (handlers.get(type) ?? []).map((handler) => ({ path, handler })));
+	return extensions.flatMap(({ path, resolvedPath, handlers }) =>
+		(handlers.get(type) ?? []).map((handler) => ({ path, owner: resolvedPath, handler })),
+	);
 }
 
 async function dispatch<K extends EventType>(
 	type: K,
 	handlers: OwnedHandler[],
 	event: () => EventFor<K>,
-	context: ContextFor<K>,
+	context: (owner: string) => ContextFor<K>,
 	reduce: Reduce<K>,
 	reporter: Reporter,
 	assertActive: () => void,
 	failClosed = false,
+	onHandlerError?: (path: string) => Promise<void>,
 ) {
-	for (const { path, handler } of handlers) {
+	for (const { path, owner, handler } of handlers) {
 		assertActive();
 		try {
 			// Extension.handlers erases event-specific signatures. The public on overloads and
 			// the snapshot's event key establish the matching payload, context and result here.
-			const result = (await handler(event(), context)) as ResultFor<K>;
+			const result = (await handler(event(), context(owner))) as ResultFor<K>;
 			assertActive();
 			if (await reduce(result, path)) break;
 		} catch (error) {
@@ -113,6 +116,7 @@ async function dispatch<K extends EventType>(
 			report(reporter, path, type, error);
 			if (failClosed)
 				throw new Error(`Extension "${path}" failed during ${type}: ${errorMessage(error)}`, { cause: error });
+			await onHandlerError?.(path);
 		}
 	}
 }
@@ -165,7 +169,7 @@ export async function emitProjectTrustEvent(
 		"project_trust",
 		snapshot(loaded.extensions, "project_trust"),
 		() => event,
-		guarded,
+		() => guarded,
 		(next) => {
 			if (next?.trusted !== "yes" && next?.trusted !== "no") return;
 			result = next;
@@ -208,15 +212,21 @@ type BoundaryBaseEvent =
 
 export function createEventReducers(
 	extensions: readonly Extension[],
-	createContext: () => ExtensionContext,
+	createContext: (owner?: string) => ExtensionContext,
 	reporter: Reporter,
 	assertActive: () => void,
+	ownContext: (context: ExtensionContext, owner: string) => ExtensionContext,
 ) {
 	function run<K extends Exclude<EventType, "project_trust">>(
 		type: K,
 		event: () => EventFor<K>,
 		reduce: Reduce<K>,
-		options?: { ctx?: ExtensionContext; handlers?: OwnedHandler[]; failClosed?: boolean },
+		options?: {
+			ctx?: ExtensionContext;
+			handlers?: OwnedHandler[];
+			failClosed?: boolean;
+			onHandlerError?: (path: string) => Promise<void>;
+		},
 	) {
 		assertActive();
 		const handlers = options?.handlers ?? snapshot(extensions, type);
@@ -224,11 +234,12 @@ export function createEventReducers(
 			type,
 			handlers,
 			event,
-			options?.ctx ?? (createContext() as ContextFor<K>),
+			(owner) => (options?.ctx ? ownContext(options.ctx, owner) : createContext(owner)) as ContextFor<K>,
 			reduce,
 			reporter,
 			assertActive,
 			options?.failClosed,
+			options?.onHandlerError,
 		);
 	}
 
@@ -285,28 +296,31 @@ export function createEventReducers(
 			let shouldContinue = false;
 			let context = await buildContext(entries);
 			let valid = true;
+			const validate = async (path: string) => {
+				try {
+					context = await buildContext(entries);
+					valid = true;
+				} catch (error) {
+					valid = false;
+					report(
+						reporter,
+						path,
+						baseEvent.type,
+						new Error(`Invalid boundary entries: ${errorMessage(error)}`, { cause: error }),
+					);
+				}
+			};
 			await run(
 				baseEvent.type,
 				() => ({ ...baseEvent, entries, continue: shouldContinue, context }),
 				async (next, path) => {
 					if (next?.entries !== undefined) entries = next.entries;
 					if (typeof next?.continue === "boolean") shouldContinue = next.continue;
-					try {
-						const preview = await buildContext(entries);
-						context = preview;
-						valid = true;
-					} catch (error) {
-						valid = false;
-						report(
-							reporter,
-							path,
-							baseEvent.type,
-							new Error(`Invalid boundary entries: ${errorMessage(error)}`, { cause: error }),
-						);
-					}
+					await validate(path);
 				},
-				{ handlers },
+				{ handlers, onHandlerError: validate },
 			);
+
 			return valid
 				? { entries, continue: shouldContinue, context, valid }
 				: { entries: [], continue: false, context, valid };

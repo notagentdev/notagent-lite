@@ -1,5 +1,6 @@
 import type { Provider } from "@earendil-works/pi-ai";
 import type { ModelRouteRequest, VirtualModelDefinition } from "../models/index.ts";
+import { withRegistryOwner } from "./context.ts";
 import { createEventBus, subscribeOwned } from "./event-bus.ts";
 import { execExtensionCommand } from "./exec.ts";
 import { errorMessage, isRecord } from "./helpers.ts";
@@ -27,7 +28,8 @@ export function createExtensionAPI(
 ) {
 	const owner = extension.resolvedPath;
 	const stagedMcp = visibleMcp.fork();
-	const providerChanges: (() => void)[] = [];
+	const providers = new Map<string, Provider | ProviderConfig>();
+	const virtualModels = new Map<string, VirtualModelDefinition>();
 	const subscriptions = new Set<() => void>();
 	const pendingBus = new Set<() => void>();
 	const pendingEmits: { channel: string; data: unknown }[] = [];
@@ -49,11 +51,6 @@ export function createExtensionAPI(
 	const localBus = createEventBus((channel, error) => report(`events:${channel}`, error));
 	const forwardMessage = (event: string, result: unknown) => {
 		Promise.resolve(result).catch((error) => report(event, error));
-	};
-	const changeProvider = (change: () => void) => {
-		assertActive();
-		if (state === "loading") providerChanges.push(change);
-		else change();
 	};
 	const mcp = () => (state === "loading" ? stagedMcp : runtime.mcpServers);
 
@@ -80,9 +77,10 @@ export function createExtensionAPI(
 			extension.tools.set(tool.name, {
 				definition: tool as typeof tool & RegisteredTool["definition"],
 				sourceInfo: extension.sourceInfo,
+				owner,
 			});
 			if (state === "active") {
-				runtime.versions.tools++;
+				runtime.toolChanged(owner, tool.name);
 				runtime.refreshTools();
 			}
 		},
@@ -97,7 +95,7 @@ export function createExtensionAPI(
 				sourceInfo: extension.sourceInfo,
 				handler: (args, ctx) => {
 					assertActive();
-					return handler(args, ctx);
+					return handler(args, withRegistryOwner(ctx, runtime, owner));
 				},
 				getArgumentCompletions:
 					getArgumentCompletions &&
@@ -237,14 +235,22 @@ export function createExtensionAPI(
 			if (typeof provider === "string") {
 				if (!provider.trim()) throw new Error("Provider id must not be empty");
 				if (!config) throw new Error("Provider config is required when registering by name");
-				changeProvider(() => runtime.registerProvider(provider, config, owner));
+				if (state === "active") runtime.registerProvider(provider, config, owner);
+				else {
+					const previous = providers.get(provider);
+					const defined = Object.fromEntries(Object.entries(config).filter(([, value]) => value !== undefined));
+					providers.set(provider, { ...(previous && !("id" in previous) ? previous : undefined), ...defined });
+				}
 			} else {
 				if (typeof provider?.id !== "string" || !provider.id.trim()) throw new Error("Provider id must not be empty");
-				changeProvider(() => runtime.registerNativeProvider(provider, owner));
+				if (state === "active") runtime.registerNativeProvider(provider, owner);
+				else providers.set(provider.id, provider);
 			}
 		},
 		unregisterProvider(name) {
-			changeProvider(() => runtime.unregisterProvider(name, owner));
+			assertActive();
+			if (state === "active") runtime.unregisterProvider(name, owner);
+			else providers.delete(name);
 		},
 		registerVirtualModel<TState>(model: ExtensionVirtualModel<TState>) {
 			assertActive();
@@ -255,13 +261,16 @@ export function createExtensionAPI(
 				...model,
 				route(request) {
 					assertActive();
-					return model.route(request as ModelRouteRequest<TState>, runtime.createContext());
+					return model.route(request as ModelRouteRequest<TState>, runtime.createContext(owner));
 				},
 			};
-			changeProvider(() => runtime.registerVirtualModel(definition, owner));
+			if (state === "active") runtime.registerVirtualModel(definition, owner);
+			else virtualModels.set(JSON.stringify([model.provider, model.id]), definition);
 		},
 		unregisterVirtualModel(provider, id) {
-			changeProvider(() => runtime.unregisterVirtualModel(provider, id, owner));
+			assertActive();
+			if (state === "active") runtime.unregisterVirtualModel(provider, id, owner);
+			else virtualModels.delete(JSON.stringify([provider, id]));
 		},
 		registerMcpServer(name, config) {
 			assertActive();
@@ -321,18 +330,25 @@ export function createExtensionAPI(
 
 	return {
 		api,
+		providers,
+		virtualModels,
 		servers(): RegisteredMcpServer[] {
 			return stagedMcp.owned(owner);
 		},
 		commit() {
 			for (const attach of pendingBus) attach();
-			for (const change of providerChanges) change();
+			for (const [id, provider] of providers) {
+				if ("id" in provider) runtime.registerNativeProvider(provider, owner);
+				else runtime.registerProvider(id, provider, owner);
+			}
+			for (const model of virtualModels.values()) runtime.registerVirtualModel(model, owner);
 			state = "active";
-			providerChanges.length = 0;
 			pendingBus.clear();
 			localBus.clear();
 		},
 		emitPending() {
+			providers.clear();
+			virtualModels.clear();
 			for (const event of pendingEmits.splice(0)) {
 				replaying = event;
 				try {
@@ -348,7 +364,8 @@ export function createExtensionAPI(
 			state = "discarded";
 			for (const dispose of subscriptions) dispose();
 			subscriptions.clear();
-			providerChanges.length = 0;
+			providers.clear();
+			virtualModels.clear();
 			pendingEmits.length = 0;
 			pendingBus.clear();
 			localBus.clear();

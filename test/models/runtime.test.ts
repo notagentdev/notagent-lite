@@ -101,7 +101,7 @@ describe("model catalogs", () => {
 			maxTokens: 16384,
 			contextWindow: 128000,
 		});
-		expect(registry.getAvailable()).toEqual([local]);
+		expect(registry.getAvailable().map(({ id }) => id)).toEqual(["base", "extra", local.id]);
 		expect(registry.find("test", "base")).toMatchObject({
 			name: "Override",
 			cost: { input: 7 },
@@ -422,7 +422,7 @@ describe("streaming and auth", () => {
 		expect(faux.state.callCount).toBe(0);
 	});
 
-	it("routes each request to a catalog model and forwards previous response, retry and state", async () => {
+	it("Scopes a virtual route and carries state through retry and continuation", async () => {
 		const faux = fauxProvider({ provider: "test", models: [{ id: "first", reasoning: true }, { id: "second" }] });
 		const runtime = await ModelRuntime.create({ providerFactories: { test: () => faux.provider }, authContext });
 		const registry = new ModelRegistry(runtime);
@@ -434,20 +434,35 @@ describe("streaming and auth", () => {
 			.mockReturnValueOnce({ model: second, thinkingLevel: "high" })
 			.mockReturnValueOnce({ model: { ...first, id: "missing" }, thinkingLevel: "off" });
 		registry.registerVirtualModel({
-			provider: "routing",
+			provider: "selected",
 			id: "smart",
 			name: "Smart",
 			thinkingLevels: ["low", "high"],
 			route,
 		});
-		const model = required(registry.find("routing", "smart"));
+		const model = required(registry.find("selected", "smart"));
 		expect(registry.getAvailable()).toContain(model);
 		expect(registry.hasConfiguredAuth(model)).toBe(true);
 		expect(() =>
 			registry.registerVirtualModel({ provider: first.provider, id: first.id, name: "Duplicate", route }),
 		).toThrow("conflicts");
-		const firstRoute = await runtime.resolveModel(model, [], { reason: "user", thinkingLevel: "medium" });
-		expect(firstRoute).toMatchObject({ model: first, thinkingLevel: "high", state: { request: 1 } });
+		faux.setResponses([fauxAssistantMessage("first route")]);
+		const beforeDispatch = vi.fn();
+		expect(
+			await runtime.completeSimple(model, context, {
+				route: { reason: "user" },
+				reasoning: "medium",
+				beforeDispatch,
+			}),
+		).toMatchObject({ stopReason: "stop", model: "first" });
+		expect(beforeDispatch).toHaveBeenCalledWith(
+			expect.objectContaining({
+				model: first,
+				thinkingLevel: "high",
+				state: { request: 1 },
+			}),
+			context,
+		);
 		const previous = {
 			...fauxAssistantMessage("previous"),
 			provider: first.provider,
@@ -458,6 +473,7 @@ describe("streaming and auth", () => {
 		faux.setResponses([
 			(transcript, options, state, physical: Model<string>) => {
 				expect(physical.id).toBe("second");
+				expect(physical.baseUrl).toBe(second.baseUrl);
 				expect(transcript.messages).toContain(previous);
 				expect(options?.reasoning).toBeUndefined();
 				expect(options?.apiKey).toBeUndefined();
@@ -473,7 +489,8 @@ describe("streaming and auth", () => {
 					model,
 					{ ...context, messages: [previous] },
 					{
-						route: { reason: "retry", state: firstRoute.state, failed },
+						route: { reason: "retry", failed },
+						baseUrl: "https://selected.invalid",
 						apiKey: "virtual-key",
 						env: { TEST_KEY: "virtual-env" },
 						headers: { "x-virtual": "private" },
@@ -494,8 +511,8 @@ describe("streaming and auth", () => {
 			stopReason: "error",
 			errorMessage: expect.stringContaining("unknown physical model"),
 		});
-		registry.unregisterVirtualModel("routing", "smart");
-		expect(registry.find("routing", "smart")).toBeUndefined();
+		registry.unregisterVirtualModel("selected", "smart");
+		expect(registry.find("selected", "smart")).toBeUndefined();
 	});
 
 	it("persists native OAuth login, applies its account endpoint and restores logout", async () => {
@@ -592,5 +609,124 @@ describe("streaming and auth", () => {
 		await runtime.removeRuntimeApiKey("test");
 		await runtime.logout("test");
 		expect(await registry.getApiKeyForProvider("test")).toBe("configured");
+	});
+});
+
+it("Catalog availability recovers when an environment key becomes available", async () => {
+	let key: string | undefined;
+	const options = {
+		authContext: { ...authContext, env: async (name: string) => (name === "OPENAI_API_KEY" ? key : undefined) },
+	};
+	const runtime = await ModelRuntime.create(options);
+	const registry = new ModelRegistry(runtime);
+	expect(await runtime.checkAuth("openai")).toBeUndefined();
+	key = "synthetic";
+	expect(await runtime.checkAuth("openai")).toBeDefined();
+	expect(registry.getAvailable().filter(({ provider }) => provider === "openai")).toEqual(runtime.getModels("openai"));
+	const cold = new ModelRegistry(await ModelRuntime.create(options));
+	expect(cold.getProviderAuthStatus("openai")).toMatchObject({ configured: true, source: "environment" });
+});
+
+it("Removing an override cannot reintroduce a physical and virtual ID collision", async () => {
+	const builtIn = fauxProvider({ provider: "example", models: [{ id: "shared" }] });
+	const override = fauxProvider({ provider: "example", models: [{ id: "other" }] });
+	const runtime = await ModelRuntime.create({ providerFactories: { example: () => builtIn.provider }, authContext });
+	runtime.registerProvider(override.provider);
+	runtime.registerVirtualModel({
+		provider: "example",
+		id: "shared",
+		name: "Virtual",
+		route: () => ({ model: override.getModel(), thinkingLevel: "off" }),
+	});
+	expect(runtime.getModel("example", "shared")?.api).toBe("pi-virtual");
+	runtime.unregisterProvider("example");
+	expect(runtime.getModels("example")).toEqual([builtIn.getModel()]);
+	expect(
+		runtime.getAvailableSnapshot().filter(({ provider, id }) => provider === "example" && id === "shared"),
+	).toEqual([]);
+});
+
+it("Shutdown rejects late credential transactions and waits for an admitted refresh commit", async () => {
+	const credentials = new InMemoryCredentialStore();
+	const faux = fauxProvider({ provider: "oauth" });
+	const expired = { type: "oauth" as const, access: "expired", refresh: "first", expires: 0 };
+	const rotated = { ...expired, access: "current", refresh: "next", expires: Number.MAX_SAFE_INTEGER };
+	await credentials.modify("oauth", async () => expired);
+	await credentials.modify("late", async () => expired);
+	const entered = Promise.withResolvers<void>();
+	const allowCommit = Promise.withResolvers<void>();
+	const refresh = vi.fn(async () => {
+		entered.resolve();
+		await allowCommit.promise;
+		return rotated;
+	});
+	const runtime = await ModelRuntime.create({ credentials, providerFactories: {}, authContext });
+	runtime.registerProvider({
+		...faux.provider,
+		refreshModels: async () => undefined,
+		auth: {
+			oauth: {
+				name: "Fixture",
+				login: async () => expired,
+				refresh,
+				toAuth: async ({ access }) => ({ apiKey: access }),
+			},
+		},
+	});
+	const request = runtime.refresh({ providers: ["oauth"], allowNetwork: true });
+	await entered.promise;
+	const finished = vi.fn();
+	const closed = runtime.close().then(finished);
+	try {
+		await expect(runtime.logout("late")).rejects.toThrow("Credential store delete failed");
+		await expect(runtime.refresh()).resolves.toMatchObject({ aborted: true });
+		expect(finished).not.toHaveBeenCalled();
+	} finally {
+		allowCommit.resolve();
+		await closed;
+	}
+	await expect(request).resolves.toMatchObject({ aborted: true });
+	await expect(credentials.read("oauth")).resolves.toEqual(rotated);
+	await expect(credentials.read("late")).resolves.toEqual(expired);
+	expect(refresh).toHaveBeenCalledOnce();
+});
+
+it("Applies a selected provider's endpoint and output limit when a route stays on that provider", async () => {
+	const faux = fauxProvider({ provider: "local" });
+	const runtime = await ModelRuntime.create({ providerFactories: { local: () => faux.provider }, authContext });
+	const physical = faux.getModel();
+	runtime.registerVirtualModel({
+		provider: "local",
+		id: "selected",
+		name: "Virtual",
+		route: () => ({ model: physical, thinkingLevel: "off" }),
+	});
+	faux.setResponses([
+		(...args) => {
+			const [, options, , model] = args;
+			expect(model.baseUrl).toBe("https://selected.invalid");
+			expect(options).toMatchObject({
+				apiKey: "selected-key",
+				headers: { marker: "selected" },
+				maxTokens: physical.maxTokens,
+			});
+			return fauxAssistantMessage("done");
+		},
+	]);
+	await expect(
+		runtime.completeSimple(required(runtime.getModel("local", "selected")), context, {
+			baseUrl: "https://selected.invalid",
+			apiKey: "selected-key",
+			headers: { marker: "selected" },
+		}),
+	).resolves.toMatchObject({ stopReason: "stop" });
+});
+
+it("Uses the shared redacted helper failure for models.json credentials", async () => {
+	const cmd = process.platform === "win32" ? "!Write-Output private; exit 3" : "!printf private >&2; exit 3";
+	const agentDir = await modelsFile(JSON.stringify({ providers: { fixture: { apiKey: cmd } } }));
+	const runtime = await ModelRuntime.create({ agentDir, providerFactories: {}, authContext });
+	await expect(runtime.getAuth("fixture")).rejects.toMatchObject({
+		cause: expect.objectContaining({ message: "Configured credential helper failed (exit 3)" }),
 	});
 });

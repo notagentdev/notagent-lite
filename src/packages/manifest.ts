@@ -117,19 +117,18 @@ async function* children(dir: string, rules: IgnoreRules[]) {
 	}
 }
 
-async function extensionEntrypoints(dir: string, ancestors: ReadonlySet<string>): Promise<string[]> {
+async function extensionEntrypoints(dir: string, ancestors: ReadonlySet<string>): Promise<string[] | undefined> {
 	const manifest = await readManifest(join(dir, "package.json"));
 	const pi = manifest?.pi;
 	if (isRecord(pi) && pi.extensions !== undefined) {
 		if (!stringList(pi.extensions)) throw new Error(`Invalid pi.extensions in ${dir}`);
-		const paths = await manifestEntries(dir, "extensions", pi.extensions, ancestors);
-		if (paths.length) return paths;
+		return manifestEntries(dir, "extensions", pi.extensions, ancestors);
 	}
 	for (const name of ["index.ts", "index.js"]) {
 		const path = join(dir, name);
 		if ((await fileStat(path))?.isFile()) return [path];
 	}
-	return [];
+	return undefined;
 }
 
 async function collectDirectory(
@@ -145,7 +144,7 @@ async function collectDirectory(
 	const rules = await ignoreRules(dir, inherited);
 	if (kind === "extensions") {
 		const entrypoints = await extensionEntrypoints(dir, lineage);
-		if (entrypoints.length) return entrypoints;
+		if (entrypoints) return entrypoints;
 	}
 	if (kind === "skills") {
 		const skill = join(dir, "SKILL.md");
@@ -156,7 +155,7 @@ async function collectDirectory(
 		if (info.isFile() && fileTypes[kind].test(path) && (kind !== "skills" || top)) paths.push(path);
 		if (!info.isDirectory()) continue;
 		if (kind === "extensions") {
-			if (!lineage.has(await realpath(path))) paths.push(...(await extensionEntrypoints(path, lineage)));
+			if (!lineage.has(await realpath(path))) paths.push(...((await extensionEntrypoints(path, lineage)) ?? []));
 		} else {
 			paths.push(...(await collectDirectory(path, kind, lineage, rules, false)));
 		}

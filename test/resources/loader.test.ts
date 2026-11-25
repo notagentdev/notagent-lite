@@ -1,6 +1,6 @@
 import { unlink, writeFile } from "node:fs/promises";
 import { expect, test, vi } from "vitest";
-import { ResourceLoader } from "../../src/resources/index.ts";
+import { buildSystemPrompt, ResourceLoader } from "../../src/resources/index.ts";
 import { resourceFixtures } from "./fixtures.ts";
 
 const { path, file } = resourceFixtures();
@@ -53,14 +53,16 @@ test("Project, global, pi compatibility, and extra resources resolve in order wi
 	});
 });
 
-test("Trust gates project defaults and settings while context, global settings, and explicitly selected paths load", async () => {
+test("An untrusted project contributes no automatic context to the system prompt", async () => {
 	await file("repo/.bpi/prompts/project.md", "Project");
 	await file("repo/.pi/prompts/legacy.md", "Legacy");
 	await file("repo/.pi/skills/legacy/SKILL.md", skill("legacy", "Legacy"));
 	await file("repo/.bpi/local/SKILL.md", skill("project-extra", "Project extra"));
 	await file("agent/custom/global.md", "Global settings");
 	await file("repo/explicit.md", "Explicit");
-	const context = await file("repo/CLAUDE.md", "Context");
+	const context = await file("repo/CLAUDE.md", "Untrusted local instructions");
+	const ancestor = await file("AGENTS.md", "Untrusted ancestor instructions");
+	const global = await file("agent/AGENTS.md", "Global instructions");
 	const getProjectSettings = vi.fn(() => ({ skills: ["local"] }));
 	const loader = new ResourceLoader({
 		cwd: path("repo"),
@@ -73,14 +75,22 @@ test("Trust gates project defaults and settings while context, global settings, 
 	expect(getProjectSettings).not.toHaveBeenCalled();
 	expect(loader.getPrompts().prompts.map(({ name }) => name)).toEqual(["global", "explicit"]);
 	expect(loader.getSkills().skills).toEqual([]);
-	expect(loader.getContextFiles()).toContainEqual({
-		path: context,
-		content: "Context",
-		sourceInfo: { path: context, source: "local", scope: "project", origin: "top-level", baseDir: path("repo") },
-	});
-	expect(loader.getAgentsFiles().agentsFiles).toContainEqual({ path: context, content: "Context" });
+	expect(loader.getAgentsFiles().agentsFiles).toEqual([{ path: global, content: "Global instructions" }]);
+	const prompt = buildSystemPrompt({ cwd: path("repo"), contextFiles: loader.getContextFiles() });
+	expect(prompt).toContain("Global instructions");
+	expect(prompt).not.toContain("Untrusted");
+	expect(loader.getDiagnostics()).toEqual(
+		expect.arrayContaining(
+			[context, ancestor].map((path) =>
+				expect.objectContaining({ path, message: expect.stringContaining("untrusted") }),
+			),
+		),
+	);
 
 	await loader.reload({ projectTrusted: true });
+	expect(loader.getAgentsFiles().agentsFiles.map(({ path }) => path)).toEqual(
+		expect.arrayContaining([global, ancestor, context]),
+	);
 	expect(getProjectSettings).toHaveBeenCalledOnce();
 	expect(loader.getSkills().skills.map(({ name }) => name)).toEqual(["legacy", "project-extra"]);
 	expect(loader.getPrompts().prompts.map(({ name }) => name)).toEqual(["project", "legacy", "global", "explicit"]);
@@ -195,4 +205,26 @@ test("System prompt overrides and append files respect trust and preserve source
 	expect(explicit.getAppendSystemPromptSources()).toEqual([
 		expect.objectContaining({ path: append, scope: "temporary" }),
 	]);
+});
+
+test("Adding a prompt does not reread unrelated skill, context or system files", async () => {
+	const skillPath = await file("agent/skills/fixture/SKILL.md", skill("fixture", "Original skill"));
+	const agentContext = await file("agent/AGENTS.md", "Original context");
+	const systemPath = await file("agent/SYSTEM.md", "Original system");
+	await file("repo/extra.md", "New prompt");
+	const originalPrompt = await file("agent/prompts/original.md", "Original prompt");
+	const loader = new ResourceLoader({ cwd: path("repo"), agentDir: path("agent"), homeDir: path("home") });
+	await loader.reload();
+
+	await Promise.all([unlink(skillPath), unlink(agentContext), unlink(systemPath), unlink(originalPrompt)]);
+	const metadata = { source: "extension", scope: "user", origin: "top-level" } as const;
+	const paths = { promptPaths: [{ path: "extra.md", metadata }] };
+	await loader.extendResources(paths);
+	expect(loader.getPrompts().prompts.map(({ name }) => name)).toEqual(["original", "extra"]);
+	expect(loader.getSkills().skills[0]?.description).toBe("Original skill");
+	expect(loader.getContextFiles()[0]?.content).toBe("Original context");
+	expect(loader.getSystemPrompt()).toBe("Original system");
+	await unlink(path("repo", "extra.md"));
+	await loader.extendResources(paths);
+	expect(loader.getPrompts().prompts.map(({ name }) => name)).toEqual(["original", "extra"]);
 });

@@ -1,4 +1,5 @@
-import type { ModelRegistry } from "../models/types.ts";
+import type { Provider } from "@earendil-works/pi-ai";
+import type { ModelRegistry, ProviderConfigInput } from "../models/types.ts";
 import { normalizeBuildSystemPromptOptions } from "../resources/index.ts";
 import type { ReadonlySessionManager } from "../session/types.ts";
 import type { Theme } from "../ui/types.ts";
@@ -14,6 +15,83 @@ import type {
 	ReplacedSessionContext,
 	UIPromptKind,
 } from "./types.ts";
+
+export function withRegistryOwner<T extends ExtensionContext>(
+	context: T,
+	runtime: HostedExtensionRuntime,
+	owner: string,
+): T {
+	const descriptors = Object.getOwnPropertyDescriptors(context);
+	const owned = Object.create(Object.getPrototypeOf(context), {
+		...descriptors,
+		modelRegistry: { configurable: true },
+	});
+	return Object.defineProperty(owned, "modelRegistry", {
+		get: () => runtime.modelRegistryFor(owner),
+		enumerable: true,
+	});
+}
+
+export function bindModelRegistry(
+	registry: ModelRegistry,
+	runtime: HostedExtensionRuntime,
+	owner?: string,
+): ModelRegistry {
+	const requireOwner = () => {
+		if (owner === undefined) throw new Error("Model registry mutation requires an extension owner");
+		return owner;
+	};
+	const mutations = {
+		registerProvider(provider: string | Provider, config?: ProviderConfigInput) {
+			const path = requireOwner();
+			if (typeof provider !== "string") return runtime.registerNativeProvider(provider, path);
+			if (!config) throw new Error(`Provider "${provider}" requires a configuration`);
+			runtime.registerProvider(provider, config, path);
+		},
+		unregisterProvider: (provider: string) => runtime.unregisterProvider(provider, requireOwner()),
+		registerVirtualModel: (definition: Parameters<ModelRegistry["registerVirtualModel"]>[0]) =>
+			runtime.registerVirtualModel(
+				{
+					...definition,
+					route: (request) => {
+						runtime.assertActive();
+						return definition.route(request);
+					},
+				},
+				requireOwner(),
+			),
+		unregisterVirtualModel: (provider: string, id: string) =>
+			runtime.unregisterVirtualModel(provider, id, requireOwner()),
+	};
+	const methods = new Map<PropertyKey, (...args: unknown[]) => unknown>();
+	const get = (target: ModelRegistry, key: PropertyKey) => {
+		runtime.assertActive();
+		const method: unknown = Object.hasOwn(mutations, key) ? Reflect.get(mutations, key) : Reflect.get(target, key);
+		if (typeof method !== "function") return method;
+		let guarded = methods.get(key);
+		if (!guarded) {
+			guarded = (...args) => {
+				runtime.assertActive();
+				return Reflect.apply(method, target, args);
+			};
+			methods.set(key, guarded);
+		}
+		return guarded;
+	};
+	return new Proxy(registry, {
+		get,
+		getOwnPropertyDescriptor(target, key) {
+			const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
+			if (descriptor && typeof descriptor.value === "function") {
+				return { ...descriptor, value: get(target, key) };
+			}
+			return descriptor;
+		},
+		set: () => false,
+		defineProperty: () => false,
+		deleteProperty: () => false,
+	});
+}
 
 function noop(): undefined {
 	return undefined;
@@ -129,7 +207,6 @@ export function createContexts(
 	runtime: HostedExtensionRuntime,
 	cwd: string,
 	sessionManager: ReadonlySessionManager,
-	modelRegistry: ModelRegistry,
 	emitPrompt: (type: "ui_prompt_start" | "ui_prompt_end", prompt: Prompt) => void,
 	getTheme?: () => Theme,
 ) {
@@ -184,7 +261,7 @@ export function createContexts(
 		},
 	);
 
-	function createContext(): ExtensionContext {
+	function createContext(owner?: string): ExtensionContext {
 		return {
 			get ui() {
 				check();
@@ -207,7 +284,7 @@ export function createContexts(
 			},
 			get modelRegistry() {
 				check();
-				return modelRegistry;
+				return runtime.modelRegistryFor(owner);
 			},
 			get model() {
 				return bound().getModel();
@@ -282,9 +359,9 @@ export function createContexts(
 		hasUI,
 		createContext,
 		createCommandContext,
-		createToolContext(id: string, signal: AbortSignal | undefined): ExtensionToolContext {
+		createToolContext(id: string, signal: AbortSignal | undefined, owner?: string): ExtensionToolContext {
 			return Object.defineProperty(
-				Object.assign(createContext(), {
+				Object.assign(createContext(owner), {
 					executeTool: (
 						name: string,
 						args: unknown,

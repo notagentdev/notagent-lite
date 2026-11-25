@@ -67,12 +67,25 @@ export async function loadProjectContextFiles(
 		cwd: string;
 		agentDir: string;
 		homeDir?: string;
+		projectTrusted?: boolean;
 	},
 	diagnostics: ResourceDiagnostic[] = [],
 ): Promise<ContextFile[]> {
 	const cwd = resolveResourcePath(options.cwd, undefined, options.homeDir);
 	const agentDir = resolveResourcePath(options.agentDir, undefined, options.homeDir);
 	const dirs = ancestors(cwd);
+	if (!options.projectTrusted) {
+		const global = await loadContextFile(agentDir, diagnostics);
+		for (const dir of dirs) {
+			if (pathKey(dir) === pathKey(agentDir)) continue;
+			for (const name of CONTEXT_NAMES) {
+				const path = join(dir, name);
+				if ((await entryKind(path, diagnostics, true))?.isFile())
+					warn(diagnostics, path, "Skipped automatic context because the project is untrusted");
+			}
+		}
+		return global ? [global] : [];
+	}
 	const loaded = new Map<string, ContextFile>();
 	for (const dir of new Set([agentDir, ...dirs])) {
 		const file = await loadContextFile(dir, diagnostics);

@@ -244,7 +244,11 @@ export class PackageManager {
 			return this.withScope(scope, async (root) => {
 				const packages = this.packages(scope);
 				const remaining = packages.filter((entry) => !this.matchingSource(entry, scope, spec.identity));
-				if (remaining.length === packages.length) return { status: "not-configured" };
+				if (remaining.length === packages.length) {
+					// Complete disk cleanup if an earlier removal committed settings before interruption.
+					await deletePackage(root, spec, () => Promise.resolve());
+					return { status: "not-configured" };
+				}
 				await deletePackage(root, spec, () => this.save(scope, remaining));
 				return { status: "removed" };
 			});

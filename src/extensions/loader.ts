@@ -10,6 +10,7 @@ import { createJiti } from "jiti";
 import * as typebox from "typebox";
 import * as compile from "typebox/compile";
 import * as value from "typebox/value";
+import { ModelRuntime } from "../models/index.ts";
 import { createExtensionAPI } from "./api.ts";
 import { createExtensionDiscovery, type DiscoveredExtension, type ExtensionDiscoveryOptions } from "./discovery.ts";
 import { errorMessage, isRecord } from "./helpers.ts";
@@ -28,6 +29,7 @@ import type {
 export interface LoadExtensionOptions {
 	cwd: string;
 	codingAgentEntry: string;
+	agentDir?: string;
 	eventBus?: EventBus;
 	inlineExtensions?: readonly InlineExtension[];
 	flagValues?: ReadonlyMap<string, boolean | string>;
@@ -35,6 +37,8 @@ export interface LoadExtensionOptions {
 	preTrust?: boolean;
 	/** Include built-ins without an explicit CLI selection. */
 	autoloadBuiltins?: boolean;
+	/** Catalog used to validate model registrations before publishing a factory. */
+	modelRuntime?: Pick<ModelRuntime, "validateExtensionRegistrations">;
 }
 
 export interface HostedLoadResult extends LoadExtensionsResult {
@@ -152,6 +156,22 @@ export async function loadExtensions(
 	const extensions: Extension[] = [];
 	const staged: StagedExtension[] = [];
 	const visibleMcp = new McpServers();
+	let validator: Promise<Pick<ModelRuntime, "validateExtensionRegistrations">> | undefined;
+	const validateModels = async (transaction: StagedExtension["transaction"], previous: StagedExtension[]) => {
+		if (!transaction.providers.size && !transaction.virtualModels.size) return;
+		validator ??= options.modelRuntime
+			? Promise.resolve(options.modelRuntime)
+			: ModelRuntime.create({ agentDir: options.agentDir });
+		const winners = new Map(transaction.providers);
+		for (const { transaction: prior } of [...previous].reverse()) {
+			for (const [id, provider] of prior.providers) winners.set(id, provider);
+		}
+		const virtual = [
+			...previous.flatMap(({ transaction: prior }) => [...prior.virtualModels.values()]),
+			...transaction.virtualModels.values(),
+		];
+		(await validator).validateExtensionRegistrations(transaction.providers, virtual, winners);
+	};
 	const currentFlags = new Map<string, ExtensionFlag>();
 	const readFlag = (name: string) => currentFlags.get(name);
 	const claimFlag = (name: string) => {
@@ -195,6 +215,10 @@ export async function loadExtensions(
 			}
 			await factory(transaction.api);
 			if (!extension.replaceable) {
+				await validateModels(
+					transaction,
+					staged.filter(({ extension }) => !extension.replaceable),
+				);
 				const batch = visibleMcp.fork();
 				for (const server of transaction.servers()) batch.register(server, extension.resolvedPath);
 				visibleMcp.commit(batch);
@@ -221,6 +245,7 @@ export async function loadExtensions(
 			continue;
 		}
 		try {
+			await validateModels(transaction, committed);
 			const batch = runtime.mcpServers.fork();
 			for (const server of transaction.servers()) batch.register(server, extension.resolvedPath);
 			transaction.commit();

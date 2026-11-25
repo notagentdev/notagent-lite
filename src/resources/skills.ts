@@ -2,7 +2,7 @@ import { readFile, realpath } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
 import ignore from "ignore";
 import type { SourceInfo } from "../config/types.ts";
-import type { DiscoveryOptions, ResourcePath } from "./discovery.ts";
+import type { DiscoveryOptions, DiscoverySnapshot, ResourcePath } from "./discovery.ts";
 import {
 	conventionalPaths,
 	directoryEntries,
@@ -143,8 +143,12 @@ async function loadSkillFile(
 	};
 }
 
+export function discoverSkillsSnapshot(paths: ResourcePath[], previous?: DiscoverySnapshot<Skill>) {
+	return discoverResources("skill", paths, listSkillFiles, loadSkillFile, previous);
+}
+
 export async function discoverSkills(paths: ResourcePath[]): Promise<LoadSkillsResult> {
-	const { items, diagnostics } = await discoverResources("skill", paths, listSkillFiles, loadSkillFile);
+	const { items, diagnostics } = await discoverSkillsSnapshot(paths);
 	return { skills: items, diagnostics };
 }
 

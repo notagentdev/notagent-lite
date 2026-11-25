@@ -153,3 +153,10 @@ it("supports a standalone local extension and rejects manifest traversal", async
 	await write("package.json", '{"pi":{"extensions":["{..,safe}/*.ts"]}}');
 	await expect(resolvePackageManifest(root, options)).rejects.toThrow("Invalid pi manifest path");
 });
+
+it("An empty nested pi.extensions list suppresses index fallback", async () => {
+	await write("extensions/disabled/package.json", '{"pi":{"extensions":[]}}');
+	await write("extensions/disabled/index.ts");
+	await write("extensions/enabled/index.ts");
+	expect(await names()).toEqual(["extensions:extensions/enabled/index.ts"]);
+});

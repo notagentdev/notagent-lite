@@ -23,7 +23,8 @@ import {
 	type Provider,
 	type ThinkingLevelMap,
 } from "@earendil-works/pi-ai";
-import { builtinProviderFactories } from "./builtins.ts";
+import { ConfigValueResolver } from "../config/index.ts";
+import { builtinProviderFactories, hasAmbientCredential } from "./builtins.ts";
 import { loadModelConfig, type ModelConfig } from "./config.ts";
 import { runtimeCredentials } from "./credentials.ts";
 import { loginInteraction, oauthProviders } from "./login.ts";
@@ -35,7 +36,14 @@ import {
 	withEnvironment,
 	ZERO_COST,
 } from "./provider.ts";
-import { type ProviderObservers, type StreamOptions, streamSimple, VIRTUAL_MODEL_API } from "./stream.ts";
+import {
+	dispatchStream,
+	type ProviderObservers,
+	type ResolveRoute,
+	type StreamOptions,
+	simpleToolChoice,
+	VIRTUAL_MODEL_API,
+} from "./stream.ts";
 import { effectiveThinkingLevel, THINKING_LEVELS } from "./thinking.ts";
 import type {
 	AuthStatus,
@@ -59,6 +67,8 @@ export class ModelRuntime implements Runtime {
 	readonly #options: ModelRuntimeOptions;
 	readonly #path: string | undefined;
 	readonly #models: MutableModels;
+	readonly #values: ConfigValueResolver;
+	readonly #shutdown = new AbortController();
 	readonly #credentials: ReturnType<typeof runtimeCredentials>;
 	readonly #context: ReturnType<typeof defaultProviderAuthContext>;
 	readonly #factories: ReadonlyMap<string, () => Provider>;
@@ -67,8 +77,12 @@ export class ModelRuntime implements Runtime {
 	readonly #composed = new Map<string, Composition>();
 	readonly #oauth = new Map<string, OAuthCredential>();
 	readonly #stored = new Map<string, Credential["type"]>();
-	readonly #availability = new Map<string, { models: readonly AnyModel[]; check?: AuthCheck }>();
-	readonly #virtual = new Map<string, Map<string, { definition: VirtualModelDefinition; model: Model<Api> }>>();
+	readonly #authChecks = new Map<string, AuthCheck | undefined>();
+	readonly #availability = new Map<string, readonly AnyModel[]>();
+	readonly #virtual = new Map<
+		string,
+		Map<string, { definition: VirtualModelDefinition; model: Model<Api>; state?: unknown }>
+	>();
 	#config: ModelConfig;
 	#catalog: readonly AnyModel[] | undefined;
 	#refreshQueue: Promise<unknown> = Promise.resolve();
@@ -76,6 +90,7 @@ export class ModelRuntime implements Runtime {
 	private constructor(options: ModelRuntimeOptions, config: ModelConfig, path: string | undefined) {
 		this.#options = options;
 		this.#path = path;
+		this.#values = new ConfigValueResolver({ cwd: process.cwd() });
 		this.#config = config;
 		this.#factories = new Map(Object.entries(options.providerFactories ?? builtinProviderFactories));
 		this.#context = options.authContext ?? defaultProviderAuthContext();
@@ -104,6 +119,18 @@ export class ModelRuntime implements Runtime {
 			const signal =
 				options.signal && timeout ? AbortSignal.any([options.signal, timeout]) : (options.signal ?? timeout);
 			await runtime.#refresh({ allowNetwork: options.allowModelNetwork ?? false, signal });
+		}
+		if (!(options.refreshOnCreate ?? options.allowModelNetwork)) {
+			await Promise.all(
+				runtime.getProviderIds().map(async (id) => {
+					const key = runtime.#config.providers.get(id)?.apiKey;
+					if (
+						(key?.includes("$") && !key.startsWith("!")) ||
+						(await hasAmbientCredential(id, (name) => runtime.#context.env(name)))
+					)
+						await runtime.checkAuth(id, { signal: options.signal });
+				}),
+			);
 		}
 		return runtime;
 	}
@@ -157,6 +184,7 @@ export class ModelRuntime implements Runtime {
 			user,
 			extension?.config,
 			this.#context,
+			this.#values,
 			extension?.native !== undefined,
 		);
 		composition.setOAuth(this.#oauth.get(id));
@@ -166,6 +194,7 @@ export class ModelRuntime implements Runtime {
 	#publish(id: string, composition: Composition | undefined): void {
 		this.#catalog = undefined;
 		this.#availability.delete(id);
+		this.#authChecks.delete(id);
 		if (composition) {
 			this.#composed.set(id, composition);
 			this.#models.setProvider(composition.provider);
@@ -176,7 +205,10 @@ export class ModelRuntime implements Runtime {
 	}
 
 	#getVirtual(id: string): Model<Api>[] {
-		return Array.from(this.#virtual.get(id)?.values() ?? [], ({ model }) => model);
+		const entries = this.#virtual.get(id);
+		if (!entries) return [];
+		const physicalIds = new Set(this.#models.getAllModels(id).map(({ id }) => id));
+		return Array.from(entries.values(), ({ model }) => model).filter((model) => !physicalIds.has(model.id));
 	}
 
 	getModels: Runtime["getModels"] = (id) => this.getModelsOfType("chat", id);
@@ -211,9 +243,21 @@ export class ModelRuntime implements Runtime {
 		const provider = this.getProvider(id);
 		if (!provider) return undefined;
 		const check = await this.#models.checkAuth(id, options);
+		let models: readonly AnyModel[] = [];
+		if (check) {
+			models = this.#models.getAllModels(id);
+			if (provider.filterAllModels || provider.filterModels) {
+				const credential = await this.#credentials.credentials.read(id, options);
+				if (provider.filterAllModels) models = provider.filterAllModels(models, credential);
+				else if (provider.filterModels) {
+					const allowed = new Set(provider.filterModels(provider.getModels(), credential).map((model) => model.id));
+					models = models.filter((model) => !isModelType(model, "chat") || allowed.has(model.id));
+				}
+			}
+		}
 		if (this.#composed.get(id)?.provider === provider) {
-			const previous = this.#availability.get(id);
-			this.#availability.set(id, { models: check ? (previous?.models ?? this.#models.getAllModels(id)) : [], check });
+			this.#authChecks.set(id, check);
+			this.#availability.set(id, models);
 		}
 		return check;
 	};
@@ -222,28 +266,9 @@ export class ModelRuntime implements Runtime {
 		const ids = id === undefined ? this.getProviderIds() : [id];
 		return (
 			await Promise.all(
-				ids.map(async (providerId) => {
-					const provider = this.getProvider(providerId);
-					const virtual = this.#getVirtual(providerId);
-					if (!provider) return virtual;
-					const check = await this.#models.checkAuth(providerId, options);
-					let models: readonly AnyModel[] = [];
-					if (check) {
-						models = this.#models.getAllModels(providerId);
-						if (provider.filterAllModels || provider.filterModels) {
-							const credential = await this.#credentials.credentials.read(providerId, options);
-							if (provider.filterAllModels) models = provider.filterAllModels(models, credential);
-							else if (provider.filterModels) {
-								const allowed = new Set(
-									provider.filterModels(provider.getModels(), credential).map((model) => model.id),
-								);
-								models = models.filter((model) => !isModelType(model, "chat") || allowed.has(model.id));
-							}
-						}
-					}
-					if (this.#composed.get(providerId)?.provider === provider)
-						this.#availability.set(providerId, { models, check });
-					return [...models, ...virtual];
+				ids.map(async (provider) => {
+					await this.checkAuth(provider, options);
+					return [...(this.#availability.get(provider) ?? []), ...this.#getVirtual(provider)];
 				}),
 			)
 		).flat();
@@ -256,7 +281,7 @@ export class ModelRuntime implements Runtime {
 	getAvailableSnapshot: Runtime["getAvailableSnapshot"] = () =>
 		this.getProviderIds().flatMap((id) => {
 			const snapshot = this.#availability.get(id);
-			const models = snapshot?.models ?? (this.getProviderAuthStatus(id).configured ? this.getModels(id) : []);
+			const models = snapshot ?? (this.getProviderAuthStatus(id).configured ? this.getModels(id) : []);
 			return [
 				...models.filter((model) => isModelType(model, "chat")).filter((model) => model.api !== VIRTUAL_MODEL_API),
 				...this.#getVirtual(id),
@@ -268,18 +293,18 @@ export class ModelRuntime implements Runtime {
 	}
 
 	getProviderAuthStatus(id: string): AuthStatus {
-		const snapshot = this.#availability.get(id);
-		const check = snapshot?.check;
+		const checked = this.#authChecks.has(id);
+		const check = this.#authChecks.get(id);
 		const key = this.#extensions.get(id)?.config?.apiKey ?? this.#config.providers.get(id)?.apiKey;
 		const stored = this.#stored.get(id);
 		if (this.#credentials.keys.has(id)) return { configured: true, source: "runtime" };
 		if (stored)
 			return {
-				configured: snapshot ? !!check : !!this.getProvider(id)?.auth[stored === "oauth" ? "oauth" : "apiKey"],
+				configured: checked ? !!check : !!this.getProvider(id)?.auth[stored === "oauth" ? "oauth" : "apiKey"],
 				source: "stored",
 				label: check?.source,
 			};
-		if (check?.source === "configured API key" || (!snapshot && key && (key.startsWith("!") || !key.includes("$")))) {
+		if (check?.source === "configured API key" || (!checked && key && (key.startsWith("!") || !key.includes("$")))) {
 			return {
 				configured: true,
 				source:
@@ -299,11 +324,10 @@ export class ModelRuntime implements Runtime {
 	}
 
 	isUsingOAuth(id: string): boolean {
-		const snapshot = this.#availability.get(id);
 		return (
 			!this.#credentials.keys.has(id) &&
-			(snapshot
-				? snapshot.check?.type === "oauth"
+			(this.#authChecks.has(id)
+				? this.#authChecks.get(id)?.type === "oauth"
 				: this.#stored.get(id) === "oauth" && this.getProvider(id)?.auth.oauth !== undefined)
 		);
 	}
@@ -334,7 +358,12 @@ export class ModelRuntime implements Runtime {
 		this.getProvider(model.provider);
 		const raw = this.#composed.get(model.provider)?.getConfiguredModelHeaders(model);
 		if (!raw) return model;
-		const headers = await resolveHeaders(raw, withEnvironment(this.#context, options?.env), options?.signal);
+		const headers = await resolveHeaders(
+			raw,
+			withEnvironment(this.#context, options?.env),
+			this.#values,
+			options?.signal,
+		);
 		return { ...model, headers: mergeHeaders(model.headers, headers) };
 	}
 
@@ -349,39 +378,39 @@ export class ModelRuntime implements Runtime {
 	}
 
 	setRuntimeApiKey: Runtime["setRuntimeApiKey"] = async (id, apiKey, options) => {
+		this.#shutdown.signal.throwIfAborted();
 		options?.signal?.throwIfAborted();
 		this.#credentials.keys.set(id, apiKey);
 		await this.getAllAvailable(id, options);
 	};
 
 	removeRuntimeApiKey: Runtime["removeRuntimeApiKey"] = async (id, options) => {
+		this.#shutdown.signal.throwIfAborted();
 		options?.signal?.throwIfAborted();
 		this.#credentials.keys.delete(id);
 		await this.getAllAvailable(id, options);
 	};
 
-	settleCredentialWrites: Runtime["settleCredentialWrites"] = () => this.#credentials.settle();
+	async close(): Promise<void> {
+		const credentials = this.#credentials.close();
+		this.#shutdown.abort(new Error("Model runtime is closed"));
+		await Promise.all([credentials, this.#refreshQueue]);
+	}
+
 	listCredentials: Runtime["listCredentials"] = (options) => this.#credentials.credentials.list(options);
 
-	stream: Runtime["stream"] = (model, context, options) =>
-		lazyStream(
-			model,
-			async () => {
-				if (model.api === VIRTUAL_MODEL_API)
-					throw new Error(`Virtual model "${model.provider}/${model.id}" requires streamSimple or a physical route`);
-				return this.#models.stream(await this.#requestModel(model, options), context, options);
-			},
-			undefined,
-			options?.signal,
-		);
-
-	complete: Runtime["complete"] = (model, context, options) => this.stream(model, context, options).result();
-
 	streamSimple(model: Model<Api>, context: Parameters<Runtime["streamSimple"]>[1], options?: StreamOptions) {
-		return streamSimple(
-			this,
-			async (physical, transcript, request) =>
-				this.#models.streamSimple(await this.#requestModel(physical, request), transcript, request),
+		return dispatchStream(
+			this.#resolveRoute,
+			async (physical, transcript, request, mode) => {
+				const prepared = await this.#requestModel(physical, request);
+				return mode === "api"
+					? this.#models.stream(prepared, transcript, { ...request })
+					: this.#models.streamSimple(prepared, transcript, {
+							...request,
+							toolChoice: simpleToolChoice(request.toolChoice),
+						});
+			},
 			model,
 			context,
 			options,
@@ -428,6 +457,7 @@ export class ModelRuntime implements Runtime {
 		interaction?: AuthInteraction,
 		options?: LoginOptions,
 	): Promise<Credential> {
+		this.#shutdown.signal.throwIfAborted();
 		this.getProvider(id);
 		const type = typeof input === "string" ? input : "oauth";
 		const callbacks = typeof input === "string" ? interaction : loginInteraction(input);
@@ -454,9 +484,15 @@ export class ModelRuntime implements Runtime {
 	}
 
 	refresh(options?: ModelsRefreshOptions): Promise<ModelsRefreshResult> {
+		const shutdown = this.#shutdown.signal;
+		const signal = options?.signal ? AbortSignal.any([options.signal, shutdown]) : shutdown;
+		const aborted = () => ({ aborted: true, errors: new Map<string, Error>() });
+		if (signal.aborted) return Promise.resolve(aborted());
 		const refresh = this.#refreshQueue.then(async () => {
+			if (signal.aborted) return aborted();
 			const config = await loadModelConfig(this.#path, (id) => this.#factories.has(id));
-			if (options?.signal?.aborted) return { aborted: true, errors: new Map<string, Error>() };
+			if (signal.aborted) return aborted();
+			this.#values.invalidate();
 			const changed = new Set([...this.#config.providers.keys(), ...config.providers.keys()]);
 			const previous = this.#config;
 			this.#config = config;
@@ -470,13 +506,17 @@ export class ModelRuntime implements Runtime {
 					this.getProvider(id);
 				}
 			}
-			return this.#refresh(options);
+			return this.#refresh({ ...options, signal });
 		});
 		this.#refreshQueue = refresh.catch(() => undefined);
 		return refresh;
 	}
 
 	async #refresh(options?: ModelsRefreshOptions): Promise<ModelsRefreshResult> {
+		const shutdown = this.#shutdown.signal;
+		const signal = options?.signal ? AbortSignal.any([options.signal, shutdown]) : shutdown;
+		const aborted = () => ({ aborted: true, errors: new Map<string, Error>() });
+		if (signal.aborted) return Promise.resolve(aborted());
 		const ids = options?.providers ?? this.getProviderIds();
 		const errors = new Map<string, Error>();
 		await Promise.all(
@@ -518,8 +558,6 @@ export class ModelRuntime implements Runtime {
 		const previous = this.#extensions.get(provider);
 		const defined = Object.fromEntries(Object.entries(config).filter(([, value]) => value !== undefined));
 		const merged = { ...previous?.config, ...defined };
-		if (merged.streamSimple && !merged.api)
-			throw new Error(`Provider "${provider}" requires api when registering streamSimple`);
 		this.#register(provider, { config: merged });
 	}
 
@@ -527,11 +565,54 @@ export class ModelRuntime implements Runtime {
 		this.#register(provider.id, { native: provider });
 	}
 
-	#register(id: string, extension: ExtensionProvider): void {
+	/** Validate a factory's proposed registrations against its prospective catalog without publishing them. */
+	validateExtensionRegistrations(
+		providers: ReadonlyMap<string, Provider | ProviderConfigInput>,
+		virtual: readonly VirtualModelDefinition[],
+		winners: ReadonlyMap<string, Provider | ProviderConfigInput>,
+	): void {
+		const providerFor = (id: string, provider: Provider | ProviderConfigInput) =>
+			this.#prepareExtension(id, "id" in provider ? { native: provider } : { config: provider })?.provider;
+
+		const prospective = new Map<string, Provider | undefined>();
+		for (const [id, provider] of providers) {
+			const candidate = providerFor(id, provider);
+			if (winners.get(id) === provider) prospective.set(id, candidate);
+		}
+		for (const definition of virtual) {
+			const { provider: id, id: model } = definition;
+			if (!id.trim() || !model.trim() || typeof definition.route !== "function") {
+				throw new Error("registerVirtualModel requires a provider, id and route");
+			}
+			if (!prospective.has(id)) {
+				const winner = winners.get(id);
+				prospective.set(id, winner ? providerFor(id, winner) : (this.#composed.get(id) ?? this.#compose(id))?.provider);
+			}
+			const provider = prospective.get(id);
+			if ((provider?.getAllModels?.() ?? provider?.getModels())?.some((entry) => entry.id === model)) {
+				throw new Error(`Virtual model "${id}/${model}" conflicts with a physical model`);
+			}
+		}
+	}
+
+	#prepareExtension(id: string, extension: ExtensionProvider): Composition | undefined {
 		if (!id.trim()) throw new Error("Provider id must not be empty");
+		const config = extension.config;
+		if (config?.streamSimple !== undefined) {
+			if (typeof config.streamSimple !== "function")
+				throw new Error(`Provider "${id}" requires a streamSimple function`);
+			if (typeof config.api !== "string" || !config.api.trim())
+				throw new Error(`Provider "${id}" requires api when registering streamSimple`);
+		}
 		const composition = this.#compose(id, extension);
 		composition?.validate();
-		for (const model of composition?.provider.getModels() ?? []) {
+		return composition;
+	}
+
+	#register(id: string, extension: ExtensionProvider): void {
+		const composition = this.#prepareExtension(id, extension);
+		const provider = composition?.provider;
+		for (const model of provider?.getAllModels?.() ?? provider?.getModels() ?? []) {
 			if (this.#virtual.get(id)?.has(model.id))
 				throw new Error(`Physical model "${id}/${model.id}" conflicts with a virtual model`);
 		}
@@ -556,7 +637,7 @@ export class ModelRuntime implements Runtime {
 
 	registerVirtualModel(definition: VirtualModelDefinition): void {
 		const { provider, id, name } = definition;
-		if (this.getPhysicalModel(provider, id))
+		if (this.#hasPhysicalId(provider, id))
 			throw new Error(`Virtual model "${provider}/${id}" conflicts with a physical model`);
 		const levels = definition.thinkingLevels?.length ? definition.thinkingLevels : ["off"];
 		const map: ThinkingLevelMap = Object.fromEntries(
@@ -587,11 +668,17 @@ export class ModelRuntime implements Runtime {
 		if (entries?.size === 0) this.#virtual.delete(provider);
 	}
 
-	resolveModel: Runtime["resolveModel"] = async (model, messages, options) => {
+	#hasPhysicalId(provider: string, id: string): boolean {
+		this.getProvider(provider);
+		return this.#models.getAllModels(provider).some((model) => model.id === id);
+	}
+
+	#resolveRoute: ResolveRoute = async (model, messages, options) => {
 		const thinkingLevel = effectiveThinkingLevel(model, { explicit: options.thinkingLevel });
 		if (model.api !== VIRTUAL_MODEL_API) return { model, thinkingLevel };
 		const entry = this.#virtual.get(model.provider)?.get(model.id);
-		if (!entry) throw new Error(`Unknown virtual model "${model.provider}/${model.id}"`);
+		if (!entry || this.#hasPhysicalId(model.provider, model.id))
+			throw new Error(`Unknown virtual model "${model.provider}/${model.id}"`);
 		const physicalResponse = (response: AssistantMessage | undefined) => {
 			if (!response) return undefined;
 			const previous = this.getPhysicalModel(response.provider, response.model);
@@ -604,7 +691,7 @@ export class ModelRuntime implements Runtime {
 		options.signal?.throwIfAborted();
 		const route = await entry.definition.route({
 			...options,
-			state: options.reason === "direct" ? undefined : options.state,
+			state: entry.state,
 			model: entry.model,
 			messages,
 			thinkingLevel,
@@ -615,12 +702,11 @@ export class ModelRuntime implements Runtime {
 		const physical = this.getPhysicalModel(route.model.provider, route.model.id);
 		if (!physical)
 			throw new Error(`Virtual model routed to unknown physical model "${route.model.provider}/${route.model.id}"`);
-		if (!(await this.checkAuth(physical.provider, options)))
-			throw new Error(`Provider is not configured: ${physical.provider}`);
+		if (route.state !== undefined) entry.state = route.state;
 		return {
 			model: physical,
 			thinkingLevel: effectiveThinkingLevel(physical, { explicit: route.thinkingLevel }),
-			state: options.reason === "direct" ? undefined : route.state,
+			state: route.state,
 		};
 	};
 }

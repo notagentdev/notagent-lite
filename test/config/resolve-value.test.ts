@@ -46,9 +46,9 @@ it("enforces helper deadlines and discards output from unsuccessful helpers", as
 	const slow = windows ? "!Start-Sleep -Seconds 8; Write-Output late" : "!sleep 8; printf late";
 	const failed = windows ? "!Write-Output rejected; exit 7" : "!printf rejected; exit 7";
 	const resolver = new ConfigValueResolver({ cwd: dir });
-	await expect(resolver.resolve(failed)).resolves.toBeUndefined();
+	await expect(resolver.resolve(failed)).rejects.toThrow(/^Configured credential helper failed \(exit 7\)$/);
 	const bounded = new ConfigValueResolver({ cwd: dir, timeoutMs: 150 });
-	await expect(bounded.resolve(slow)).resolves.toBeUndefined();
+	await expect(bounded.resolve(slow)).rejects.toThrow(/^Configured credential helper failed \(timeout\)$/);
 });
 
 it("lets a cancelled caller leave a shared helper running for another caller", async () => {

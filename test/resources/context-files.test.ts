@@ -13,7 +13,11 @@ test("Global context comes first and the highest-precedence file from each ances
 	const override = await file("repo/AGENTS.override.md", "override");
 	await mkdir(path("repo", "sub", "AGENTS.override.md"), { recursive: true });
 	const leaf = await file("repo/sub/AGENTS.md", "leaf");
-	const files = await loadProjectContextFiles({ cwd: path("repo", "sub"), agentDir: path("agent") });
+	const files = await loadProjectContextFiles({
+		cwd: path("repo", "sub"),
+		agentDir: path("agent"),
+		projectTrusted: true,
+	});
 	expect(files.filter((entry) => [global, ancestor, override, leaf].includes(entry.path))).toEqual([
 		{ path: global, content: "global\r\n" },
 		{ path: ancestor, content: "ancestor" },
@@ -26,7 +30,11 @@ test("Global context comes first and the highest-precedence file from each ances
 test("A global context file also in the ancestor chain appears only once", async () => {
 	const global = await file("agent/AGENTS.md", "global");
 	const leaf = await file("agent/sub/CLAUDE.md", "leaf");
-	const files = await loadProjectContextFiles({ cwd: path("agent", "sub"), agentDir: path("agent") });
+	const files = await loadProjectContextFiles({
+		cwd: path("agent", "sub"),
+		agentDir: path("agent"),
+		projectTrusted: true,
+	});
 	expect(files.filter(({ path }) => path === global || path === leaf).map(({ path }) => path)).toEqual([global, leaf]);
 });
 
@@ -37,7 +45,11 @@ test("A nested linked worktree shadows the matching main worktree context file",
 	await file("repo/.git/worktrees/w/commondir", "../..\n");
 	await file("repo/worktrees/w/.git", "gitdir: ../../.git/worktrees/w\n");
 	const worktree = await file("repo/worktrees/w/AGENTS.md", "worktree");
-	const files = await loadProjectContextFiles({ cwd: path("repo", "worktrees", "w"), agentDir: path("agent") });
+	const files = await loadProjectContextFiles({
+		cwd: path("repo", "worktrees", "w"),
+		agentDir: path("agent"),
+		projectTrusted: true,
+	});
 	expect(files.map(({ path }) => path)).toContain(worktree);
 	expect(files.map(({ path }) => path)).not.toContain(primary);
 });

@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { SourceInfo } from "../config/types.ts";
-import type { DiscoveryOptions, ResourcePath } from "./discovery.ts";
+import type { DiscoveryOptions, DiscoverySnapshot, ResourcePath } from "./discovery.ts";
 import {
 	conventionalPaths,
 	directoryEntries,
@@ -117,8 +117,12 @@ async function loadTemplate(
 	}
 }
 
+export function discoverPromptTemplatesSnapshot(paths: ResourcePath[], previous?: DiscoverySnapshot<PromptTemplate>) {
+	return discoverResources("prompt", paths, listTemplateFiles, loadTemplate, previous);
+}
+
 export async function discoverPromptTemplates(paths: ResourcePath[]): Promise<LoadPromptTemplatesResult> {
-	const { items, diagnostics } = await discoverResources("prompt", paths, listTemplateFiles, loadTemplate);
+	const { items, diagnostics } = await discoverPromptTemplatesSnapshot(paths);
 	return { templates: items, diagnostics };
 }
 

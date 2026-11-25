@@ -220,12 +220,22 @@ export function createExtensionDiscovery(options: ExtensionDiscoveryOptions) {
 
 	for (const path of options.cliPaths ?? []) add({ path }, "temporary", "cli");
 	if (!options.noExtensions) {
+		const configured = (options.settingsPaths ?? []).map((location) =>
+			typeof location === "string" ? { path: location } : location,
+		);
+		const topLevel = configured.filter(({ sourceInfo }) => sourceInfo?.origin !== "package");
+		for (const location of topLevel.filter(({ sourceInfo }) => sourceInfo?.scope === "project")) {
+			add(location, "project", "settings");
+		}
 		addDirectories(options.projectDirectories ?? [join(cwd, CONFIG_DIR_NAME, "extensions")], "project");
-		addDirectories(options.globalDirectories ?? [join(agentDir, "extensions")], "user");
 		addDirectories(options.piProjectDirectories ?? [join(cwd, ".pi", "extensions")], "project");
+		for (const location of topLevel.filter(({ sourceInfo }) => sourceInfo?.scope !== "project")) {
+			add(location, "user", "settings");
+		}
+		addDirectories(options.globalDirectories ?? [join(agentDir, "extensions")], "user");
 		addDirectories(options.piGlobalDirectories ?? [join(piAgentDir, "extensions")], "user");
-		for (const location of options.settingsPaths ?? []) {
-			add(typeof location === "string" ? { path: location } : location, "user", "settings");
+		for (const location of configured.filter(({ sourceInfo }) => sourceInfo?.origin === "package")) {
+			add(location, location.sourceInfo?.scope === "project" ? "project" : "user", "settings");
 		}
 	}
 

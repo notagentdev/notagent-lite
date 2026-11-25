@@ -50,10 +50,11 @@ export class ModelRegistry implements Registry {
 		}
 	};
 
-	stream: Registry["stream"] = (model, context, options) => this.#runtime.stream(model, context, options);
+	stream: Registry["stream"] = (model, context, options) =>
+		this.#runtime.streamSimple(model, context, { ...options, streamMode: "api" });
 	streamSimple: Registry["streamSimple"] = (model, context, options) =>
 		this.#runtime.streamSimple(model, context, options);
-	complete: Registry["complete"] = (model, context, options) => this.#runtime.complete(model, context, options);
+	complete: Registry["complete"] = (model, context, options) => this.stream(model, context, options).result();
 	classify: Registry["classify"] = (model, context, options) => this.#runtime.classify(model, context, options);
 	generateImages: Registry["generateImages"] = (model, context, options) =>
 		this.#runtime.generateImages(model, context, options);

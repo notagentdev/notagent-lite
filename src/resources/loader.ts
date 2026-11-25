@@ -1,9 +1,9 @@
 import { stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { CONFIG_DIR_NAME } from "../config/paths.ts";
+import { CONFIG_DIR_NAME } from "../config/index.ts";
 import type { Settings, SettingsManager, SourceInfo } from "../config/types.ts";
 import { loadProjectContextFiles } from "./context-files.ts";
-import type { DiscoveryOptions, ResourceDirectory, ResourcePath } from "./discovery.ts";
+import type { DiscoveryOptions, DiscoverySnapshot, ResourceDirectory, ResourcePath } from "./discovery.ts";
 import {
 	conventionalPaths,
 	entryKind,
@@ -14,8 +14,8 @@ import {
 	sourceInfo,
 	warn,
 } from "./discovery.ts";
-import { discoverPromptTemplates } from "./prompt-templates.ts";
-import { discoverSkills } from "./skills.ts";
+import { discoverPromptTemplatesSnapshot } from "./prompt-templates.ts";
+import { discoverSkillsSnapshot } from "./skills.ts";
 import type {
 	ContextFile,
 	DefaultResourceLoaderOptions,
@@ -178,7 +178,9 @@ export function getResourceCommands(prompts: PromptTemplate[], skills: Skill[]):
 
 async function loadContext(options: ResourceLoaderOptions) {
 	const diagnostics: ResourceDiagnostic[] = [];
-	const base = { agentsFiles: options.noContextFiles ? [] : await loadProjectContextFiles(options, diagnostics) };
+	const base = {
+		agentsFiles: options.noContextFiles ? [] : await loadProjectContextFiles(options, diagnostics),
+	};
 	const { agentsFiles } = options.agentsFilesOverride?.(base) ?? base;
 	const files = agentsFiles.map((file): SourcedContextFile => {
 		const dir = dirname(file.path);
@@ -188,22 +190,43 @@ async function loadContext(options: ResourceLoaderOptions) {
 	return { files, diagnostics };
 }
 
-async function loadResources(options: ResourceLoaderOptions, extensionPaths: TextResourcePaths) {
+function resourcePaths(options: ResourceLoaderOptions, extensionPaths: TextResourcePaths) {
 	const global = options.settingsManager?.getGlobalSettings() ?? {};
 	const project = options.projectTrusted ? (options.settingsManager?.getProjectSettings() ?? {}) : {};
+	return {
+		skills: pathsFor("skills", options, global, project, extensionPaths),
+		prompts: pathsFor("prompts", options, global, project, extensionPaths),
+	};
+}
+
+async function loadSkills(options: ResourceLoaderOptions, paths: ResourcePath[], previous?: DiscoverySnapshot<Skill>) {
+	const { items, diagnostics, snapshot } = await discoverSkillsSnapshot(paths, previous);
+	const result = { skills: items, diagnostics };
+	return { result: options.skillsOverride?.(result) ?? result, snapshot };
+}
+
+async function loadPrompts(
+	options: ResourceLoaderOptions,
+	paths: ResourcePath[],
+	previous?: DiscoverySnapshot<PromptTemplate>,
+) {
+	const { items, diagnostics, snapshot } = await discoverPromptTemplatesSnapshot(paths, previous);
+	const result = { prompts: items, diagnostics };
+	return { result: options.promptsOverride?.(result) ?? result, snapshot };
+}
+
+async function loadResources(options: ResourceLoaderOptions, paths: ReturnType<typeof resourcePaths>) {
 	const systemDiagnostics: ResourceDiagnostic[] = [];
 	const [skills, prompts, context, { system, append }] = await Promise.all([
-		discoverSkills(pathsFor("skills", options, global, project, extensionPaths)),
-		discoverPromptTemplates(pathsFor("prompts", options, global, project, extensionPaths)),
+		loadSkills(options, paths.skills),
+		loadPrompts(options, paths.prompts),
 		loadContext(options),
 		loadSystemText(options, systemDiagnostics),
 	]);
-
-	const promptResult = { prompts: prompts.templates, diagnostics: prompts.diagnostics };
 	const appendContent = append.map(({ content }) => content);
 	return {
-		skills: options.skillsOverride?.(skills) ?? skills,
-		prompts: options.promptsOverride?.(promptResult) ?? promptResult,
+		skills,
+		prompts,
 		context,
 		systemPrompt: options.systemPromptOverride ? options.systemPromptOverride(system?.content) : system?.content,
 		systemPromptSource: system?.sourceInfo,
@@ -230,11 +253,11 @@ export class ResourceLoader {
 	}
 
 	getSkills() {
-		return this.snapshot?.skills ?? { skills: [], diagnostics: [] };
+		return this.snapshot?.skills.result ?? { skills: [], diagnostics: [] };
 	}
 
 	getPrompts() {
-		return this.snapshot?.prompts ?? { prompts: [], diagnostics: [] };
+		return this.snapshot?.prompts.result ?? { prompts: [], diagnostics: [] };
 	}
 
 	getContextFiles(): SourcedContextFile[] {
@@ -280,9 +303,14 @@ export class ResourceLoader {
 	}
 
 	private async replace(options: ResourceLoaderOptions, extensionPaths: TextResourcePaths): Promise<void> {
-		const snapshot = await loadResources(options, extensionPaths);
+		const contributions = {
+			skillPaths: this.appendPaths([], extensionPaths.skillPaths),
+			promptPaths: this.appendPaths([], extensionPaths.promptPaths),
+		};
+		const paths = resourcePaths(options, contributions);
+		const snapshot = await loadResources(options, paths);
 		this.options = options;
-		this.extensionPaths = extensionPaths;
+		this.extensionPaths = contributions;
 		this.snapshot = snapshot;
 	}
 
@@ -298,12 +326,40 @@ export class ResourceLoader {
 		);
 	}
 
+	private appendPaths(current: NonNullable<TextResourcePaths["skillPaths"]>, added: TextResourcePaths["skillPaths"]) {
+		const key = (path: string) =>
+			path ? pathKey(resolveResourcePath(path.trim(), this.options.cwd, this.options.homeDir)) : "";
+		const seen = new Set(current.map(({ path }) => key(path)));
+		const next = (added ?? []).filter(({ path }) => {
+			const normalized = key(path);
+			if (seen.has(normalized)) return false;
+			seen.add(normalized);
+			return true;
+		});
+		return next.length ? [...current, ...next] : current;
+	}
+
 	extendResources(paths: TextResourcePaths): Promise<void> {
-		return this.enqueue(() =>
-			this.replace(this.options, {
-				skillPaths: [...(this.extensionPaths.skillPaths ?? []), ...(paths.skillPaths ?? [])],
-				promptPaths: [...(this.extensionPaths.promptPaths ?? []), ...(paths.promptPaths ?? [])],
-			}),
-		);
+		return this.enqueue(async () => {
+			const oldSkills = this.extensionPaths.skillPaths ?? [];
+			const oldPrompts = this.extensionPaths.promptPaths ?? [];
+			const skillPaths = this.appendPaths(oldSkills, paths.skillPaths);
+			const promptPaths = this.appendPaths(oldPrompts, paths.promptPaths);
+			const snapshot = this.snapshot;
+			if (!snapshot) return this.replace(this.options, { skillPaths, promptPaths });
+
+			const toPaths = (entries: typeof skillPaths) =>
+				entries.flatMap(({ path, metadata }) => localPaths([path], this.options.cwd, metadata, this.options.homeDir));
+			const [skills, prompts] = await Promise.all([
+				skillPaths === oldSkills
+					? snapshot.skills
+					: loadSkills(this.options, toPaths(skillPaths.slice(oldSkills.length)), snapshot.skills.snapshot),
+				promptPaths === oldPrompts
+					? snapshot.prompts
+					: loadPrompts(this.options, toPaths(promptPaths.slice(oldPrompts.length)), snapshot.prompts.snapshot),
+			]);
+			this.snapshot = { ...snapshot, skills, prompts };
+			this.extensionPaths = { skillPaths, promptPaths };
+		});
 	}
 }

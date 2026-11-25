@@ -55,6 +55,7 @@ import type {
 	ModelPromptCache,
 	ThinkingLevelMap,
 } from "@earendil-works/pi-ai/providers/model-schema";
+import type { StreamOptions } from "./stream.ts";
 
 export type ResolvedRequestAuth =
 	| {
@@ -276,7 +277,7 @@ export interface ModelRouteRequest<TState = unknown> {
 	 * `stopReason` and `errorMessage`. Absent when the router itself failed.
 	 */
 	failed?: { model: Model<Api>; thinkingLevel?: ModelThinkingLevel; message: AssistantMessage };
-	/** Router state last returned on this session branch. Undefined before the first state and for `direct` requests. */
+	/** Last state returned by this virtual model in the current runtime. */
 	state?: TState;
 	/** Conversation for this request, including system messages. */
 	messages: readonly Message[];
@@ -288,9 +289,8 @@ export interface ModelRoute<TState = unknown> {
 	model: Model<Api>;
 	thinkingLevel: ModelThinkingLevel;
 	/**
-	 * New router state, stored on the session branch unless it is `request.state` itself. Return
-	 * `request.state` or undefined to keep the current state. Must be JSON-serializable. Ignored for
-	 * `direct` requests.
+	 * New router state retained by the runtime for this virtual model.
+	 * Return undefined to keep the current state.
 	 */
 	state?: TState;
 }
@@ -479,31 +479,16 @@ export interface ModelRuntime {
 
 	removeRuntimeApiKey(providerId: string, options?: AuthOperationOptions): Promise<void>;
 
-	/**
-	 * Wait until credential writes already in progress finish, such as an OAuth refresh started by a
-	 * background catalog refresh. Call before the process exits so a rotated token is not lost.
-	 */
-	settleCredentialWrites(): Promise<void>;
+	/** Stop catalog refresh and await admitted credential writes. */
+	close(): Promise<void>;
 
 	listCredentials(options?: AuthOperationOptions): Promise<readonly CredentialInfo[]>;
 
 	getProviderAuthStatus(providerId: string): AuthStatus;
 
-	stream<TApi extends Api>(
-		model: Model<TApi>,
-		context: Context,
-		options?: ModelsApiStreamOptions<TApi>,
-	): AssistantMessageEventStream;
+	streamSimple(model: Model<Api>, context: Context, options?: StreamOptions): AssistantMessageEventStream;
 
-	complete<TApi extends Api>(
-		model: Model<TApi>,
-		context: Context,
-		options?: ModelsApiStreamOptions<TApi>,
-	): Promise<AssistantMessage>;
-
-	streamSimple(model: Model<Api>, context: Context, options?: ModelsSimpleStreamOptions): AssistantMessageEventStream;
-
-	completeSimple(model: Model<Api>, context: Context, options?: ModelsSimpleStreamOptions): Promise<AssistantMessage>;
+	completeSimple(model: Model<Api>, context: Context, options?: StreamOptions): Promise<AssistantMessage>;
 
 	streamDeferred(
 		model: Model<Api>,
@@ -551,27 +536,6 @@ export interface ModelRuntime {
 	registerVirtualModel(definition: VirtualModelDefinition): void;
 
 	unregisterVirtualModel(providerId: string, id: string): void;
-
-	/**
-	 * Ask a virtual model's router for the model and thinking level of one request. The router must
-	 * return a physical catalog model whose provider has credentials; the thinking level is clamped
-	 * to that model. Throws when routing fails.
-	 *
-	 * `previous` reports the latest successful response in `messages`. A retry passes the failed
-	 * response as `options.failed`; `messages` no longer contains it. `options.state` is the router
-	 * state stored by the caller, which also stores the returned state.
-	 */
-	resolveModel(
-		model: Model<Api>,
-		messages: readonly Message[],
-		options: {
-			reason: ModelRouteReason;
-			thinkingLevel: ModelThinkingLevel;
-			signal?: AbortSignal;
-			failed?: AssistantMessage;
-			state?: unknown;
-		},
-	): Promise<ModelRoute>;
 
 	/** A catalog chat model that is not virtual. */
 	getPhysicalModel(providerId: string, modelId: string): Model<Api> | undefined;

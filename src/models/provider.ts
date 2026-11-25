@@ -1,5 +1,3 @@
-import { exec } from "node:child_process";
-import { promisify } from "node:util";
 import {
 	type AnyModel,
 	type Api,
@@ -17,6 +15,7 @@ import {
 	type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { radiusProvider } from "@earendil-works/pi-ai/providers/all";
+import type { ConfigValueResolver } from "../config/index.ts";
 import type { ModelOverride, UserProvider } from "./config.ts";
 import { adaptExtensionOAuth } from "./login.ts";
 import { isThinkingLevel, THINKING_LEVELS } from "./thinking.ts";
@@ -26,56 +25,30 @@ import type { ProviderConfigInput, ProviderModelConfig } from "./types.ts";
 export class InvalidUserModel extends Error {}
 
 export const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-const execute = promisify(exec);
-
-async function configValue(value: string, ctx: AuthContext, signal?: AbortSignal): Promise<string | undefined> {
-	if (value.startsWith("!")) {
-		try {
-			const { stdout } = await execute(value.slice(1), {
-				signal,
-				timeout: 10_000,
-				maxBuffer: 64 * 1024,
-				windowsHide: true,
-			});
-			return stdout.trim() || undefined;
-		} catch (error) {
-			signal?.throwIfAborted();
-			// Child process errors can contain the configured command and its output.
-			const code = error instanceof Error && "code" in error ? String(error.code) : "unknown";
-			throw new Error(`Configured credential helper failed (code ${code})`);
-		}
-	}
-	let resolved = "";
-	let end = 0;
-	for (const match of value.matchAll(/\$([$!])|\$\{([a-zA-Z_][a-zA-Z0-9_]*)\}|\$([a-zA-Z_][a-zA-Z0-9_]*)/g)) {
-		const name = match[2] ?? match[3];
-		const replacement = name ? await ctx.env(name) : match[1];
-		if (replacement === undefined) return undefined;
-		resolved += value.slice(end, match.index) + replacement;
-		end = match.index + match[0].length;
-	}
-	return resolved + value.slice(end);
-}
+type ModelAuthContext = AuthContext & { overrides?: Record<string, string> };
 
 export function resolveHeaders(
 	headers: Record<string, string>,
-	ctx: AuthContext,
+	ctx: ModelAuthContext,
+	resolver: ConfigValueResolver,
 	signal?: AbortSignal,
 ): Promise<Record<string, string>>;
 export function resolveHeaders(
 	headers: ProviderHeaders,
-	ctx: AuthContext,
+	ctx: ModelAuthContext,
+	resolver: ConfigValueResolver,
 	signal?: AbortSignal,
 ): Promise<ProviderHeaders>;
 export async function resolveHeaders(
 	headers: ProviderHeaders,
-	ctx: AuthContext,
+	ctx: ModelAuthContext,
+	resolver: ConfigValueResolver,
 	signal?: AbortSignal,
 ): Promise<ProviderHeaders> {
 	return Object.fromEntries(
 		await Promise.all(
 			Object.entries(headers).map(async ([name, raw]) => {
-				const value = raw === null ? null : await configValue(raw, ctx, signal);
+				const value = raw === null ? null : await resolver.resolve(raw, signal, ctx.overrides, (name) => ctx.env(name));
 				if (value === undefined) throw new Error(`Could not resolve configured header "${name}"`);
 				return [name, value];
 			}),
@@ -83,10 +56,11 @@ export async function resolveHeaders(
 	);
 }
 
-export function withEnvironment(ctx: AuthContext, env?: Record<string, string>): AuthContext {
+export function withEnvironment(ctx: AuthContext, env?: Record<string, string>): ModelAuthContext {
 	return env
 		? {
 				env: async (name) => (Object.hasOwn(env, name) ? env[name] : ctx.env(name)),
+				overrides: env,
 				fileExists: (path) => ctx.fileExists(path),
 			}
 		: ctx;
@@ -281,12 +255,21 @@ function composeCatalog(
 	});
 }
 
+export const requestBaseUrl = Symbol("request base URL");
+
+function requestEndpoint<T extends object>(model: Model<Api>, options: T | undefined) {
+	if (!options || !(requestBaseUrl in options)) return { model, options };
+	const { [requestBaseUrl]: baseUrl, ...request } = options;
+	return { model: typeof baseUrl === "string" ? { ...model, baseUrl } : model, options: request };
+}
+
 export function composeProvider(
 	id: string,
 	inherited: Provider | undefined,
 	user: UserProvider | undefined,
 	extension: ProviderConfigInput | undefined,
 	ctx: AuthContext,
+	resolver: ConfigValueResolver,
 	native = false,
 ) {
 	const base =
@@ -355,7 +338,7 @@ export function composeProvider(
 	const configured = async (auth: ModelAuth, context: AuthContext, signal?: AbortSignal): Promise<ModelAuth> => {
 		if (authHeader && !auth.apiKey)
 			throw new Error(`Provider "${id}" requires an API key for its authorization header`);
-		const resolved = await resolveHeaders(headerReferences, context, signal);
+		const resolved = await resolveHeaders(headerReferences, context, resolver, signal);
 		return {
 			...auth,
 			headers: mergeHeaders<string | null>(
@@ -381,7 +364,7 @@ export function composeProvider(
 					async check(input) {
 						if (!input.credential && rawKey !== undefined) {
 							if (rawKey.startsWith("!")) return { type: "api_key", source: "configured API key" };
-							const key = await configValue(rawKey, input.ctx, input.signal);
+							const key = await resolver.resolve(rawKey, input.signal, undefined, (name) => input.ctx.env(name));
 							if (!key) return undefined;
 							if (handler?.check && !(await handler.check({ ...input, credential: { type: "api_key", key } })))
 								return undefined;
@@ -397,7 +380,7 @@ export function composeProvider(
 							? input.credential.key
 							: rawKey === undefined
 								? undefined
-								: await configValue(rawKey, input.ctx, input.signal);
+								: await resolver.resolve(rawKey, input.signal, undefined, (name) => input.ctx.env(name));
 						if (!input.credential && rawKey !== undefined && !key) return undefined;
 						const credential = key ? { ...input.credential, type: "api_key" as const, key } : input.credential;
 						const source = rawKey && !input.credential ? "configured API key" : "stored credential";
@@ -483,7 +466,8 @@ export function composeProvider(
 						}
 					}
 				: undefined,
-		stream: (model, context, options) => {
+		stream: (input, context, request) => {
+			const { model, options } = requestEndpoint(input, request);
 			if (!extension?.streamSimple || extension.api !== model.api)
 				return streamApi(model).stream(model, context, options);
 			const reasoning = options && "reasoning" in options ? options.reasoning : undefined;
@@ -495,8 +479,11 @@ export function composeProvider(
 					typeof reasoning === "string" && isThinkingLevel(reasoning) && reasoning !== "off" ? reasoning : undefined,
 			});
 		},
-		streamSimple: (model, context, options) =>
-			customStream(model, context, options) ?? streamApi(model).streamSimple(model, context, options),
+		streamSimple: (input, context, request) => {
+			const { model, options } = requestEndpoint(input, request);
+			return customStream(model, context, options) ?? streamApi(model).streamSimple(model, context, options);
+		},
+
 		fetchDeferred: base?.fetchDeferred?.bind(base),
 		cancelDeferred: base?.cancelDeferred?.bind(base),
 		generateImages: extension?.images
@@ -522,7 +509,7 @@ export function composeProvider(
 		getConfiguredModelHeaders,
 		async resolveCompatibilityHeaders(model: AnyModel) {
 			const references = mergeHeaders(headerReferences, getConfiguredModelHeaders(model));
-			return mergeHeaders<string | null>(base?.headers, model.headers, await resolveHeaders(references, ctx));
+			return mergeHeaders<string | null>(base?.headers, model.headers, await resolveHeaders(references, ctx, resolver));
 		},
 		validate: () => {
 			allModels();

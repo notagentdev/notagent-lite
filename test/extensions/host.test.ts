@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
+import { fauxProvider } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { expect, it, vi } from "vitest";
 import {
@@ -12,7 +13,9 @@ import {
 	type ExtensionAPI,
 	type InlineExtension,
 	loadExtensions,
+	wrapRegisteredTools,
 } from "../../src/extensions/index.ts";
+import { type ModelRegistryContract, ModelRuntime } from "../../src/models/index.ts";
 import { createBuiltinTheme } from "../../src/ui/index.ts";
 import { bindHost, codingAgentEntry, theme } from "./host-fixture.ts";
 
@@ -80,7 +83,7 @@ it("discovers exact precedence, prefers manifests and index.ts, and reuses the p
 		});
 		const pre = await discovery.discover(false);
 		expect(pre.errors).toEqual([]);
-		expect(pre.entries.map(({ path }) => path)).toEqual([cli, global, piGlobal, configured]);
+		expect(pre.entries.map(({ path }) => path)).toEqual([cli, configured, global, piGlobal]);
 		await save(agentDir, "extensions/added.ts", empty);
 		const post = await discovery.discover(true);
 		expect(post.errors).toEqual([]);
@@ -88,11 +91,11 @@ it("discovers exact precedence, prefers manifests and index.ts, and reuses the p
 			cli,
 			projectEntry,
 			manifest,
-			global,
 			piProject,
-			piGlobal,
 			configured,
 			trustedConfigured,
+			global,
+			piGlobal,
 		]);
 		expect(post.entries[0]?.resolvedPath).toBe(await realpath(cli));
 		const explicitOnly = createExtensionDiscovery({
@@ -671,4 +674,145 @@ it("delivers factory bus events locally and publishes them once after a successf
 	expect(own).toHaveBeenCalledTimes(1);
 	expect(external).toHaveBeenCalledExactlyOnceWith("value");
 	loaded.runtime.invalidate();
+});
+
+it("Invalid provider registration rolls back its factory and leaves a valid lower-priority owner eligible", async () => {
+	const faux = fauxProvider({ provider: "shared" });
+	const listener = vi.fn();
+	const eventListener = vi.fn();
+	const loaded = await inline(
+		(pi) => {
+			pi.registerCommand("discarded", { handler: noop });
+			pi.on("agent_start", listener);
+			pi.events.on("test", eventListener);
+			pi.registerProvider("valid-but-discarded", { baseUrl: "https://discarded.invalid" });
+			pi.registerProvider("shared", { streamSimple: faux.provider.streamSimple });
+		},
+		(pi) => {
+			pi.registerProvider(faux.provider);
+			pi.events.emit("test", {});
+		},
+	);
+	expect(loaded.errors).toMatchObject([{ path: "<inline:1>", error: expect.stringContaining("requires api") }]);
+	const runner = await bindHost(loaded, cwd);
+	await runner.emit({ type: "agent_start" });
+	expect(listener).not.toHaveBeenCalled();
+	expect(eventListener).not.toHaveBeenCalled();
+	expect(runner.getModelRegistry().getRegisteredProviderIds()).toEqual(["shared"]);
+	expect(runner.getModelRegistry().getRegisteredNativeProvider("shared")).toBe(faux.provider);
+	expect(loaded.extensions.every(({ commands }) => !commands.has("discarded"))).toBe(true);
+});
+
+it("A captured registry method is revoked and cannot remove another owner's provider", async () => {
+	const capture = Promise.withResolvers<ModelRegistryContract>();
+	const loaded = await inline(
+		(pi) => {
+			pi.registerProvider("shared", { name: "First" });
+			pi.on("agent_start", (event, ctx) => {
+				ctx.modelRegistry.registerProvider("shared", { name: event.type });
+				capture.resolve(ctx.modelRegistry);
+			});
+		},
+		(pi) => {
+			pi.on("agent_start", ({ type }, ctx) => {
+				expect(type).toBe("agent_start");
+				ctx.modelRegistry.unregisterProvider("shared");
+			});
+		},
+	);
+	const runner = await bindHost(loaded, cwd);
+	await runner.emit({ type: "agent_start" });
+	const registry = await capture.promise;
+	expect(runner.getModelRegistry().getRegisteredProviderConfig("shared")?.name).toBe("agent_start");
+	const { refresh, registerProvider, getProviderAuth, find } = registry;
+	runner.invalidate();
+	expect(() => refresh()).toThrow("stale");
+	expect(() => registerProvider("stale", { name: "Stale" })).toThrow("stale");
+	expect(() => getProviderAuth("shared")).toThrow("stale");
+	expect(() => find("shared", "model")).toThrow("stale");
+});
+
+it("A sequence of async registrations only wraps changed definitions", async () => {
+	const first = vi.fn(() => "first");
+	const tool = (name: string, description: () => string) =>
+		defineTool({
+			name,
+			label: name,
+			get description() {
+				return description();
+			},
+			parameters: Type.Object({}),
+			execute: async () => ({ content: [], details: {} }),
+		});
+	const loaded = await inline((pi) => {
+		pi.registerTool(tool("original", first));
+		pi.on("agent_start", async () => {
+			await Promise.resolve();
+			pi.registerTool(tool("second", () => "second"));
+			await Promise.resolve();
+			pi.registerTool(tool("third", () => "third"));
+		});
+	});
+	const refreshTools = vi.fn((): void => {
+		wrapRegisteredTools(runner.getAllRegisteredTools(), runner);
+	});
+	const runner = await bindHost(loaded, cwd, { refreshTools });
+	const [original] = wrapRegisteredTools(runner.getAllRegisteredTools(), runner);
+	first.mockClear();
+	await runner.emit({ type: "agent_start" });
+	const all = wrapRegisteredTools(runner.getAllRegisteredTools(), runner);
+	expect(all.map(({ name }) => name)).toEqual(["original", "second", "third"]);
+	expect(all[0]).toBe(original);
+	expect(first).not.toHaveBeenCalled();
+	expect(refreshTools).toHaveBeenCalledTimes(2);
+});
+
+it("A configured project extension wins a collision with its auto-discovered peer", async () => {
+	await temporary(async (base) => {
+		const auto = 'export default (pi) => pi.registerFlag("winner", { type: "string", default: "auto" });';
+		const configured = 'export default (pi) => pi.registerFlag("winner", { type: "string", default: "configured" });';
+		await save(base, ".bpi/extensions/auto.ts", auto);
+		const path = await save(base, "configured.ts", configured);
+		const loaded = await discoverAndLoadExtensions({
+			cwd: base,
+			agentDir: join(base, "agent"),
+			piAgentDir: join(base, "pi"),
+			codingAgentEntry,
+			trusted: true,
+			settingsPaths: [
+				{
+					path,
+					sourceInfo: { path, source: "settings", scope: "project", origin: "top-level" },
+				},
+			],
+		});
+		expect(loaded.errors).toEqual([]);
+		const runner = await bindHost(loaded, base);
+		expect(runner.getFlags().get("winner")?.default).toBe("configured");
+	});
+});
+
+it("Validates virtual models against the session catalog before publishing their owner", async () => {
+	const faux = fauxProvider({ provider: "physical" });
+	const physical = faux.getModel();
+	const modelRuntime = await ModelRuntime.create({ providerFactories: { physical: () => faux.provider } });
+	const loaded = await loadExtensions([], {
+		cwd,
+		codingAgentEntry,
+		modelRuntime,
+		inlineExtensions: [
+			(pi) => {
+				pi.registerCommand("discarded", { handler: noop });
+				pi.registerVirtualModel({
+					provider: physical.provider,
+					id: physical.id,
+					name: "Invalid",
+					route: () => ({ model: physical, thinkingLevel: "off" }),
+				});
+			},
+			(pi) => pi.registerCommand("survives", { handler: noop }),
+		],
+	});
+	expect(loaded.errors).toMatchObject([{ path: "<inline:1>", error: expect.stringContaining("conflicts") }]);
+	expect(loaded.extensions.map(({ commands }) => [...commands.keys()])).toEqual([["survives"]]);
 });

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, open } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { AuthOperationOptions, Credential, CredentialInfo, CredentialStore } from "@earendil-works/pi-ai";
 import { createFileAtomic, writeFileAtomic } from "../fs/index.ts";
@@ -25,8 +25,31 @@ function isCredential(value: unknown): value is Credential {
 	);
 }
 
-async function readCredentials(path: string, signal?: AbortSignal): Promise<Map<string, Credential> | undefined> {
-	const data = await readOptionalFile(path, signal);
+async function readPrivateFile(path: string, signal?: AbortSignal): Promise<string | undefined> {
+	signal?.throwIfAborted();
+	try {
+		const file = await open(path, "r");
+		try {
+			if (process.platform !== "win32" && ((await file.stat()).mode & 0o044) !== 0) {
+				await file.chmod(0o600);
+				process.emitWarning(`Made readable credential file private: ${path}`, { code: "BPI_AUTH_PERMISSIONS" });
+			}
+			return await file.readFile({ encoding: "utf8", signal });
+		} finally {
+			await file.close();
+		}
+	} catch (error) {
+		if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+		throw error;
+	}
+}
+
+async function readCredentials(
+	path: string,
+	signal?: AbortSignal,
+	external = false,
+): Promise<Map<string, Credential> | undefined> {
+	const data = await (external ? readOptionalFile(path, signal) : readPrivateFile(path, signal));
 	if (data === undefined) return undefined;
 	let parsed: Record<string, unknown>;
 	try {
@@ -157,7 +180,7 @@ export class FileCredentialStore implements CredentialStore {
 
 	importPiCredentials(source = join(getPiAgentDir(), "auth.json")): Promise<string[]> {
 		return this.admit(async () => {
-			const entries = await readCredentials(source);
+			const entries = await readCredentials(source, undefined, true);
 			if (!entries) return [];
 			const imported: string[] = [];
 			for (const [providerId, credential] of entries) {

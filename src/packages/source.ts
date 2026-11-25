@@ -89,7 +89,18 @@ function parseGit(source: string, input: string): PackageSourceSpec {
 	const url = scp
 		? `${user}@${host}:${repository}`
 		: `${protocol ?? "https"}://${user ? `${user}@` : ""}${authority}/${repository}`;
-	return { kind: "git", source, identity: `git:${authority}/${normalized}`, url, ref };
+	return { kind: "git", source, identity: `git:${url}`, url, ref };
+}
+
+/** Locate pre-transport-identity installations for verification against their checkout origin. */
+export function legacyGitIdentity(url: string): string | undefined {
+	const remote = gitRemote.exec(url);
+	const scp = gitScp.exec(url);
+	const host = remote?.[3] ?? scp?.[2];
+	const port = remote?.[4];
+	const path = remote?.[5] ?? scp?.[3];
+	if (host === undefined || path === undefined) return undefined;
+	return `git:${host}${port ? `:${port}` : ""}/${path.replace(/\.git$/, "")}`;
 }
 
 /** Relative paths use the supplied settings directory (or the CLI working directory). */

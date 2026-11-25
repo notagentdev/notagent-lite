@@ -1,15 +1,17 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
-import { delimiter, dirname, join, relative, resolve } from "node:path";
+import { mkdir, mkdtemp, readdir, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import lockfile from "proper-lockfile";
+import { writeFileAtomic } from "../fs/index.ts";
 import { execFileCaptured } from "../process/index.ts";
-import { fileStat, isMissing, isRecord, readManifest } from "./files.ts";
-import { isNpmRange, type PackageSourceSpec, parsePackageSource } from "./source.ts";
+import { fileStat, isMissing, isRecord, readManifest, readText } from "./files.ts";
+import { isNpmRange, legacyGitIdentity, type PackageSourceSpec, parsePackageSource } from "./source.ts";
 import { newestVersion } from "./versions.ts";
 
 type ManagedSource = Exclude<PackageSourceSpec, { kind: "local" }>;
 export type InstalledPackage = { path: string; revision?: string };
 
+const versionPointer = "current";
 const metadataName = ".bpi-package.json";
 const digest = (key: string) => createHash("sha256").update(key).digest("hex");
 const exists = async (path: string) => (await fileStat(path)) !== undefined;
@@ -18,9 +20,18 @@ function identityDirectory(root: string, source: PackageSourceSpec): string {
 	return join(root, digest(source.identity));
 }
 
-function installDirectory(root: string, source: ManagedSource): string {
+function selectorKey(source: ManagedSource): string {
 	const selector = source.kind === "git" ? (source.ref ?? "") : source.kind === "npm" ? source.selector : "";
-	return join(identityDirectory(root, source), digest(selector));
+	return digest(selector);
+}
+
+function installDirectory(root: string, source: ManagedSource): string {
+	return join(identityDirectory(root, source), selectorKey(source));
+}
+
+function legacyGitDirectory(root: string, source: Extract<ManagedSource, { kind: "git" }>): string | undefined {
+	const identity = legacyGitIdentity(source.url);
+	return identity === undefined ? undefined : join(root, digest(identity));
 }
 
 export async function withPackageLock<T>(root: string, action: () => Promise<T>): Promise<T> {
@@ -32,14 +43,13 @@ export async function withPackageLock<T>(root: string, action: () => Promise<T>)
 		retries: { retries: 600, minTimeout: 250, maxTimeout: 500 },
 	});
 	try {
+		for (const entry of await readdir(root)) {
+			if (/^\.remove-[A-Za-z0-9]+$/.test(entry)) await rm(join(root, entry), { recursive: true, force: true });
+		}
 		return await action();
 	} finally {
 		await release();
 	}
-}
-
-function errorMessage(error: unknown) {
-	return error instanceof Error ? error.message : String(error);
 }
 
 async function command(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = process.env) {
@@ -159,8 +169,49 @@ async function atInstallDirectory(dir: string, source: ManagedSource): Promise<I
 	return { path, revision: typeof metadata.revision === "string" ? metadata.revision : undefined };
 }
 
+async function verifiedLegacyGit(dir: string, source: Extract<ManagedSource, { kind: "git" }>) {
+	const installed = await atInstallDirectory(dir, source);
+	if (!installed) return undefined;
+	const config = join(installed.path, ".git", "config");
+	if (!(await fileStat(config))?.isFile()) return undefined;
+	const result = await execFileCaptured(
+		"git",
+		["config", "--no-includes", "--file", config, "--get-all", "remote.origin.url"],
+		{
+			cwd: dir,
+			maxBytes: 4096,
+			timeoutMs: 5000,
+			afterDrain: "terminate",
+		},
+	);
+	if (result.outcome.kind === "exited" && result.outcome.code === 1 && result.outcome.drained) return undefined;
+	if (result.outcome.kind !== "exited" || result.outcome.code !== 0 || !result.outcome.drained || result.truncated)
+		throw new Error(`Could not verify Git origin for legacy package at ${dir}`);
+	try {
+		const origin = parsePackageSource(result.stdout.trim(), dir);
+		return origin.kind === "git" && origin.identity === source.identity ? installed : undefined;
+	} catch (error) {
+		throw new Error(`Invalid Git origin for legacy package at ${dir}`, { cause: error });
+	}
+}
+
+async function installedLegacyPackage(root: string, directory: string, source: ManagedSource) {
+	const installed = await atInstallDirectory(directory, source);
+	if (installed || source.kind !== "git") return installed;
+	const legacy = legacyGitDirectory(root, source);
+	return legacy ? verifiedLegacyGit(join(legacy, selectorKey(source)), source) : undefined;
+}
+
 export async function installedPackage(root: string, source: PackageSourceSpec): Promise<InstalledPackage | undefined> {
-	if (source.kind !== "local") return atInstallDirectory(installDirectory(root, source), source);
+	if (source.kind !== "local") {
+		const directory = installDirectory(root, source);
+		const version = await readText(join(directory, versionPointer));
+		if (version === undefined) return installedLegacyPackage(root, directory, source);
+		if (!/^\.version-[A-Za-z0-9]+$/.test(version)) throw new Error(`Invalid package version pointer at ${directory}`);
+		const installed = await atInstallDirectory(join(directory, version), source);
+		if (!installed) throw new Error(`Incomplete published package at ${directory}`);
+		return installed;
+	}
 	const info = await fileStat(source.path);
 	return info?.isDirectory() || info?.isFile() ? { path: source.path } : undefined;
 }
@@ -240,15 +291,6 @@ async function removeEmptyDirectory(path: string) {
 	}
 }
 
-async function rollback(previous: string, original: string, cause: unknown): Promise<never> {
-	try {
-		await rename(previous, original);
-	} catch (error) {
-		throw new AggregateError([cause, error], `${errorMessage(cause)}; restore the package from ${previous}`);
-	}
-	throw cause;
-}
-
 export async function stagePackage(
 	root: string,
 	source: ManagedSource,
@@ -257,35 +299,56 @@ export async function stagePackage(
 	before?: InstalledPackage,
 ): Promise<InstalledPackage> {
 	const destination = installDirectory(root, source);
-	const parent = dirname(destination);
-	await mkdir(parent, { recursive: true, mode: 0o700 });
-	const stage = await mkdtemp(join(parent, ".install-"));
-	const previous = `${stage}-previous`;
+	await mkdir(destination, { recursive: true, mode: 0o700 });
+	const stage = await mkdtemp(join(destination, ".version-"));
+	const pointer = join(destination, versionPointer);
+	let published = false;
 	try {
 		await prepare(stage, source, scripts, before);
 		const installed = await atInstallDirectory(stage, source);
 		if (!installed) throw new Error("Package installation did not produce a resource directory");
-		if (await exists(destination)) await rename(destination, previous);
-		try {
-			await rename(stage, destination);
-		} catch (error) {
-			if (await exists(previous)) await rollback(previous, destination, error);
-			throw error;
-		}
+		const previous = await readText(pointer);
+		await writeFileAtomic(pointer, basename(stage), { mode: 0o600 });
+		published = true;
 		try {
 			await persist();
 		} catch (error) {
-			await rm(destination, { recursive: true, force: true });
-			if (await exists(previous)) await rollback(previous, destination, error);
+			if (previous === undefined) await rm(pointer);
+			else await writeFileAtomic(pointer, previous, { mode: 0o600 });
+			published = false;
 			throw error;
 		}
-		await rm(previous, { recursive: true, force: true });
-		return { ...installed, path: join(destination, relative(stage, installed.path)) };
+		// Resolvers may already hold the previous path. Keep all published versions until removal.
+		return installed;
 	} finally {
-		// Preserve the backup if restoring it failed.
-		await rm(stage, { recursive: true, force: true });
-		await removeEmptyDirectory(parent);
+		if (!published) {
+			await rm(stage, { recursive: true, force: true });
+			await removeEmptyDirectory(destination);
+			await removeEmptyDirectory(dirname(destination));
+		}
 	}
+}
+
+async function discardPackageDirectory(root: string, directory: string): Promise<void> {
+	if (!(await exists(directory))) return;
+	const trash = await mkdtemp(join(root, ".remove-"));
+	try {
+		await rename(directory, join(trash, "package"));
+	} finally {
+		await rm(trash, { recursive: true, force: true });
+	}
+}
+
+async function legacyGitInstallations(root: string, source: Extract<ManagedSource, { kind: "git" }>) {
+	const legacy = legacyGitDirectory(root, source);
+	if (!legacy || !(await exists(legacy))) return undefined;
+	const matches: string[] = [];
+	for (const entry of await readdir(legacy)) {
+		if (!/^[a-f0-9]{64}$/.test(entry)) continue;
+		const directory = join(legacy, entry);
+		if (await verifiedLegacyGit(directory, source)) matches.push(directory);
+	}
+	return { parent: legacy, matches };
 }
 
 export async function deletePackage(
@@ -293,19 +356,13 @@ export async function deletePackage(
 	source: PackageSourceSpec,
 	persist: () => Promise<void>,
 ): Promise<void> {
-	const destination = identityDirectory(root, source);
-	if (source.kind === "local" || !(await exists(destination))) return persist();
-	const trash = await mkdtemp(join(root, ".remove-"));
-	const moved = join(trash, "package");
-	try {
-		await rename(destination, moved);
-		try {
-			await persist();
-		} catch (error) {
-			await rollback(moved, destination, error);
-		}
-		await rm(moved, { recursive: true, force: true });
-	} finally {
-		if (!(await exists(moved))) await rm(trash, { recursive: true, force: true });
+	const legacy = source.kind === "git" ? await legacyGitInstallations(root, source) : undefined;
+	// Once settings commit, an interruption can leave only an unconfigured installation.
+	await persist();
+	if (source.kind === "local") return;
+	await discardPackageDirectory(root, identityDirectory(root, source));
+	if (legacy) {
+		for (const directory of legacy.matches) await discardPackageDirectory(root, directory);
+		await removeEmptyDirectory(legacy.parent);
 	}
 }

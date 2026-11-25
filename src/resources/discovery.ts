@@ -2,7 +2,7 @@ import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CONFIG_DIR_NAME, expandHome, getPiCompatibilityPaths } from "../config/paths.ts";
+import { CONFIG_DIR_NAME, expandHome, getPiCompatibilityPaths } from "../config/index.ts";
 import type { SourceInfo } from "../config/types.ts";
 import { stripBom } from "./frontmatter.ts";
 import type { PathMetadata, ResourceDiagnostic } from "./types.ts";
@@ -113,16 +113,24 @@ export async function directoryEntries(path: string, diagnostics: ResourceDiagno
 
 type NamedResource = { name: string; filePath: string; sourceInfo: SourceInfo };
 
+export interface DiscoverySnapshot<T> {
+	items: ReadonlyMap<string, T>;
+	seen: ReadonlySet<string>;
+	warnings: readonly ResourceDiagnostic[];
+	collisions: readonly ResourceDiagnostic[];
+}
+
 export async function discoverResources<T extends NamedResource>(
 	kind: "skill" | "prompt",
 	paths: ResourcePath[],
 	loadDirectory: (path: string, diagnostics: ResourceDiagnostic[]) => Promise<string[]>,
 	loadFile: (path: string, source: SourceInfo, diagnostics: ResourceDiagnostic[]) => Promise<T | undefined>,
+	previous?: DiscoverySnapshot<T>,
 ) {
-	const items = new Map<string, T>();
-	const seen = new Set<string>();
-	const diagnostics: ResourceDiagnostic[] = [];
-	const collisions: ResourceDiagnostic[] = [];
+	const items = new Map(previous?.items);
+	const seen = new Set(previous?.seen);
+	const diagnostics = [...(previous?.warnings ?? [])];
+	const collisions = [...(previous?.collisions ?? [])];
 	for (const root of paths) {
 		let rootPath: string;
 		let metadata: PathMetadata;
@@ -185,5 +193,9 @@ export async function discoverResources<T extends NamedResource>(
 			}
 		}
 	}
-	return { items: [...items.values()], diagnostics: [...diagnostics, ...collisions] };
+	return {
+		items: [...items.values()],
+		diagnostics: [...diagnostics, ...collisions],
+		snapshot: { items, seen, warnings: diagnostics, collisions },
+	};
 }

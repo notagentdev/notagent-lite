@@ -89,3 +89,46 @@ export const builtinProviderFactories: Readonly<Record<string, () => Provider>> 
 	zai: zaiProvider,
 	"zai-coding-cn": zaiCodingCnProvider,
 };
+
+// Providers own auth checks. These names preselect providers worth checking at startup without
+// building the entire catalog. Explicit checks still query the live auth context.
+export async function hasAmbientCredential(
+	provider: string,
+	env: (name: string) => Promise<string | undefined>,
+): Promise<boolean> {
+	const prefix = provider.toUpperCase().replaceAll("-", "_");
+	const names = [
+		`${prefix}_API_KEY`,
+		`${prefix}_TOKEN`,
+		...(Object.hasOwn(authAliases, provider) ? (authAliases[provider] ?? []) : []),
+	];
+	for (const name of names) if (await env(name)) return true;
+	return false;
+}
+
+const qwen = ["QWEN_TOKEN_PLAN_TEAM_API_KEY", "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY", "QWEN_TOKEN_PLAN_API_KEY"];
+const qwenCn = [
+	"QWEN_TOKEN_PLAN_TEAM_CN_API_KEY",
+	"QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
+	"QWEN_TOKEN_PLAN_CN_API_KEY",
+];
+
+const authAliases: Readonly<Record<string, string[]>> = {
+	"amazon-bedrock": ["AWS_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_BEARER_TOKEN_BEDROCK"],
+	anthropic: ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_IDENTITY_TOKEN_FILE"],
+	azure: ["AZURE_OPENAI_API_KEY"],
+	"cloudflare-workers-ai": ["CLOUDFLARE_API_KEY"],
+	"cloudflare-ai-gateway": ["CLOUDFLARE_API_KEY"],
+	"github-copilot": ["COPILOT_GITHUB_TOKEN"],
+	google: ["GEMINI_API_KEY"],
+	"google-vertex": ["GOOGLE_CLOUD_API_KEY", "GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT"],
+	huggingface: ["HF_TOKEN"],
+	"kimi-coding": ["KIMI_API_KEY"],
+	"moonshotai-cn": ["MOONSHOT_API_KEY"],
+	"opencode-go": ["OPENCODE_API_KEY"],
+	"qwen-token-plan": qwen,
+	"qwen-token-plan-individual": qwen,
+	"qwen-token-plan-cn": qwenCn,
+	"qwen-token-plan-individual-cn": qwenCn,
+	"vercel-ai-gateway": ["AI_GATEWAY_API_KEY"],
+};

@@ -8,6 +8,7 @@ import { DEFAULT_MAX_AGENT_RETRY_DELAY_MS } from "@earendil-works/pi-ai/utils/re
 import { writeFileAtomic } from "../fs/index.ts";
 import { formatJson, isRecord, parseJsonObject, readOptionalFile, withFileLock } from "./files.ts";
 import { expandHome, getAgentDir, getAgentPaths, getProjectPaths } from "./paths.ts";
+import { validateSettings } from "./settings-validation.ts";
 import type {
 	CacheWarmingMode,
 	CompactionModelOverride,
@@ -107,18 +108,28 @@ function parseSettings(content: string | undefined): StoredSettings {
 		delete data.websockets;
 	}
 	if (isRecord(data.skills)) {
-		data.enableSkillCommands ??= data.skills.enableSkillCommands;
 		const dirs = data.skills.customDirectories;
+		const enable = data.skills.enableSkillCommands;
+		if (
+			(dirs !== undefined && (!Array.isArray(dirs) || dirs.some((value) => typeof value !== "string"))) ||
+			(enable !== undefined && typeof enable !== "boolean")
+		)
+			throw new Error("Invalid legacy skills setting");
+		data.enableSkillCommands ??= enable;
 		if (Array.isArray(dirs) && dirs.length) data.skills = dirs;
 		else delete data.skills;
 	}
 	if (isRecord(data.retry) && Object.hasOwn(data.retry, "maxDelayMs")) {
-		const provider = isRecord(data.retry.provider) ? data.retry.provider : {};
-		if (typeof data.retry.maxDelayMs === "number" && provider.maxRetryDelayMs == null) {
-			data.retry.provider = { ...provider, maxRetryDelayMs: data.retry.maxDelayMs };
+		const provider = data.retry.provider;
+		const maxDelayMs = data.retry.maxDelayMs;
+		if (typeof maxDelayMs !== "number" || !Number.isFinite(maxDelayMs))
+			throw new Error("Invalid legacy retry.maxDelayMs setting");
+		if (provider === undefined || (isRecord(provider) && provider.maxRetryDelayMs === undefined)) {
+			data.retry.provider = { ...provider, maxRetryDelayMs: maxDelayMs };
 		}
 		delete data.retry.maxDelayMs;
 	}
+	validateSettings(data);
 	return data;
 }
 
@@ -257,6 +268,12 @@ export class SettingsManager implements SettingsManagerContract {
 			this.recordError(scope, new Error("Project settings require a trusted project"));
 			return;
 		}
+		try {
+			validateSettings({ ...update(this.scopeSettings(scope)) });
+		} catch (error) {
+			this.recordError(scope, error);
+			return;
+		}
 		const revision = this.trustRevision;
 		this.pending[scope].add(update);
 		this.refreshSettings();
@@ -268,6 +285,7 @@ export class SettingsManager implements SettingsManagerContract {
 						throw new Error("Project trust changed before the settings write");
 					}
 					saved = update(parseSettings(content));
+					validateSettings({ ...saved });
 					return formatJson(saved);
 				});
 				if (saved && (scope === "global" || revision === this.trustRevision)) this.snapshots[scope] = saved;
@@ -321,6 +339,7 @@ export class SettingsManager implements SettingsManagerContract {
 	}
 
 	applyOverrides(overrides: Partial<Settings>): void {
+		validateSettings({ ...overrides });
 		this.overrides.push(structuredClone(overrides));
 		this.refreshSettings();
 	}
