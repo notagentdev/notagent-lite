@@ -3,14 +3,15 @@ import type { Model, SystemMessage } from "@earendil-works/pi-ai";
 import { InputQueue } from "../agent/index.ts";
 import type { SettingsManagerContract } from "../config/index.ts";
 import { createExtensionRuntime, ExtensionRunner } from "../extensions/index.ts";
-import { createContextFoldToolDefinition, FoldAnalysis } from "../fold/index.ts";
+import { createContextFoldToolDefinition } from "../fold/index.ts";
 import { HookDispatcher, type HookEvent, type HookInvocation } from "../hooks/index.ts";
 import { effectiveThinkingLevel, isThinkingLevel, ModelRegistry } from "../models/index.ts";
 import type { BuildSystemPromptOptions, ResourceExtensionPaths, ResourceLoader } from "../resources/index.ts";
-import type { ProjectionReplacement, SessionManager } from "../session/index.ts";
+import type { SessionManager } from "../session/index.ts";
 import type { CreateSessionRuntimeOptions, SessionDependencies } from "./create.ts";
 import type { RuntimeEvent, SessionEvents } from "./events.ts";
-import { foldHost, replacements } from "./fold-host.ts";
+import { foldHost } from "./fold-host.ts";
+import { SessionFoldIndex } from "./fold-index.ts";
 import { prepareSystem } from "./request.ts";
 import type { RuntimeState } from "./state.ts";
 import { ToolCatalog } from "./tool-catalog.ts";
@@ -39,6 +40,7 @@ export class Generation {
 	private readonly inventory: ToolCatalog;
 	private toolsDirty = false;
 	readonly queue: InputQueue;
+	pausedQueue = false;
 	readonly queuedContext = new WeakMap<AgentMessage, AgentMessage>();
 	readonly folding: boolean;
 	readonly messageIds = new WeakMap<AgentMessage, string>();
@@ -46,9 +48,7 @@ export class Generation {
 	readonly deferred: AgentMessage[] = [];
 	readonly nextTurn: AgentMessage[] = [];
 	readonly hooks?: HookDispatcher;
-	private readonly foldIndex = new FoldAnalysis();
-	private analysisLeaf?: string | null;
-	folds?: { leaf: string | null; replacements: ProjectionReplacement[] };
+	private readonly foldIndex: SessionFoldIndex;
 	model?: Model<string>;
 	thinking: ThinkingLevel = "off";
 	runSystem?: SystemMessage;
@@ -56,6 +56,8 @@ export class Generation {
 	private promptOptions: BuildSystemPromptOptions;
 	turnNumber = 0;
 	acceptActions = false;
+	acceptJournalActions = false;
+	compaction?: AbortController;
 	starting = false;
 	registeredProviders = false;
 	extensionResourcePaths: ResourceExtensionPaths = {};
@@ -71,6 +73,7 @@ export class Generation {
 		machine: RuntimeState,
 	) {
 		this.session = session;
+		this.foldIndex = new SessionFoldIndex(session);
 		this.dependencies = dependencies;
 		this.settings = dependencies.settings;
 		this.resources = dependencies.resources;
@@ -152,7 +155,7 @@ export class Generation {
 		return { apiKey, headers, env, baseUrl, onPayload, transformHeaders, onProviderStreamEvent, onResponse };
 	}
 
-	get signal() {
+	get signal(): AbortSignal | undefined {
 		return this.machine.signal;
 	}
 	get models() {
@@ -160,6 +163,15 @@ export class Generation {
 	}
 	get cwd() {
 		return this.session.getCwd();
+	}
+
+	setSessionName(name: string): Promise<void> {
+		return this.writes.run(async () => {
+			const previous = this.session.getSessionName();
+			await this.session.appendSessionInfo(name.trim());
+			const nameAfter = this.session.getSessionName();
+			if (previous !== nameAfter) this.notify({ type: "session_info_changed", name: nameAfter });
+		});
 	}
 
 	restoreSelection(): void {
@@ -182,16 +194,15 @@ export class Generation {
 	}
 
 	foldAnalysis() {
-		const leaf = this.session.getLeafId();
-		if (this.analysisLeaf !== leaf) {
-			this.foldIndex.update(this.session.getBranch());
-			this.analysisLeaf = leaf;
-		}
-		return this.foldIndex;
+		return this.foldIndex.analysis();
+	}
+
+	foldReplacements() {
+		return this.folding ? this.foldIndex.replacements() : [];
 	}
 
 	project() {
-		return this.session.getProjectionView(replacements(this));
+		return this.folding ? this.foldIndex.project() : this.session.getProjectionView();
 	}
 
 	private buildSystemOptions(): BuildSystemPromptOptions {
@@ -287,11 +298,16 @@ export class Generation {
 	): Promise<AgentMessage> {
 		options.signal?.throwIfAborted();
 		if (options.announce) this.notify({ type: "message_start", message: structuredClone(message) });
-		const finalized = await this.finalize(message);
-		options.signal?.throwIfAborted();
-		const committed = await this.appendFinalized(finalized);
-		if (options.announce) this.publishMessage({ type: "message_end", message: committed });
-		return committed;
+		try {
+			const finalized = await this.finalize(message);
+			options.signal?.throwIfAborted();
+			const committed = await this.appendFinalized(finalized);
+			if (options.announce) this.publishMessage({ type: "message_end", message: committed });
+			return committed;
+		} catch (error) {
+			if (options.announce) this.publishMessage({ type: "message_end", message, uncommitted: true });
+			throw error;
+		}
 	}
 
 	recoverInterruptedTools(signal?: AbortSignal): Promise<void> {

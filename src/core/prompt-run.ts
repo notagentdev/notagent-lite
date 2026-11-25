@@ -13,23 +13,27 @@ export async function runPromptLoop(
 	options: CreateSessionRuntimeOptions,
 	initial: AgentMessage[],
 	signal: AbortSignal,
+	queueOnly: boolean,
 ): Promise<RunOutcome> {
 	const retry = new RunRetry();
-	const host = new SessionRunHost(generation, options, initial);
+	const host = new SessionRunHost(generation, options, initial, () =>
+		retry.finish({ status: "completed", messages: [] }, generation.events),
+	);
 	let failed: AssistantMessage | undefined;
 	let overflowTried = false;
-	let drainAtStart = initial.length === 0;
+	let admission: Parameters<SessionRunHost["admitStartup"]>[1] = queueOnly ? "queue" : "initial";
 	let outcome: RunOutcome = { status: "aborted", messages: [] };
 	while (!signal.aborted) {
-		host.beginAttempt(failed, drainAtStart);
-		drainAtStart = false;
+		host.beginAttempt(failed);
 		generation.notify({ type: "agent_start" });
+		let emptyDrain = false;
 		try {
-			await host.admitStartup(signal);
-			outcome = await runLoop(host, signal);
+			emptyDrain = !(await host.admitStartup(signal, admission));
+			outcome = emptyDrain ? { status: "completed", messages: [] } : await runLoop(host, signal);
 		} catch (error) {
 			outcome = signal.aborted ? { status: "aborted", messages: [] } : { status: "failed", error, messages: [] };
 		}
+		admission = "initial";
 		await host.joinMaintenance();
 		await generation.writes.flush();
 		outcome.messages = host.completeAttempt(outcome.messages);
@@ -67,11 +71,12 @@ export async function runPromptLoop(
 		}
 		retry.finish(outcome, generation.events);
 		await host.flushDeferred();
+		if (emptyDrain) return outcome;
 		const boundary = outcome.status === "failed" ? "error" : outcome.status;
 		const resumed = await applyBoundary(generation, { type: "agent_before_settle", outcome: boundary }, signal);
 		if (!resumed && (outcome.status !== "completed" || !generation.queue.pendingCount)) return outcome;
 		failed = undefined;
-		drainAtStart = true;
+		admission = resumed ? "continue" : "queue";
 	}
 	if (signal.aborted) outcome = { status: "aborted", messages: outcome.messages };
 	retry.finish(outcome, generation.events);

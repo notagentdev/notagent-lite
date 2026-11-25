@@ -6,15 +6,18 @@ import type { SessionRuntime } from "./runtime.ts";
 export function bindExtensionActions(runtime: SessionRuntime, generation: Generation, sharesModels: boolean): void {
 	const { extensions, models, session } = generation;
 	const guarded =
-		<Args extends unknown[], Result>(action: (...args: Args) => Result) =>
+		<Args extends unknown[], Result>(action: (...args: Args) => Result, journalOnly = false) =>
 		(...args: Args): Result => {
-			if (!generation.acceptActions) throw new Error("Extension generation is inactive");
+			if (!(journalOnly ? generation.acceptJournalActions : generation.acceptActions))
+				throw new Error("Extension generation is inactive");
 			return action(...args);
 		};
 	const actions: ExtensionActions = {
 		sendMessage: guarded((message, options) => {
 			if (generation.starting && !options?.triggerTurn && options?.deliverAs !== "nextTurn") {
-				generation.detach(generation.commit({ ...message, role: "custom", timestamp: Date.now() }, { announce: true }));
+				generation.detach(
+					generation.commit({ ...message, role: "custom", timestamp: Date.now() }, { announce: true, recover: true }),
+				);
 				return;
 			}
 			generation.detach(runtime.whenReady(generation, () => runtime.sendCustomMessage(message, options)));
@@ -22,19 +25,21 @@ export function bindExtensionActions(runtime: SessionRuntime, generation: Genera
 		sendUserMessage: guarded((content, options) =>
 			generation.detach(runtime.whenReady(generation, () => runtime.sendUserMessage(content, options))),
 		),
-		appendEntry: guarded((type, data) =>
-			generation.detach(
-				generation.writes.run(async () => generation.announceEntry(await session.appendCustomEntry(type, data))),
-			),
+		appendEntry: guarded(
+			(type, data) =>
+				generation.detach(
+					generation.writes.run(async () => generation.announceEntry(await session.appendCustomEntry(type, data))),
+				),
+			true,
 		),
-		setSessionName: guarded((name) =>
-			generation.detach(runtime.whenReady(generation, () => runtime.setSessionName(name))),
-		),
+		setSessionName: guarded((name) => generation.detach(generation.setSessionName(name)), true),
 		getSessionName: () => session.getSessionName(),
-		setLabel: guarded((id, label) =>
-			generation.detach(
-				generation.writes.run(async () => generation.announceEntry(await session.appendLabelChange(id, label))),
-			),
+		setLabel: guarded(
+			(id, label) =>
+				generation.detach(
+					generation.writes.run(async () => generation.announceEntry(await session.appendLabelChange(id, label))),
+				),
+			true,
 		),
 		getActiveTools: () => generation.catalog.active.slice(),
 		getAllTools: () => generation.catalog.getAll(),

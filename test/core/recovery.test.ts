@@ -1,7 +1,7 @@
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { expect, it } from "vitest";
 import type { RuntimeEvent } from "../../src/core/index.ts";
-import { deferred, fixture, text } from "./fixture.ts";
+import { deferred, fixture, required, text } from "./fixture.ts";
 
 const transient = () =>
 	fauxAssistantMessage("failed attempt", { stopReason: "error", errorMessage: "503 service unavailable" });
@@ -188,4 +188,92 @@ it("reports usage by request, cache-hit rate and context fill", async () => {
 		stats.tokens.cacheRead / (stats.tokens.input + stats.tokens.cacheRead + stats.tokens.cacheWrite),
 	);
 	expect(stats.contextUsage?.tokens).toBeGreaterThan(0);
+});
+
+it("Cancelling a preflight compaction preserves the prompt without sending it", async () => {
+	const started = deferred();
+	let summarySignal: AbortSignal | undefined;
+	const preflight: string[] = [];
+	const { runtime, faux, session } = await fixture(
+		[fauxAssistantMessage("old evidence ".repeat(750)), fauxAssistantMessage("recent answer")],
+		{
+			models: [{ id: "small", contextWindow: 2400 }],
+			activeTools: [],
+			folding: false,
+			settings: { compaction: { ...compaction, enabled: false } },
+			extensions: [
+				(pi) => {
+					pi.on("session_before_compact", async ({ signal }) => {
+						summarySignal = signal;
+						started.resolve();
+						await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+					});
+				},
+			],
+		},
+	);
+	await runtime.prompt("first");
+	await runtime.prompt("recent");
+	runtime.setAutoCompactionEnabled(true);
+	expect(required(runtime.getContextUsage()).tokens).toBeGreaterThan(2300);
+	const events: RuntimeEvent[] = [];
+	runtime.subscribe((event) => {
+		events.push(event);
+	});
+	const prompt = runtime.prompt("stays queued", {
+		images: [{ type: "image", mimeType: "image/png", data: "aGVsbG8=" }],
+		preflightResult: (disposition) => preflight.push(disposition),
+	});
+	await started.promise;
+	runtime.abortCompaction();
+	expect(required(summarySignal).aborted).toBe(true);
+	await prompt;
+	await runtime.waitForIdle();
+	expect(runtime.getFollowUpMessages()).toEqual(["stays queued"]);
+	expect(preflight).toEqual(["queued"]);
+	expect(session.getEntries()).not.toContainEqual(expect.objectContaining({ type: "compaction" }));
+	expect(faux.state.callCount).toBe(2);
+	expect(events.at(-1)).toMatchObject({ type: "agent_settled", aborted: false });
+
+	runtime.setAutoCompactionEnabled(false);
+	faux.appendResponses([fauxAssistantMessage("new answer"), fauxAssistantMessage("restored answer")]);
+	await runtime.prompt("next");
+	expect(runtime.pendingMessageCount).toBe(0);
+	expect(runtime.messages).toContainEqual(
+		expect.objectContaining({
+			role: "user",
+			content: [
+				{ type: "text", text: "stays queued" },
+				{ type: "image", mimeType: "image/png", data: "aGVsbG8=" },
+			],
+		}),
+	);
+});
+
+it("A transient error after a recovered retry gets its own retry budget, and the first sequence reports success when the retried request completes", async () => {
+	const { runtime, faux } = await fixture(
+		[
+			transient(),
+			fauxAssistantMessage(fauxToolCall("read", { path: "not-needed" })),
+			transient(),
+			fauxAssistantMessage("done"),
+		],
+		{
+			settings: { retry: { ...retry, maxRetries: 1 } },
+			extensions: [
+				(pi) => {
+					pi.on("tool_call", () => ({ block: true, reason: "tool already checked" }));
+				},
+			],
+		},
+	);
+	const timeline: string[] = [];
+	runtime.subscribe((event) => {
+		if (event.type === "auto_retry_start") timeline.push(`retry:${event.attempt}`);
+		if (event.type === "auto_retry_end") timeline.push(`end:${event.attempt}:${event.success}`);
+		if (event.type === "tool_execution_start") timeline.push("tool");
+	});
+	await runtime.prompt("work");
+	expect(faux.state.callCount).toBe(4);
+	expect(timeline).toEqual(["retry:1", "end:1:true", "tool", "retry:1", "end:1:true"]);
 });

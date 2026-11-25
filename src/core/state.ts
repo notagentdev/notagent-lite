@@ -22,7 +22,7 @@ export class RuntimeState {
 	get phase() {
 		return this.state.phase;
 	}
-	get signal() {
+	get signal(): AbortSignal | undefined {
 		return this.state.phase === "idle" ? undefined : this.state.controller.signal;
 	}
 	get runId() {

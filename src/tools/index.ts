@@ -21,6 +21,8 @@ export {
 	DEFAULT_MAX_BYTES,
 	DEFAULT_MAX_LINES,
 	formatSize,
+	OutputAccumulator,
+	type OutputStream,
 	type TruncationOptions,
 	type TruncationResult,
 	truncateHead,

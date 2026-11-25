@@ -1,6 +1,6 @@
 import { fauxAssistantMessage, fauxToolCall, type Message } from "@earendil-works/pi-ai";
 import { builtinModels, getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { FOLD_ENTRY_TYPE, FOLD_REMINDER_TYPE, pinFoldFrontier } from "../../src/fold/index.ts";
 import { fixture, required, text } from "./fixture.ts";
 
@@ -123,4 +123,48 @@ it("returns the context_fold tail guard as a tool error without appending fold m
 	const error = required(runtime.messages.find((message) => message.role === "toolResult"));
 	expect(error).toMatchObject({ isError: true });
 	if (error.role === "toolResult") expect(text(error)).toMatch(/re-sent without the prompt cache/);
+});
+
+it("Does constant branch and overlay bookkeeping per appended message with folding enabled", async () => {
+	const { runtime, faux, session } = await fixture([
+		fauxAssistantMessage("retired evidence ".repeat(240)),
+		fauxAssistantMessage("recent answer"),
+	]);
+	await runtime.prompt("first");
+	await runtime.prompt("second");
+	const from = required(
+		session.getBranch().find((entry) => entry.type === "message" && entry.message.role === "assistant"),
+	);
+	faux.appendResponses([
+		fauxAssistantMessage(
+			fauxToolCall("context_fold", {
+				action: "fold",
+				from: from.id,
+				to: from.id,
+				summary: "preserved fold summary",
+			}),
+		),
+		fauxAssistantMessage("fold complete"),
+	]);
+	await runtime.prompt("fold");
+	expect(runtime.messages).toContainEqual(
+		expect.objectContaining({ content: expect.stringContaining("preserved fold summary") }),
+	);
+
+	const branch = vi.spyOn(session, "getBranch");
+	const entry = vi.spyOn(session, "getEntry");
+	const projection = vi.spyOn(session, "getProjectionView");
+	faux.appendResponses(Array.from({ length: 48 }, () => fauxAssistantMessage("reply")));
+	for (let i = 0; i < 48; i++) {
+		// Unrelated extension state should not invalidate the cached folded transcript.
+		await session.appendCustomEntry("extension-state", { i });
+		entry.mockClear();
+		await runtime.prompt(`later question ${i}`);
+		expect(entry.mock.calls.length).toBeLessThanOrEqual(6);
+	}
+	expect(branch).not.toHaveBeenCalled();
+	expect(projection.mock.calls.filter(([overlay]) => overlay?.length)).toHaveLength(0);
+	expect(runtime.messages).toContainEqual(
+		expect.objectContaining({ content: expect.stringContaining("preserved fold summary") }),
+	);
 });

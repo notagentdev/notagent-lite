@@ -5,6 +5,7 @@ import type { ExtensionCommandContextActions, ReplacedSessionContext } from "../
 import { type SessionEntry, SessionManager } from "../session/index.ts";
 import { recordAttempts, summaryCallbacks } from "./compaction-control.ts";
 import { type Generation, userText } from "./generation.ts";
+import { awaitPolicy } from "./policy.ts";
 import { isContextMessage, streamRequest } from "./request.ts";
 import type { SessionRuntime } from "./runtime.ts";
 
@@ -28,7 +29,10 @@ export class SessionOperations {
 
 	async newSession(options?: NewOptions) {
 		const cancelled = await this.runtime.replace("new", async (old, signal) => {
-			const veto = await old.extensions.emit({ type: "session_before_switch", reason: "new" });
+			const veto = await awaitPolicy(
+				() => old.extensions.emit({ type: "session_before_switch", reason: "new" }),
+				signal,
+			);
 			if (veto?.cancel || signal.aborted) return;
 			const dir = old.session.getSessionDir();
 			const settings = { parentSession: options?.parentSession };
@@ -48,11 +52,15 @@ export class SessionOperations {
 		const active = this.runtime.sessionFile;
 		if (active && resolve(active) === resolve(path)) return this.withSession(false, options?.withSession);
 		const cancelled = await this.runtime.replace("resume", async (old, signal) => {
-			const veto = await old.extensions.emit({
-				type: "session_before_switch",
-				reason: "resume",
-				targetSessionFile: path,
-			});
+			const veto = await awaitPolicy(
+				() =>
+					old.extensions.emit({
+						type: "session_before_switch",
+						reason: "resume",
+						targetSessionFile: path,
+					}),
+				signal,
+			);
 			if (veto?.cancel || signal.aborted) return;
 			await access(path);
 			return SessionManager.open(path, old.session.getSessionDir() || undefined);
@@ -66,8 +74,12 @@ export class SessionOperations {
 		const cancelled = await this.runtime.replace("fork", async (old, signal) => {
 			const entry = old.session.getEntry(entryId);
 			if (!entry) throw new Error(`Unknown session entry ${entryId}`);
-			const veto = await old.extensions.emit({ type: "session_before_fork", entryId, position });
+			const veto = await awaitPolicy(
+				() => old.extensions.emit({ type: "session_before_fork", entryId, position }),
+				signal,
+			);
 			if (veto?.cancel || signal.aborted) return;
+			await old.writes.flush();
 			const leaf = position === "at" ? entry.id : entry.parentId;
 			if (
 				position === "before" &&
@@ -102,20 +114,27 @@ export class SessionOperations {
 			if (!target) throw new Error(`Unknown session entry ${targetId}`);
 			const oldLeafId = session.getLeafId();
 			const { entries, commonAncestorId } = collectEntriesForBranchSummary(session, oldLeafId, targetId);
-			const result = await generation.extensions.emit({
-				type: "session_before_tree",
+			const result = await awaitPolicy(
+				() =>
+					generation.extensions.emit({
+						type: "session_before_tree",
+						signal,
+						preparation: {
+							targetId,
+							oldLeafId,
+							commonAncestorId,
+							entriesToSummarize: entries,
+							userWantsSummary: options?.summarize === true,
+							customInstructions: options?.customInstructions,
+							replaceInstructions: options?.replaceInstructions,
+							label: options?.label,
+						},
+					}),
 				signal,
-				preparation: {
-					targetId,
-					oldLeafId,
-					commonAncestorId,
-					entriesToSummarize: entries,
-					userWantsSummary: options?.summarize === true,
-					customInstructions: options?.customInstructions,
-					replaceInstructions: options?.replaceInstructions,
-					label: options?.label,
-				},
+			).catch((error: unknown) => {
+				if (!signal.aborted) throw error;
 			});
+			await generation.writes.flush();
 			if (result?.cancel || signal.aborted) return { cancelled: true, aborted: signal.aborted };
 			const generated =
 				!result?.summary && options?.summarize && entries.length
@@ -133,7 +152,12 @@ export class SessionOperations {
 			const label = result?.label ?? options?.label;
 			return generation.writes.run(async () => {
 				const leaf = session.getLeafId();
-				if (signal.aborted || generated?.aborted || generated?.error || oldLeafId !== leaf) {
+				if (
+					signal.aborted ||
+					generated?.aborted ||
+					generated?.error ||
+					!sameBranchAfterMetadata(session, oldLeafId, leaf)
+				) {
 					if (attempts.length) {
 						await recordAttempts(generation, "branch_summary", attempts);
 						moveTo(session, leaf);
@@ -213,4 +237,14 @@ export class SessionOperations {
 function moveTo(session: SessionManager, target: string | null, signal?: AbortSignal): void {
 	if (target) session.branch(target, signal);
 	else session.resetLeaf(signal);
+}
+
+// Lifecycle handlers may append metadata to the outgoing branch without changing the navigation target.
+function sameBranchAfterMetadata(session: SessionManager, original: string | null, leaf: string | null): boolean {
+	while (leaf !== original) {
+		const entry = leaf ? session.getEntry(leaf) : undefined;
+		if (entry?.type !== "custom" && entry?.type !== "label" && entry?.type !== "session_info") return false;
+		leaf = entry.parentId;
+	}
+	return true;
 }

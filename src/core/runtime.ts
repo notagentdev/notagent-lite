@@ -46,6 +46,7 @@ export class SessionRuntime {
 				current: () => this.generation,
 				checkActive: () => this.checkActive(),
 				run: (work) => this.runPrompt(work),
+				drain: (generation) => this.drain(generation),
 				beforePrompt: async (generation, signal) => {
 					await this.shell?.completion;
 					await generation.recoverInterruptedTools(signal);
@@ -99,9 +100,11 @@ export class SessionRuntime {
 			);
 			this.bind(this.generation);
 			this.generation.acceptActions = true;
+			this.generation.acceptJournalActions = true;
 			await this.sessionStarted(this.generation, "startup");
 		}).catch((error: unknown) => {
 			this.generation.acceptActions = false;
+			this.generation.acceptJournalActions = false;
 			this.generation.extensions.invalidate();
 			throw error;
 		});
@@ -273,6 +276,7 @@ export class SessionRuntime {
 		return this.generation.pending().followUp;
 	}
 	clearQueue() {
+		this.generation.pausedQueue = false;
 		return this.generation.queueText(this.generation.queue.clear());
 	}
 	getContextUsage() {
@@ -288,12 +292,10 @@ export class SessionRuntime {
 		return sessionStats(this.sessionManager, this.getContextUsage());
 	}
 
-	waitForIdle(): Promise<void> {
-		const shell = this.shell?.completion;
-		const exclusive = this.replacement?.settlement.promise;
-		return Promise.allSettled([this.machine.wait(), ...(shell ? [shell] : []), ...(exclusive ? [exclusive] : [])]).then(
-			() => undefined,
-		);
+	async waitForIdle(): Promise<void> {
+		while (!this.isIdle) {
+			await Promise.allSettled([this.machine.wait(), this.shell?.completion, this.replacement?.settlement.promise]);
+		}
 	}
 
 	abort(): Promise<void> {
@@ -306,11 +308,12 @@ export class SessionRuntime {
 	abortBash() {
 		this.shell?.controller.abort();
 	}
+	/** Cancel compaction only. A prompt awaiting preflight compaction stays queued for the next prompt or clearQueue(). */
 	abortCompaction() {
-		if (this.isCompacting) this.machine.cancel();
+		this.generation.compaction?.abort();
 	}
 	abortBranchSummary() {
-		this.abortCompaction();
+		if (this.isCompacting && !this.generation.compaction) this.machine.cancel();
 	}
 	abortRetry() {
 		if (this.isRetrying) this.machine.cancel();
@@ -330,19 +333,37 @@ export class SessionRuntime {
 
 	sendUserMessage = (...args: Parameters<PromptInput["sendUserMessage"]>) => this.input.sendUserMessage(...args);
 
-	private runPrompt(preflight: PromptPreflight): Promise<void> {
+	private drain(generation: Generation): boolean {
+		if (
+			generation === this.generation &&
+			generation.acceptActions &&
+			!this.disposed &&
+			!this.replacement &&
+			this.phase === "idle" &&
+			!generation.pausedQueue &&
+			generation.queue.pendingCount
+		) {
+			generation.detach(this.runPrompt(this.input.drainPreflight, true));
+			return true;
+		}
+		return false;
+	}
+
+	private runPrompt(preflight: PromptPreflight, draining = false): Promise<void> {
 		const generation = this.generation;
 		let outcome: RunOutcome | undefined;
 		let started = false;
+		let shellFlushed = false;
 		return this.machine.run(
 			async (signal) => {
 				try {
 					signal.throwIfAborted();
 					const initial = await preflight(generation, signal);
 					if (!initial || signal.aborted) return;
+					generation.pausedQueue = false;
 					this.machine.move("running");
 					started = true;
-					outcome = await runPromptLoop(generation, this.options, initial, signal);
+					outcome = await runPromptLoop(generation, this.options, initial, signal, draining);
 					if (outcome.status === "failed") throw outcome.error;
 				} catch (error) {
 					if (!signal.aborted) {
@@ -352,11 +373,13 @@ export class SessionRuntime {
 				} finally {
 					generation.runSystem = undefined;
 					await this.flushBash(generation);
+					shellFlushed = true;
 				}
 			},
 			(aborted) => {
 				const interrupted = aborted || outcome?.status === "aborted";
 				if (started) this.observeStop(generation, interrupted, outcome);
+				if (!interrupted && shellFlushed && outcome?.status !== "failed" && this.drain(generation)) return;
 				generation.notify({ type: "agent_settled", aborted: interrupted });
 			},
 		);
@@ -411,10 +434,7 @@ export class SessionRuntime {
 			excludeFromContext: options?.excludeFromContext,
 		};
 		if (this.phase !== "idle") generation.pendingBash.push(message);
-		else {
-			await generation.recoverInterruptedTools();
-			await generation.commit(message, { announce: true });
-		}
+		else await generation.commit(message, { announce: true, recover: true });
 	}
 
 	private async flushBash(generation: Generation, signal?: AbortSignal) {
@@ -429,12 +449,7 @@ export class SessionRuntime {
 	async setSessionName(name: string): Promise<void> {
 		this.checkActive();
 		const generation = this.generation;
-		await generation.writes.run(async () => {
-			const previous = generation.session.getSessionName();
-			await generation.session.appendSessionInfo(name.trim());
-			const nameAfter = generation.session.getSessionName();
-			if (previous !== nameAfter) generation.notify({ type: "session_info_changed", name: nameAfter });
-		});
+		await generation.setSessionName(name);
 	}
 
 	setModel(model: Model<string>, options?: ModelMutationOptions): Promise<void> {
@@ -537,8 +552,14 @@ export class SessionRuntime {
 				await generation.recoverInterruptedTools(signal);
 				const model = generation.model;
 				if (!model) throw new Error("No model selected");
-				const result = await runCompaction(generation, model, "manual", signal, customInstructions);
-				if (!result) throw new Error(signal.aborted ? "Compaction cancelled" : "No compaction checkpoint was created");
+				const cancelled = new AbortController();
+				const result = await runCompaction(generation, model, "manual", signal, customInstructions, cancelled);
+				if (!result)
+					throw new Error(
+						signal.aborted || cancelled.signal.aborted
+							? "Compaction cancelled"
+							: "No compaction checkpoint was created",
+					);
 				return result;
 			}),
 		);
@@ -547,10 +568,15 @@ export class SessionRuntime {
 	operation<T>(work: (generation: Generation, signal: AbortSignal) => Promise<T>): Promise<T> {
 		this.checkActive();
 		const generation = this.generation;
-		return this.machine.run(async (signal) => {
-			await generation.writes.flush();
-			return work(generation, signal);
-		});
+		return this.machine.run(
+			async (signal) => {
+				await generation.writes.flush();
+				return work(generation, signal);
+			},
+			(aborted) => {
+				if (!aborted) this.drain(generation);
+			},
+		);
 	}
 
 	private async exclusive<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -587,7 +613,10 @@ export class SessionRuntime {
 				old.acceptActions = false;
 				try {
 					await old.writes.flush();
-					const session = await stage(old, signal);
+					const session = await stage(old, signal).catch((error: unknown) => {
+						if (!signal.aborted) throw error;
+					});
+					await old.writes.flush();
 					if (!session) return true;
 					if (signal.aborted) {
 						if (session !== old.session) await session.close();
@@ -601,7 +630,6 @@ export class SessionRuntime {
 					}
 					if (!next) return true;
 					const previousSessionFile = old.session.getSessionFile();
-					this.generation = next;
 					try {
 						await old.extensions.emit({
 							type: "session_shutdown",
@@ -610,6 +638,9 @@ export class SessionRuntime {
 						});
 						old.observeHook({ event: "SessionEnd", reason });
 					} finally {
+						old.acceptJournalActions = false;
+						await old.writes.flush();
+						this.generation = next;
 						old.extensions.invalidate();
 						const cleanup = await Promise.allSettled([
 							session !== old.session ? old.session.close() : undefined,
@@ -620,6 +651,7 @@ export class SessionRuntime {
 						}
 					}
 					next.acceptActions = true;
+					next.acceptJournalActions = true;
 					try {
 						await this.sessionStarted(next, reason, previousSessionFile);
 					} catch (error) {
@@ -743,6 +775,8 @@ export class SessionRuntime {
 		} catch (error) {
 			errors.push(error);
 		}
+		generation.acceptJournalActions = false;
+		await generation.writes.flush();
 		generation.extensions.invalidate();
 		const results = await Promise.allSettled([generation.session.close(), generation.models.close()]);
 		for (const result of results) {

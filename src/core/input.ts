@@ -10,6 +10,7 @@ import { runCompaction } from "./compaction-control.ts";
 import type { CreateSessionRuntimeOptions } from "./create.ts";
 import { measureContext } from "./fold-host.ts";
 import type { Generation } from "./generation.ts";
+import { awaitPolicy } from "./policy.ts";
 import { prepareSystem } from "./request.ts";
 import type { PromptOptions, QueuedInputDisposition } from "./types.ts";
 
@@ -30,6 +31,7 @@ interface InputPorts {
 	current: () => Generation;
 	checkActive: () => void;
 	run: (work: PromptPreflight) => Promise<void>;
+	drain: (generation: Generation) => void;
 	beforePrompt: (generation: Generation, signal: AbortSignal) => Promise<void>;
 }
 
@@ -60,9 +62,13 @@ export class PromptInput {
 		generation: Generation,
 		text: string,
 		options: PromptOptions,
+		signal?: AbortSignal,
 	): Promise<{ text: string; images?: ImageContent[] } | undefined> {
 		const { images, source = "interactive", streamingBehavior, expandPromptTemplates = true } = options;
-		const result = await generation.extensions.emitInput(text, images, source, streamingBehavior);
+		const result = await awaitPolicy(
+			() => generation.extensions.emitInput(text, images, source, streamingBehavior),
+			signal,
+		);
 		if (result.action === "handled") return undefined;
 		const body = result.action === "transform" ? result.text : text;
 		return {
@@ -85,7 +91,7 @@ export class PromptInput {
 			return;
 		}
 		await this.ports.run(async (generation, signal) => {
-			const input = await this.input(generation, text, options);
+			const input = await this.input(generation, text, options, signal);
 			signal.throwIfAborted();
 			if (!input) {
 				options.preflightResult?.("handled");
@@ -103,9 +109,8 @@ export class PromptInput {
 
 	private async enqueue(text: string, options: PromptOptions): Promise<QueuedInputDisposition> {
 		const generation = this.ports.current();
-		const runId = generation.machine.runId;
 		const signal = generation.signal;
-		const input = await this.input(generation, text, options);
+		const input = await this.input(generation, text, options, signal);
 		if (!input) return "handled";
 		if (generation !== this.ports.current() || !generation.acceptActions)
 			throw new Error("Input belongs to an inactive session");
@@ -128,15 +133,8 @@ export class PromptInput {
 			},
 			signal,
 		);
-		if (
-			this.ports.current().machine.phase === "idle" &&
-			runId !== undefined &&
-			!signal?.aborted &&
-			generation.queue.pendingCount
-		) {
-			// Input policy can finish after the previous run settles. Preserve its queue identity.
-			await this.ports.run(async (current, signal) => this.preflight(current, undefined, undefined, signal));
-		}
+		// An input policy can finish after the activity settles.
+		if (signal && !signal.aborted) this.ports.drain(generation);
 		return "queued";
 	}
 
@@ -185,10 +183,11 @@ export class PromptInput {
 				this.preflight(current, custom, { messageType: "custom", message: custom }, signal),
 			);
 		} else {
-			await generation.recoverInterruptedTools();
-			await generation.commit(custom, { announce: true });
+			await generation.commit(custom, { announce: true, recover: true });
 		}
 	};
+
+	drainPreflight: PromptPreflight = (generation, signal) => this.preflight(generation, undefined, undefined, signal);
 
 	private async preflight(
 		generation: Generation,
@@ -196,9 +195,10 @@ export class PromptInput {
 		trigger: BeforeAgentStartTrigger | undefined,
 		signal: AbortSignal,
 		disposition?: PromptOptions["preflightResult"],
-	): Promise<AgentMessage[]> {
+	): Promise<AgentMessage[] | undefined> {
 		await this.ports.beforePrompt(generation, signal);
 		signal.throwIfAborted();
+		if (!trigger && !generation.queue.pendingCount) return;
 		const model = generation.model;
 		if (!model && !this.options.prepareRequest) throw new Error("No model selected");
 		if (model && model.api !== VIRTUAL_MODEL_API) {
@@ -208,26 +208,37 @@ export class PromptInput {
 			if (!auth && !apiKey && generation.models.getCompatibilityRequestConfig(model).authHeader)
 				throw new Error(`No API key found for "${model.provider}"`);
 		}
+		if (!trigger && !generation.queue.pendingCount) return;
+		const context = trigger?.messageType === "user" ? await submit(generation, trigger.prompt, signal) : undefined;
 		if (
 			model &&
 			model.api !== VIRTUAL_MODEL_API &&
 			model.contextWindow > 0 &&
 			shouldCompact(measureContext(generation), model.contextWindow, generation.settings.getCompactionSettings(model))
 		) {
+			const controller = new AbortController();
 			try {
-				await runCompaction(generation, model, "threshold", signal);
+				await runCompaction(generation, model, "threshold", signal, undefined, controller);
 			} catch (error) {
 				generation.events.emit({ type: "observer_error", error });
 			}
 			signal.throwIfAborted();
+			if (controller.signal.aborted) {
+				generation.pausedQueue = true;
+				if (input) {
+					if (context) generation.queuedContext.set(input, context);
+					generation.queue.enqueue("followUp", input);
+				}
+				disposition?.("queued");
+				return;
+			}
 		}
-		const additional: AgentMessage[] = [];
-		if (trigger?.messageType === "user") {
-			const context = await submit(generation, trigger.prompt, signal);
-			if (context) additional.push(context);
-		}
+		const additional: AgentMessage[] = context ? [context] : [];
 		if (trigger && generation.extensions.hasHandlers("before_agent_start")) {
-			const result = await generation.extensions.emitBeforeAgentStart(trigger, generation.systemOptions);
+			const result = await awaitPolicy(
+				() => generation.extensions.emitBeforeAgentStart(trigger, generation.systemOptions),
+				signal,
+			);
 			signal.throwIfAborted();
 			const override = prepareSystem(result.systemPromptOptions, generation.catalog.declarations);
 			if (result.systemPromptOptions.forceSystemPrompt !== undefined || override.content !== generation.system.content)

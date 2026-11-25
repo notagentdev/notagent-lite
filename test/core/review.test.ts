@@ -97,21 +97,64 @@ it("keeps an admitted startup write owned through abort and waits for it before 
 	expect(runtime.messages.map(({ role }) => role)).toEqual(["user"]);
 });
 
-it("hands extension denials to the model even when an extension asks to terminate", async () => {
-	const { runtime, faux, payloads } = await fixture(
-		[fauxAssistantMessage(fauxToolCall("read", { path: "unused" })), fauxAssistantMessage("recovered")],
+it("ends a batch when the extension blocks its only call with terminate", async () => {
+	const { runtime, faux } = await fixture(
+		[fauxAssistantMessage(fauxToolCall("read", { path: "unused" })), fauxAssistantMessage("unreachable")],
 		{
 			extensions: [
 				(pi) => {
 					pi.on("tool_call", () => ({ block: true, reason: "denied", terminate: true }));
 				},
 			],
-			payload: true,
 		},
 	);
 	await runtime.prompt("request");
-	expect(faux.state.callCount).toBe(2);
-	expect(text(payloads[1]?.at(-1))).toBe("denied");
+	expect(faux.state.callCount).toBe(1);
+	expect(runtime.messages.at(-1)).toMatchObject({ role: "toolResult", content: [{ text: "denied" }] });
+});
+
+it.each([
+	{ second: "normal", requests: 2 },
+	{ second: "extension denial", requests: 2 },
+	{ second: "hook denial", requests: 2 },
+	{ second: "terminating extension denial", requests: 1 },
+])("continues a tool batch based on every result when the second call is a $second", async ({ second, requests }) => {
+	const execute = vi.fn(async () => ({ content: [{ type: "text" as const, text: "ran" }], details: {} }));
+	const { runtime, faux } = await fixture(
+		[
+			fauxAssistantMessage([fauxToolCall("probe", {}, { id: "first" }), fauxToolCall("probe", {}, { id: "second" })]),
+			fauxAssistantMessage("continued"),
+		],
+		{
+			customTools: [
+				defineTool({ name: "probe", label: "Probe", description: "Test", parameters: Type.Object({}), execute }),
+			],
+			extensions: [
+				(pi) => {
+					pi.on("tool_call", ({ toolCallId }) => {
+						if (toolCallId === "first" || second === "terminating extension denial")
+							return { block: true, reason: "terminate", terminate: true };
+						if (second === "extension denial") return { block: true, reason: "ordinary denial" };
+					});
+				},
+			],
+			hooks:
+				second === "hook denial"
+					? [
+							{
+								event: "PreToolUse",
+								source: "test",
+								timeout_ms: 2000,
+								command: 'console.log(JSON.stringify({ hook_output: { decision: "deny", reason: "hook denied" } }))',
+							},
+						]
+					: [],
+		},
+	);
+	await runtime.prompt("request");
+	expect(faux.state.callCount).toBe(requests);
+	expect(execute).toHaveBeenCalledTimes(second === "normal" ? 1 : 0);
+	expect(runtime.messages.filter(({ role }) => role === "toolResult")).toHaveLength(2);
 });
 
 it("rechecks the rebuilt request and avoids dispatch if the checkpoint still leaves it oversized", async () => {

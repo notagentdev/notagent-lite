@@ -3,7 +3,7 @@ import { type AssistantMessage, type Context, getCurrentTools } from "@earendil-
 import type { InputReservation, RunEvent, RunHost, RunTurn } from "../agent/index.ts";
 import { estimateRequestTokens, shouldCompact } from "../compaction/index.ts";
 import { effectiveThinkingLevel, type StreamOptions } from "../models/index.ts";
-import { applyBoundary } from "./boundary.ts";
+import { applyBoundary, dispatchBoundary } from "./boundary.ts";
 import { runCompaction } from "./compaction-control.ts";
 import type { CreateSessionRuntimeOptions } from "./create.ts";
 import { applyReminder, measureContext } from "./fold-host.ts";
@@ -22,8 +22,10 @@ export class SessionRunHost implements RunHost {
 	private turnIndex = -1;
 	private turnOpen = false;
 	private startedMessage?: AgentMessage;
+	private committedTurnMessage?: AgentMessage;
 	private streamed = false;
-	private drainAtStart = false;
+	private boundaryDispatched = false;
+	private readonly onResponseCommitted: () => void;
 	private readonly reservations = new WeakMap<InputReservation, Map<number, AgentMessage>>();
 	private readonly started = new WeakSet<AgentMessage>();
 	private failed?: AssistantMessage;
@@ -34,18 +36,23 @@ export class SessionRunHost implements RunHost {
 	private physicalThinkingLevel?: ThinkingLevel;
 	private exposedTools = new Set<string>();
 
-	constructor(generation: Generation, options: CreateSessionRuntimeOptions, initial: AgentMessage[]) {
+	constructor(
+		generation: Generation,
+		options: CreateSessionRuntimeOptions,
+		initial: AgentMessage[],
+		onResponseCommitted: () => void,
+	) {
 		this.generation = generation;
 		this.options = options;
 		this.initial = initial;
+		this.onResponseCommitted = onResponseCommitted;
 		this.toolExecution = options.toolExecution;
 	}
 
-	beginAttempt(failed?: AssistantMessage, drainAtStart = false): void {
+	beginAttempt(failed?: AssistantMessage): void {
 		this.turnOpen = false;
 		this.startedMessage = undefined;
 		this.turnMessages.length = 0;
-		this.drainAtStart = drainAtStart;
 		this.failed = failed;
 		this.turnIndex = -1;
 	}
@@ -53,6 +60,8 @@ export class SessionRunHost implements RunHost {
 	private startTurn(): void {
 		if (this.turnOpen) return;
 		this.turnOpen = true;
+		this.boundaryDispatched = false;
+		this.committedTurnMessage = undefined;
 		this.streamed = false;
 		const generation = this.generation;
 		generation.events.emit({ type: "turn_start" });
@@ -69,9 +78,10 @@ export class SessionRunHost implements RunHost {
 		});
 	}
 
-	async admitStartup(signal: AbortSignal): Promise<void> {
+	async admitStartup(signal: AbortSignal, admission: "initial" | "queue" | "continue"): Promise<boolean> {
 		const generation = this.generation;
 		signal.throwIfAborted();
+		if (admission === "queue" && !(await this.admitAtStart(signal))) return false;
 		const startup = this.initial;
 		this.initial = [];
 		for (const message of startup) {
@@ -80,12 +90,10 @@ export class SessionRunHost implements RunHost {
 			this.turnMessages.push(committed);
 			generation.publishMessage({ type: "message_end", message: committed });
 		}
-		if (this.drainAtStart) {
-			this.drainAtStart = false;
-			await this.admitAtStart(signal);
-		}
+		if (admission === "continue") await this.admitAtStart(signal);
 		await this.flushDeferred(signal);
 		await generation.writes.flush();
+		return true;
 	}
 
 	joinMaintenance(): Promise<unknown> {
@@ -191,6 +199,7 @@ export class SessionRunHost implements RunHost {
 		try {
 			const committed = await this.generation.commit(finalized, { signal });
 			if (announceStart) this.started.add(committed);
+			if (committed.role !== "toolResult") this.committedTurnMessage = committed;
 			return committed;
 		} catch (error) {
 			if (announceStart) this.generation.publishMessage({ type: "message_end", message, uncommitted: true });
@@ -198,9 +207,17 @@ export class SessionRunHost implements RunHost {
 		}
 	}
 
-	commit: RunHost["commit"] = (message) => {
+	commit: RunHost["commit"] = async (message) => {
 		// The loop intentionally finalizes completed or cancelled tool exchanges even after abort.
-		return this.commitMessage(message);
+		const committed = await this.commitMessage(message);
+		if (
+			committed.role === "assistant" &&
+			committed.stopReason !== "aborted" &&
+			committed.stopReason !== "error" &&
+			!this.generation.signal?.aborted
+		)
+			this.onResponseCommitted();
+		return committed;
 	};
 
 	resolveTool: RunHost["resolveTool"] = (name) =>
@@ -235,6 +252,7 @@ export class SessionRunHost implements RunHost {
 			if (!committed) return undefined;
 			this.startMessage(committed);
 			this.started.add(committed);
+			this.committedTurnMessage = committed;
 			const context = generation.queuedContext.get(candidate);
 			if (context) {
 				generation.publishMessage({ type: "message_end", message: committed });
@@ -249,11 +267,13 @@ export class SessionRunHost implements RunHost {
 
 	private async admitAtStart(signal: AbortSignal) {
 		const reservation = this.reserveInput("steer") ?? this.reserveInput("followUp");
-		if (!reservation) return;
+		if (!reservation) return false;
+		let admitted = false;
 		try {
 			for (const { id } of reservation.items) {
 				const message = await this.commitInput(reservation, id, signal);
 				if (message) {
+					admitted = true;
 					this.turnMessages.push(message);
 					if (!this.publishedEnds.has(message)) this.generation.publishMessage({ type: "message_end", message });
 				}
@@ -261,6 +281,7 @@ export class SessionRunHost implements RunHost {
 		} finally {
 			this.releaseInput(reservation);
 		}
+		return admitted;
 	}
 
 	async flushDeferred(signal?: AbortSignal) {
@@ -285,6 +306,8 @@ export class SessionRunHost implements RunHost {
 		const outcome =
 			turn.message.stopReason === "error" ? "error" : turn.message.stopReason === "aborted" ? "aborted" : "completed";
 		await this.ownMaintenance(this.flushDeferred(signal));
+		if (signal.aborted || outcome === "aborted") return;
+		this.boundaryDispatched = true;
 		const continued = await applyBoundary(
 			generation,
 			{ type: "turn_end", turnIndex: this.turnIndex, ...turn, messageEntryId, toolResultEntryIds, outcome },
@@ -301,6 +324,7 @@ export class SessionRunHost implements RunHost {
 			case "turn_start":
 				return;
 			case "turn_end":
+				this.notifyAbortedTurn(event.message, event.toolResults);
 				this.turnOpen = false;
 				generation.events.emit(event);
 				return;
@@ -320,10 +344,32 @@ export class SessionRunHost implements RunHost {
 	completeAttempt(messages: AgentMessage[]): AgentMessage[] {
 		if (this.turnOpen) {
 			const message = this.turnMessages.at(-1) ?? this.startedMessage;
-			if (message) this.generation.events.emit({ type: "turn_end", message, toolResults: [] });
+			if (message) {
+				this.notifyAbortedTurn(message, []);
+				this.generation.events.emit({ type: "turn_end", message, toolResults: [] });
+			}
 			this.turnOpen = false;
 		}
 		return [...this.turnMessages, ...messages];
+	}
+
+	private notifyAbortedTurn(message: AgentMessage, toolResults: RunTurn["toolResults"]): void {
+		const generation = this.generation;
+		const aborted = generation.signal?.aborted || (message.role === "assistant" && message.stopReason === "aborted");
+		if (this.boundaryDispatched || !aborted || !generation.extensions.hasHandlers("turn_end")) return;
+		this.boundaryDispatched = true;
+		const committed = generation.messageIds.has(message) ? message : this.committedTurnMessage;
+		generation.detach(
+			dispatchBoundary(generation, {
+				type: "turn_end",
+				turnIndex: this.turnIndex,
+				message: committed ?? message,
+				messageEntryId: committed ? (generation.messageIds.get(committed) ?? "") : "",
+				toolResults,
+				toolResultEntryIds: toolResults.flatMap((result) => generation.messageIds.get(result) ?? []),
+				outcome: "aborted",
+			}),
+		);
 	}
 
 	reportObserverError(error: unknown): void {

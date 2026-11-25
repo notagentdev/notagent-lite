@@ -1,7 +1,11 @@
-import { constants } from "node:os";
 import { StringDecoder } from "node:string_decoder";
-import type { BashOperations } from "../tools/index.ts";
-import { consumeOutput, OutputAccumulator, type OutputStream } from "../tools/output/index.ts";
+import type { OwnedProcess } from "../process/index.ts";
+import {
+	type BashOperations,
+	createLocalBashOperations,
+	OutputAccumulator,
+	type OutputStream,
+} from "../tools/index.ts";
 import type { Generation } from "./generation.ts";
 import type { BashResult } from "./types.ts";
 
@@ -29,7 +33,26 @@ export async function userShell(
 		excludeFromContext: options.excludeFromContext === true,
 	});
 	if (override?.result) return override.result;
-	const operations = override?.operations ?? options.operations;
+	const backend = generation.dependencies.shell;
+	let localOutcome: Awaited<OwnedProcess["done"]> | undefined;
+	const operations =
+		override?.operations ??
+		options.operations ??
+		createLocalBashOperations({
+			backend: {
+				...backend,
+				run(command, options) {
+					const child = backend.run(command, options);
+					void child.done.then(
+						(outcome) => {
+							localOutcome = outcome;
+						},
+						() => undefined,
+					);
+					return child;
+				},
+			},
+		});
 	const output = new OutputAccumulator({ tempFilePrefix: "bpi-user-shell" });
 	const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
 	function publish(delta: string): void {
@@ -53,37 +76,27 @@ export async function userShell(
 	let cleanupError: string | undefined;
 	try {
 		if (!signal.aborted) {
-			if (operations) {
-				const execution = await operations.exec(command, generation.cwd, { signal, onData });
-				exitCode = execution.exitCode ?? undefined;
-				outputIncomplete = execution.outputIncomplete === true;
-				cleanupError = execution.terminationError;
-				descendantsMayBeRunning = execution.descendantsMayBeRunning === true;
-			} else {
-				const child = generation.dependencies.shell.run(command, {
-					cwd: generation.cwd,
-					signal,
-					afterDrain: "terminate",
-				});
-				const drain = consumeOutput(child, onData).catch(async (error: unknown) => {
-					await child.kill();
-					throw error;
-				});
-				const [outcome] = await Promise.all([child.done, drain]);
-				if (outcome.kind === "spawn-error") throw outcome.error;
-				interrupted = outcome.kind === "aborted";
-				timedOut = outcome.kind === "timeout";
-				outputIncomplete = outcome.drained === false;
-				cleanupError = outcome.terminationError?.message;
-				descendantsMayBeRunning = outcome.descendantsMayBeRunning === true;
-				if (outcome.kind === "exited") exitCode = outcome.code;
-				if (outcome.kind === "signaled") exitCode = 128 + (constants.signals[outcome.signal] ?? 0);
-			}
+			const execution = await operations.exec(command, generation.cwd, { signal, onData });
+			exitCode = execution.exitCode ?? undefined;
+			outputIncomplete = execution.outputIncomplete === true;
+			cleanupError = execution.terminationError;
+			descendantsMayBeRunning = execution.descendantsMayBeRunning === true;
 		}
 	} catch (error) {
-		if (!signal.aborted) throw error;
-		if (!(error instanceof Error && error.message === "aborted"))
+		// Local operations report cancellation as a rejection. The owned process retains pipe
+		// and cleanup information that is only included in the result for completed commands.
+		const outcome = localOutcome;
+		interrupted = outcome?.kind === "aborted";
+		timedOut = outcome?.kind === "timeout";
+		if (!signal.aborted && !interrupted && !timedOut) throw error;
+		if (outcome?.kind === "aborted" || outcome?.kind === "timeout") {
+			outputIncomplete = outcome?.drained === false;
+			cleanupError = outcome?.terminationError?.message;
+			descendantsMayBeRunning = outcome?.descendantsMayBeRunning === true;
+		}
+		if (error instanceof AggregateError || (!interrupted && !timedOut && error !== signal.reason)) {
 			generation.events.emit({ type: "observer_error", error });
+		}
 	} finally {
 		publish(sanitize(decoders.stdout.end() + decoders.stderr.end()));
 		await output.finish();

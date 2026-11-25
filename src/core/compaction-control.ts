@@ -1,4 +1,3 @@
-import { addAbortListener } from "node:events";
 import type { RetryCallbacks } from "@earendil-works/pi-ai";
 import {
 	type CompactionResult,
@@ -8,8 +7,8 @@ import {
 	type SummaryAttempt,
 	validateCompactionAnchor,
 } from "../compaction/index.ts";
-import { replacements } from "./fold-host.ts";
 import type { Generation } from "./generation.ts";
+import { awaitPolicy } from "./policy.ts";
 import { isContextMessage, streamRequest } from "./request.ts";
 import { errorText } from "./retry.ts";
 
@@ -41,15 +40,16 @@ export async function runCompaction(
 	generation: Generation,
 	model: NonNullable<Generation["model"]>,
 	reason: CompactionReason,
-	signal: AbortSignal,
+	parentSignal: AbortSignal,
 	customInstructions?: string,
+	controller = new AbortController(),
 ): Promise<CompactionResult | undefined> {
 	const phase = generation.machine.phase;
 	if (phase !== "preflight" && phase !== "running") throw new Error(`Unexpected compaction entry phase ${phase}`);
 	const settings = generation.settings.getCompactionSettings(model);
 	const session = generation.session;
 	await generation.writes.flush();
-	signal.throwIfAborted();
+	parentSignal.throwIfAborted();
 	const branch = session.getBranch();
 	const current = generation.project();
 	const projection = {
@@ -60,8 +60,10 @@ export async function runCompaction(
 			messages: messages.filter(isContextMessage),
 		})),
 	};
-	const preparation = prepareCompaction(branch, settings, { projection, foldedRanges: replacements(generation) });
+	const preparation = prepareCompaction(branch, settings, { projection, foldedRanges: generation.foldReplacements() });
 	if (!preparation) return undefined;
+	const signal = AbortSignal.any([parentSignal, controller.signal]);
+	generation.compaction = controller;
 	generation.machine.move("compacting");
 	generation.events.emit({ type: "compaction_start", reason });
 	const willRetry = reason === "overflow";
@@ -70,16 +72,17 @@ export async function runCompaction(
 	let aborted = false;
 	let errorMessage: string | undefined;
 	try {
-		const override = await compactPolicy(
-			generation.extensions.emit({
-				type: "session_before_compact",
-				preparation,
-				branchEntries: branch,
-				reason,
-				customInstructions,
-				willRetry,
-				signal,
-			}),
+		const override = await awaitPolicy(
+			() =>
+				generation.extensions.emit({
+					type: "session_before_compact",
+					preparation,
+					branchEntries: branch,
+					reason,
+					customInstructions,
+					willRetry,
+					signal,
+				}),
 			signal,
 		);
 		signal.throwIfAborted();
@@ -136,6 +139,7 @@ export async function runCompaction(
 		if (!aborted) throw error;
 		return undefined;
 	} finally {
+		generation.compaction = undefined;
 		generation.machine.move(phase);
 		generation.events.emit({
 			type: "compaction_end",
@@ -180,16 +184,5 @@ async function summarize(
 		throw error;
 	} finally {
 		await generation.writes.run(() => recordAttempts(generation, "compaction", attempts));
-	}
-}
-
-// Extensions can finish policy work after cancellation. Its answer cannot reach the writer then.
-async function compactPolicy<T>(policy: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
-	const cancelled = Promise.withResolvers<undefined>();
-	const listener = addAbortListener(signal, () => cancelled.resolve(undefined));
-	try {
-		return await Promise.race([policy, cancelled.promise]);
-	} finally {
-		listener[Symbol.dispose]();
 	}
 }

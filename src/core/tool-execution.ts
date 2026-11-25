@@ -31,7 +31,7 @@ export async function beforeTool(
 ): Promise<Awaited<ReturnType<NonNullable<RunHost["beforeToolCall"]>>>> {
 	const event: ToolCallEvent = { type: "tool_call", ...fields(toolCall, args, parent) };
 	const policy = await generation.extensions.emitToolCall(event);
-	if (policy?.block) return { block: true, reason: policy.reason };
+	if (policy?.block) return { block: true, reason: policy.reason, terminate: policy.terminate };
 	if (typeof args === "object" && args !== null) {
 		for (const name of Object.keys(args)) if (!Object.hasOwn(event.input, name)) Reflect.deleteProperty(args, name);
 		Object.assign(args, event.input);
@@ -117,7 +117,7 @@ export async function nestedTool(
 		const policy = await beforeTool(generation, toolCall, input, signal, parent);
 		signal.throwIfAborted();
 		if (policy?.block) {
-			result = failure(policy.reason ?? "Tool execution was blocked");
+			result = { ...failure(policy.reason ?? "Tool execution was blocked"), terminate: policy.terminate };
 		} else {
 			let updating = true;
 			const started = performance.now();
@@ -139,10 +139,7 @@ export async function nestedTool(
 			}
 			if (!signal.aborted) {
 				const changed = await afterTool(generation, toolCall, input, result, parent);
-				if (changed) {
-					result = { ...result, ...changed };
-					if (changed.content && changed.structuredContent === undefined) delete result.structuredContent;
-				}
+				if (changed) result = { ...result, ...changed };
 			}
 		}
 	} catch (error) {

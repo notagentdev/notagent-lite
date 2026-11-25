@@ -3,6 +3,7 @@ import type { ExtensionRunner, SessionBoundaryDraft } from "../extensions/index.
 import { foldReplacements } from "../fold/index.ts";
 import { buildSessionProjection, type SessionEntry } from "../session/index.ts";
 import type { Generation } from "./generation.ts";
+import { awaitPolicy } from "./policy.ts";
 import { convertToLlm, requestTranscript } from "./request.ts";
 
 function previewEntries(generation: Generation, drafts: SessionBoundaryDraft[]): SessionEntry[] {
@@ -40,14 +41,11 @@ function previewEntries(generation: Generation, drafts: SessionBoundaryDraft[]):
 	return branch;
 }
 
-export async function applyBoundary(
+export function dispatchBoundary(
 	generation: Generation,
 	event: Parameters<ExtensionRunner["emitBoundary"]>[0],
-	signal: AbortSignal,
-): Promise<boolean> {
-	if (signal.aborted || !generation.extensions.hasHandlers(event.type)) return false;
-	const canContinue = event.outcome === "completed";
-	const result = await generation.extensions.emitBoundary(event, (entries) => {
+): ReturnType<ExtensionRunner["emitBoundary"]> {
+	return generation.extensions.emitBoundary(event, (entries) => {
 		const branch = entries.length ? previewEntries(generation, entries) : undefined;
 		const projection = branch
 			? buildSessionProjection(branch, undefined, undefined, generation.folding ? foldReplacements(branch) : [])
@@ -62,10 +60,22 @@ export async function applyBoundary(
 			contextMessages,
 			llmMessages: convertToLlm(contextMessages),
 			pendingMessages: generation.queue.snapshot().map(({ message }) => message),
-			canContinue,
+			canContinue: event.outcome === "completed",
 		};
 	});
-	if (!result.valid || signal.aborted) return false;
+}
+
+export async function applyBoundary(
+	generation: Generation,
+	event: Parameters<ExtensionRunner["emitBoundary"]>[0],
+	signal: AbortSignal,
+): Promise<boolean> {
+	if (signal.aborted || !generation.extensions.hasHandlers(event.type)) return false;
+	const canContinue = event.outcome === "completed";
+	const result = await awaitPolicy(() => dispatchBoundary(generation, event), signal).catch((error: unknown) => {
+		if (!signal.aborted) throw error;
+	});
+	if (!result?.valid || signal.aborted) return false;
 	return generation.writes.run(async () => {
 		if (signal.aborted) return false;
 		const entries = structuredClone(result.entries);

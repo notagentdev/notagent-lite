@@ -1,11 +1,5 @@
 import { estimateRequestTokens } from "../compaction/index.ts";
-import {
-	type ContextFoldHost,
-	contextTokensSinceUsage,
-	FOLD_REMINDER_TYPE,
-	foldReplacements,
-	reminder,
-} from "../fold/index.ts";
+import { type ContextFoldHost, contextTokensSinceUsage, FOLD_REMINDER_TYPE, reminder } from "../fold/index.ts";
 import { estimateContextTokens } from "../session/index.ts";
 import type { Generation } from "./generation.ts";
 import { requestTranscript } from "./request.ts";
@@ -28,14 +22,6 @@ export function foldHost(generation: Generation): ContextFoldHost {
 			});
 		},
 	};
-}
-
-export function replacements(generation: Generation) {
-	if (!generation.folding) return [];
-	const leaf = generation.session.getLeafId();
-	if (!generation.folds || generation.folds.leaf !== leaf)
-		generation.folds = { leaf, replacements: foldReplacements(generation.foldAnalysis()) };
-	return generation.folds.replacements;
 }
 
 export function measureContext(generation: Generation, system = generation.system): number {
