@@ -9,6 +9,11 @@ if (mode === "grandchild") {
 if (mode === "flood" || mode === "never") {
 	process.stderr.write(`${"A".repeat(128 * 1024)}tail marker\n`);
 }
+if (mode === "never") {
+	process.stderr.write(
+		`tail marker ${process.env.MCP_TEST_ORDINARY} ${process.env.MCP_TEST_SHORT} ${process.env.MCP_TEST_EXPLICIT}\n`,
+	);
+}
 const terminal = createInterface({ input: process.stdin });
 let revision = 0;
 terminal.on("line", (line) => {
@@ -24,10 +29,28 @@ terminal.on("line", (line) => {
 			};
 			break;
 		case "tools/list":
+			if (mode === "list-loop") {
+				process.stderr.write("list started\n");
+				process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })}\n`);
+				result = { tools: [{ name: `v${++revision}`, inputSchema: { type: "object" } }] };
+				break;
+			}
 			result = { tools: [{ name: revision ? "new" : "fixture", inputSchema: { type: "object" } }] };
 			break;
 		case "tools/call":
 			if (mode === "dies") process.exit(17);
+			if (mode === "env") {
+				const keys = process.argv.slice(3);
+				result = {
+					content: [
+						{
+							type: "text",
+							text: JSON.stringify(Object.fromEntries(keys.map((key) => [key, process.env[key] ?? null]))),
+						},
+					],
+				};
+				break;
+			}
 			if (mode === "change") {
 				revision++;
 				process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })}\n`);

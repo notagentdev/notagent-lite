@@ -52,7 +52,7 @@ it("shares a refresh, preserves the refresh token and reports permanent access d
 	let deny = false;
 	const fetch: McpFetch = async (input, init) => {
 		const endpoint = String(input);
-		expect(init?.redirect).toBe("error");
+		expect(init?.redirect).toBe("manual");
 		expect(init?.signal).toBeInstanceOf(AbortSignal);
 		if (endpoint === metadata.href) return Response.json(metadataDocument);
 		expect(endpoint).toBe(`${issuer}/token`);
@@ -121,7 +121,7 @@ it("blocks insecure OAuth endpoints and caps incoming OAuth body size", async ()
 	await expect(fetch("https://auth.invalid/token")).rejects.toThrow("exceeds 1 MiB");
 	expect(transport).toHaveBeenCalledWith(
 		expect.any(URL),
-		expect.objectContaining({ redirect: "error", signal: expect.any(AbortSignal) }),
+		expect.objectContaining({ redirect: "manual", signal: expect.any(AbortSignal) }),
 	);
 });
 
@@ -152,5 +152,24 @@ it("keeps structured and malformed blocks visible, limits text and preserves the
 	expect(result.structuredContent).toMatchObject({ structuredContent: ["structured"], warning: expect.any(String) });
 	expect(result.structuredContent).not.toHaveProperty("_meta");
 	const malformed = JSON.parse('{"content":[null,{"type":"other"},{"type":"text"}]}');
-	expect((await convertMcpResult("alpha", "fixture", malformed)).content).toHaveLength(3);
+	expect((await convertMcpResult("alpha", "fixture", malformed, { saveOutput: vi.fn() })).content).toHaveLength(3);
+});
+
+it("buffers OAuth bodies with the received response headers", async () => {
+	const request = secureFetch(
+		async () =>
+			new Response('{"token":"fixture"}', {
+				headers: { "content-type": "application/json", "dpop-nonce": "nonce-fixture" },
+			}),
+		undefined,
+		true,
+	);
+	const response = await request("https://auth.invalid/token", {
+		method: "POST",
+		headers: { authorization: "Basic dummy-fixture", "content-type": "application/x-www-form-urlencoded" },
+	});
+	expect(response.headers.get("content-type")).toBe("application/json");
+	expect(response.headers.get("dpop-nonce")).toBe("nonce-fixture");
+	expect(response.headers.has("authorization")).toBe(false);
+	expect(await response.json()).toEqual({ token: "fixture" });
 });

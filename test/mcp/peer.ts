@@ -1,4 +1,4 @@
-import { isJsonRpcRequest, type Tool } from "@earendil-works/pi-mcp";
+import { type CallToolResult, isJsonRpcRequest, type ListResourcesResult, type Tool } from "@earendil-works/pi-mcp";
 import { createInMemoryTransportPair } from "@earendil-works/pi-mcp/testing";
 
 export const tool = (name: string, description = name): Tool => ({
@@ -9,7 +9,12 @@ export const tool = (name: string, description = name): Tool => ({
 
 export async function mcpPeer(
 	initial: Tool[],
-	options: { initialize?: Promise<void>; list?: () => Promise<void> } = {},
+	options: {
+		initialize?: Promise<void>;
+		list?: () => Promise<void>;
+		call?: CallToolResult;
+		resources?: ListResourcesResult;
+	} = {},
 ) {
 	const { client, server } = createInMemoryTransportPair();
 	let catalogue = initial;
@@ -36,14 +41,20 @@ export async function mcpPeer(
 				}
 				case "tools/call":
 					calls++;
-					return { content: [{ type: "text", text: String(params && "name" in params ? params.name : undefined) }] };
+					return (
+						options.call ?? {
+							content: [{ type: "text", text: String(params && "name" in params ? params.name : undefined) }],
+						}
+					);
 				case "resources/list":
-					return {
-						resources: [
-							{ uri: "fixture://one", name: "One" },
-							{ uri: "ui://hide", name: "Hidden" },
-						],
-					};
+					return (
+						options.resources ?? {
+							resources: [
+								{ uri: "fixture://one", name: "One" },
+								{ uri: "ui://hide", name: "Hidden" },
+							],
+						}
+					);
 				case "resources/templates/list":
 					return { resourceTemplates: [{ uriTemplate: "fixture://{name}", name: "Template" }] };
 				case "resources/read":

@@ -24,7 +24,12 @@ import {
 	type ThinkingLevelMap,
 } from "@earendil-works/pi-ai";
 import { type ConfigValueOptions, ConfigValueResolver } from "../config/index.ts";
-import { builtinProviderFactories, credentialNames, hasAmbientCredential } from "./builtins.ts";
+import {
+	builtinProviderFactories,
+	credentialNames,
+	hasAmbientCredential,
+	providerAuthEnvironment,
+} from "./builtins.ts";
 import { loadModelConfig, type ModelConfig, providerCredentialEnvironment, validateModelProvider } from "./config.ts";
 import { runtimeCredentials } from "./credentials.ts";
 import { loginInteraction, oauthProviders } from "./login.ts";
@@ -146,11 +151,18 @@ export class ModelRuntime implements Runtime {
 		return runtime;
 	}
 
-	credentialEnvironment(): string[] {
-		const providers = new Set([...Object.keys(builtinProviderFactories), ...this.getProviderIds()]);
+	async credentialEnvironment(signal: AbortSignal = this.#shutdown.signal): Promise<string[]> {
+		const factories = { ...builtinProviderFactories, ...Object.fromEntries(this.#factories) };
+		const native = [...this.#extensions.values()].flatMap(({ native }) => (native ? [native] : []));
+		const providers = new Set([...Object.keys(factories), ...this.getProviderIds()]);
+		const discovered = await providerAuthEnvironment(
+			[...Object.entries(factories).map(([id, create]) => this.#builtins.get(id) ?? create()), ...native],
+			signal,
+		);
 		return [
 			...new Set([
 				...[...providers].flatMap(credentialNames),
+				...discovered,
 				...(this.#config.credentialEnvironment ?? []),
 				...[...this.#extensions.values()].flatMap(({ config }) =>
 					config ? providerCredentialEnvironment(config) : [],

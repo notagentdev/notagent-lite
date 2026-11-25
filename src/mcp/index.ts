@@ -14,8 +14,10 @@ import { loadMcpConfig, type McpServerConfigPatch, type McpServerEntry, updateMc
 import { getMcpToolExposure, possibleExposures } from "./exposure.ts";
 import { untilAborted } from "./network.ts";
 import type { McpSignInPrompt } from "./oauth.ts";
+import { createMcpOutputStore } from "./output.ts";
+import type { McpResourceServer } from "./resources.ts";
 import { loadMcpRuntime } from "./runtime.lazy.ts";
-import type { McpServerConnection, McpTransportFactory } from "./runtime.ts";
+import type { McpCredentialEnvironment, McpServerConnection, McpTransportFactory } from "./runtime.ts";
 import type { McpToolDetails } from "./tools.ts";
 import { type McpManager, type McpMenuView, showMcpManager } from "./ui.ts";
 
@@ -32,7 +34,8 @@ export interface McpExtensionOptions {
 	disabled?: boolean;
 	createTransport?: McpTransportFactory;
 	startTimeoutMs?: number;
-	credentialEnvironment?: readonly string[] | (() => readonly string[]);
+	/** Supplies the session model credential names. Without it, stdio inherits only explicitly configured env. */
+	credentialEnvironment?: McpCredentialEnvironment;
 	directWaitMs?: number;
 	allowTool?: (name: string) => boolean;
 	activateTool?: (name: string) => boolean;
@@ -167,18 +170,15 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			const agentDir = options.agentDir ?? getAgentDir();
 			const cwd = context.cwd;
 			const projectTrusted = context.isProjectTrusted();
-			const credentialEnvironment =
-				typeof options.credentialEnvironment === "function"
-					? options.credentialEnvironment()
-					: options.credentialEnvironment;
 			const [
-				{ McpServerConnection, McpOAuthCredentialStore, createMcpLog },
+				{ McpServerConnection, McpOAuthCredentialStore, createMcpLog, errorMessage },
 				{ createMcpToolDefinition },
 				{ createMcpResourceToolDefinitions },
 			] = await Promise.all([loadMcpRuntime(), import("./tools.ts"), import("./resources.ts")]);
 			const credentials = new McpOAuthCredentialStore(agentDir);
 			const log = createMcpLog(agentDir);
 			const closing = new AbortController();
+			const output = createMcpOutputStore();
 			let config = await loadMcpConfig({ agentDir, cwd, projectTrusted, homedir: options.homedir });
 			let registrations: RegisteredMcpServer[] = [];
 			const sessionEdits = new Map<string, McpServerConfigPatch>();
@@ -232,15 +232,31 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				queue.push({ connection, done: completion.resolve });
 			};
 
-			const resourceServers = async (signal?: AbortSignal) => {
+			const resourceServers = async (name?: string, signal?: AbortSignal) => {
 				const eligible = [...connections.values()].filter(
-					({ entry }) => entry.config.enabled !== false && (entry.config.exposure ?? "codemode") !== "hidden",
+					({ entry }) =>
+						(name === undefined || name === entry.name) &&
+						entry.config.enabled !== false &&
+						(entry.config.exposure ?? "codemode") !== "hidden",
 				);
-				const ready = Promise.allSettled(eligible.map((connection) => settled.get(connection) ?? connection.open()));
-				await untilAborted(ready, signal ? AbortSignal.any([signal, closing.signal]) : closing.signal);
-				return eligible
-					.filter((connection) => connection.resources)
-					.map((connection) => ({
+				const lifetime = signal ? AbortSignal.any([signal, closing.signal]) : closing.signal;
+				const readiness = eligible.map(async (connection) => {
+					const initial = settled.get(connection);
+					await initial;
+					lifetime.throwIfAborted();
+					if (connections.get(connection.entry.name) !== connection) throw new Error("MCP connection changed");
+					if (connection.state === "disconnected") {
+						if (settled.get(connection) === initial) {
+							launch(connection);
+							drain();
+						}
+						await settled.get(connection);
+					} else if (connection.state === "connecting") {
+						await connection.open();
+					}
+					if (connection.state !== "connected") throw new Error(connection.error ?? connection.state);
+					if (!connection.resources) return;
+					const server: McpResourceServer = {
 						name: connection.entry.name,
 						timeoutMs: connection.timeoutMs,
 						resourcesPage: (...[cursor, options]: Parameters<McpResourceClient["listResourcesPage"]>) =>
@@ -252,7 +268,18 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 							),
 						readResource: (...[uri, options]: Parameters<McpResourceClient["readResource"]>) =>
 							connection.withClient((client, request) => client.readResource(uri, request), options ?? {}),
-					}));
+					};
+					return server;
+				});
+				const results = await untilAborted(Promise.allSettled(readiness), lifetime);
+				return {
+					servers: results.flatMap((result) => (result.status === "fulfilled" && result.value ? [result.value] : [])),
+					errors: results.flatMap((result, index) => {
+						const connection = eligible[index];
+						if (result.status === "fulfilled" || !connection) return [];
+						return [{ server: connection.entry.name, error: errorMessage(result.reason) }];
+					}),
+				};
 			};
 
 			const names = (connection: McpServerConnection) => {
@@ -281,6 +308,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 						tool,
 						exposure: getMcpToolExposure(connection.entry.config, tool.name),
 						connection,
+						saveOutput: output.save,
 					}))
 					.sort(byName);
 			};
@@ -397,7 +425,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 							(possibleExposures(entry.config).has("direct")
 								? Math.min(10_000, (entry.config.timeout ?? 60) * 1000)
 								: undefined),
-						credentialEnvironment,
+						credentialEnvironment: options.credentialEnvironment,
 						providerToken: (provider) => context.modelRegistry.getApiKeyForProvider(provider),
 					});
 					connections.set(entry.name, connection);
@@ -474,7 +502,11 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 						: resourceExposures.has("deferred")
 							? "deferred"
 							: "hidden";
-				const helpers = createMcpResourceToolDefinitions({ exposure: resourceExposure, servers: resourceServers });
+				const helpers = createMcpResourceToolDefinitions({
+					exposure: resourceExposure,
+					servers: resourceServers,
+					saveOutput: output.save,
+				});
 				declarations = [
 					...definitions,
 					...helpers.filter(({ name }) => allowTool(name) && !reservedNames.has(name)),
@@ -513,18 +545,20 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				async update(entry, patch, local) {
 					if (entry.scope === "extension") sessionEdits.set(entry.name, { ...sessionEdits.get(entry.name), ...patch });
 					else {
-						const path = local || entry.compatibilityOverride ? config.projectConfig : (entry.override ?? entry.source);
+						const compatibilityPath =
+							entry.compatibility && !entry.override
+								? entry.scope === "project"
+									? config.projectConfig
+									: config.globalConfig
+								: undefined;
+						const path =
+							local || entry.compatibilityOverride
+								? config.projectConfig
+								: (entry.override ?? compatibilityPath ?? entry.source);
 						if (!path) throw new Error("Trust the project before editing its MCP configuration");
-						if (entry.compatibility && !entry.override && !local) {
-							const { addMcpServerConfig } = await import("./config.ts");
-							const { getAgentPaths, getProjectPaths } = await import("../config/index.ts");
-							const target = entry.scope === "project" ? getProjectPaths(cwd).mcp : getAgentPaths(agentDir).mcp;
-							await addMcpServerConfig(target, entry.name, { ...entry.config, ...patch });
-						} else {
-							await updateMcpServerConfig(path, entry.name, patch, {
-								override: local || !!entry.compatibilityOverride,
-							});
-						}
+						await updateMcpServerConfig(path, entry.name, patch, {
+							override: local || !!entry.compatibilityOverride || compatibilityPath !== undefined,
+						});
 						config = await loadMcpConfig({ agentDir, cwd, projectTrusted, homedir: options.homedir });
 					}
 					await sync();
@@ -568,6 +602,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					listeners.clear();
 					await Promise.allSettled([...connections.values()].map((connection) => connection.close()));
 					await Promise.allSettled(pending);
+					await output.close();
 					try {
 						await untilAborted(log.settled(), AbortSignal.timeout(500));
 					} catch (error) {

@@ -1,18 +1,23 @@
+import { readFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { McpFetch } from "@earendil-works/pi-mcp";
 import { afterEach, expect, it, vi } from "vitest";
 import { McpServerConnection } from "../../src/mcp/runtime.ts";
 import { createMcpToolDefinition } from "../../src/mcp/tools.ts";
+import { ModelRuntime } from "../../src/models/index.ts";
 import { closeConnection, connectionOptions, tempMcpDir } from "./fixture.ts";
 import { mcpPeer, tool } from "./peer.ts";
 
 const script = fileURLToPath(new URL("./stdio-fixture.ts", import.meta.url));
 afterEach(() => vi.unstubAllEnvs());
 
-async function stdio(mode: string, startTimeoutMs?: number) {
+async function stdio(mode: string, startTimeoutMs?: number, env = {}) {
 	const options = connectionOptions(await tempMcpDir());
+	const models = await ModelRuntime.create({ modelsPath: null, providerFactories: {} });
 	const connection = new McpServerConnection({
 		...options,
+		credentialEnvironment: await models.credentialEnvironment(),
 		startTimeoutMs,
 		entry: {
 			name: "fixture",
@@ -21,11 +26,17 @@ async function stdio(mode: string, startTimeoutMs?: number) {
 			config: {
 				command: process.execPath,
 				args: ["--experimental-strip-types", script, mode],
-				env: { MCP_TEST_EXPLICIT: `\${MCP_TEST_SOURCE}` },
+				env: { MCP_TEST_EXPLICIT: `\${MCP_TEST_SOURCE}`, ...env },
 			},
 		},
 	});
-	return { connection, dispose: () => closeConnection(connection, options.log) };
+	return {
+		connection,
+		dispose: async () => {
+			await closeConnection(connection, options.log);
+			await models.close();
+		},
+	};
 }
 
 it("drains flooded stderr, keeps its tail and strips provider credentials before applying explicit env", async () => {
@@ -164,7 +175,8 @@ it("coalesces overlapping catalogue refreshes and caps what one server can decla
 		const first = connection.tools.get("tool0");
 		if (!first) throw new Error("Missing fixture tool");
 		expect(
-			createMcpToolDefinition({ name: first.name, tool: first, connection, exposure: "direct" }).description,
+			createMcpToolDefinition({ name: first.name, tool: first, connection, exposure: "direct", saveOutput: vi.fn() })
+				.description,
 		).toHaveLength(1024);
 		block = true;
 		await peer.change([tool("old")]);
@@ -173,7 +185,7 @@ it("coalesces overlapping catalogue refreshes and caps what one server can decla
 		await peer.change([tool("newest")]);
 		ready.resolve();
 		await vi.waitFor(() => expect([...connection.tools.keys()]).toEqual(["newest"]));
-		expect(publications.slice(1)).toEqual([["newest"]]);
+		expect(publications.slice(1)).toEqual([["old"], ["newest"]]);
 		expect(peer.listed()).toBe(3);
 	} finally {
 		ready.resolve();
@@ -233,4 +245,130 @@ it("closes an expired HTTP session before reconnecting and reports a tool replay
 		await closeConnection(connection, options.log);
 	}
 	expect(requests.at(-1)).toBe("delete 2");
+});
+
+it("publishes recent catalogues and bounds listing while notifications keep arriving", async () => {
+	let revision = 0;
+	const peer = await mcpPeer([tool("v0")], { list: () => delay(10) });
+	const options = connectionOptions(await tempMcpDir());
+	const connection = new McpServerConnection({
+		...options,
+		createTransport: () => peer.client,
+		entry: {
+			name: "loop",
+			scope: "global",
+			source: "test",
+			config: { command: "fixture" },
+		},
+	});
+	await connection.open();
+	const timer = setInterval(() => void peer.change([tool(`v${++revision}`)]), 5);
+	try {
+		await delay(650);
+		const [name] = connection.tools.keys();
+		const published = Number(name?.slice(1));
+		expect(published).toBeGreaterThan(revision / 2);
+		expect(peer.listed()).toBeGreaterThan(2);
+		expect(peer.listed()).toBeLessThanOrEqual(4);
+	} finally {
+		clearInterval(timer);
+		await closeConnection(connection, options.log);
+	}
+});
+
+it("paces stdio listings even when every tools/list triggers another notification", async () => {
+	vi.stubEnv("MCP_TEST_SOURCE", "explicit-fixture");
+	const { connection, dispose } = await stdio("list-loop");
+	try {
+		await connection.open();
+		await delay(600);
+		const lists = connection.stderr?.match(/list started/g) ?? [];
+		expect(lists.length).toBeGreaterThan(2);
+		expect(lists.length).toBeLessThanOrEqual(4);
+		expect([...connection.tools.keys()][0]).toMatch(/^v[2-4]$/);
+	} finally {
+		await dispose();
+	}
+});
+
+it("preserves ordinary diagnostics while redacting referenced values from stderr", async () => {
+	vi.stubEnv("MCP_TEST_SOURCE", "secret-fixture-value");
+	vi.stubEnv("MCP_TEST_SHORT", "short");
+	const { connection, dispose } = await stdio("never", 500, {
+		NODE_ENV: "e",
+		MCP_TEST_ORDINARY: "ordinary-marker",
+		MCP_TEST_SHORT: "$MCP_TEST_SHORT",
+	});
+	try {
+		await expect(connection.open()).rejects.toThrow("The operation was aborted due to timeout");
+		expect(connection.stderr).toContain("tail marker ordinary-marker short [redacted]");
+		expect(connection.stderr).not.toContain("secret-fixture-value");
+	} finally {
+		await dispose();
+	}
+});
+
+it("keeps the server log level and logger and encodes the message once", async () => {
+	const peer = await mcpPeer([]);
+	const options = connectionOptions(await tempMcpDir());
+	const connection = new McpServerConnection({
+		...options,
+		createTransport: () => peer.client,
+		entry: {
+			name: "logs",
+			scope: "global",
+			source: "test",
+			config: { command: "fixture" },
+		},
+	});
+	try {
+		await connection.open();
+		await peer.server.send({
+			jsonrpc: "2.0",
+			method: "notifications/message",
+			params: {
+				level: "error",
+				logger: "db",
+				data: { detail: "query failed" },
+			},
+		});
+		await options.log.settled();
+		expect(JSON.parse((await readFile(options.log.path, "utf8")).trim())).toMatchObject({
+			server: "logs",
+			event: "server",
+			level: "error",
+			logger: "db",
+			message: '{"detail":"query failed"}',
+		});
+	} finally {
+		await closeConnection(connection, options.log);
+	}
+});
+
+it("redacts a literal credential header and keeps a literal Accept header in diagnostics", async () => {
+	const options = connectionOptions(await tempMcpDir());
+	const connection = new McpServerConnection({
+		...options,
+		fetch: async () => {
+			throw new Error("Could not use application/json with fixture-credential");
+		},
+		entry: {
+			name: "headers",
+			scope: "global",
+			source: "test",
+			config: {
+				url: "https://fixture.invalid/mcp",
+				headers: { Accept: "application/json", "X-API-Key": "fixture-credential" },
+			},
+		},
+	});
+	try {
+		await expect(connection.open()).rejects.toThrow("Could not use application/json with [redacted]");
+		await options.log.settled();
+		expect(await readFile(options.log.path, "utf8")).toContain(
+			'"message":"Could not use application/json with [redacted]"',
+		);
+	} finally {
+		await closeConnection(connection, options.log);
+	}
 });

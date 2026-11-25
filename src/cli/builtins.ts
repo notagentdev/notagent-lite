@@ -69,7 +69,7 @@ export async function startupBuiltins(startup: StartupOptions, models: ModelRunt
 				managerView: ui?.showMcpMenu,
 				login: ui?.showMcpLogin,
 				toolRenderer: ui?.mcpToolRenderer,
-				credentialEnvironment: () => models.credentialEnvironment(),
+				credentialEnvironment: (signal) => models.credentialEnvironment(signal),
 				report,
 				...mcpToolSelection(args),
 			}),

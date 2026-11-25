@@ -1,10 +1,13 @@
-import { writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createCodemodeExtension, createToolSearchExtension } from "../../src/codemode/index.ts";
 import { getAgentPaths } from "../../src/config/index.ts";
 import type { ExtensionAPI, InlineExtension } from "../../src/extensions/index.ts";
 import { createMcpExtension } from "../../src/mcp/index.ts";
+import { fixture as cliFixture } from "../cli/fixture.ts";
 import { fixture, required, text } from "../core/fixture.ts";
 import { tempMcpDir } from "./fixture.ts";
 import { mcpPeer, tool } from "./peer.ts";
@@ -261,4 +264,272 @@ it("lets another extension replace the built-in /mcp without opening its connect
 	} finally {
 		await runtime.dispose();
 	}
+});
+
+afterEach(() => vi.unstubAllEnvs());
+
+it("replaces withdrawn indirect tools throughout catalogue churn", async () => {
+	const agentDir = await tempMcpDir();
+	await writeFile(getAgentPaths(agentDir).mcp, JSON.stringify({ mcpServers: { code: { command: "fixture" } } }));
+	const peer = await mcpPeer([tool("t0")]);
+	let api: ExtensionAPI | undefined;
+	const { runtime } = await fixture([fauxAssistantMessage("ready")], {
+		extensions: [
+			{ name: "mcp", factory: createMcpExtension({ agentDir, homedir: agentDir, createTransport: () => peer.client }) },
+			{
+				name: "monitor",
+				factory: (extension) => {
+					api = extension;
+				},
+			},
+		],
+	});
+	await runtime.prompt("start");
+	const registered = () =>
+		required(api)
+			.getAllTools()
+			.filter(({ name }) => name.startsWith("mcp__code__"));
+	for (let index = 1; index <= 8; index++) {
+		await peer.change([tool(`t${index}`)]);
+		await vi.waitFor(() => expect(registered().map(({ name }) => name)).toEqual([`mcp__code__t${index}`]));
+	}
+	await peer.server.close();
+	await vi.waitFor(() => expect(registered()).toHaveLength(0));
+});
+
+it("reconnects for resource reads and reports a failed reconnect as a listing error", async () => {
+	const agentDir = await tempMcpDir();
+	const first = await mcpPeer([]);
+	const second = await mcpPeer([]);
+	const peers = [first, second];
+	let opened = 0;
+	await writeFile(
+		getAgentPaths(agentDir).mcp,
+		JSON.stringify({ mcpServers: { docs: { command: "fixture", exposure: "direct" } } }),
+	);
+	const read = () => fauxAssistantMessage(fauxToolCall("read_mcp_resource", { server: "docs", uri: "fixture://one" }));
+	const list = (server?: string) => fauxAssistantMessage(fauxToolCall("list_mcp_resources", server ? { server } : {}));
+	const { runtime, payloads } = await fixture(
+		[
+			fauxAssistantMessage("ready"),
+			read(),
+			fauxAssistantMessage("read"),
+			list(),
+			list("docs"),
+			read(),
+			fauxAssistantMessage("listed"),
+		],
+		{
+			payload: true,
+			extensions: [
+				{
+					name: "mcp",
+					factory: createMcpExtension({
+						agentDir,
+						homedir: agentDir,
+						createTransport: () => {
+							opened++;
+							const peer = peers.shift();
+							if (!peer) throw new Error("fixture reconnect failed");
+							return peer.client;
+						},
+					}),
+				},
+			],
+		},
+	);
+	await runtime.prompt("start");
+	await first.server.close();
+	await runtime.prompt("read after drop");
+	expect(payloads.at(-1)?.map(text).join("\n")).toContain("fixture contents");
+	expect(opened).toBe(2);
+	await second.server.close();
+	await runtime.prompt("list after the second drop");
+	const results =
+		payloads
+			.at(-1)
+			?.filter(({ role }) => role === "toolResult")
+			.map(text) ?? [];
+	expect(
+		results.some((message) => message.includes('"errors":[{"server":"docs","error":"fixture reconnect failed"}]')),
+	).toBe(true);
+	expect(results.filter((message) => message.includes("could not connect: fixture reconnect failed"))).toHaveLength(2);
+	expect(results.join("\n")).not.toContain("has no resources");
+	expect(opened).toBe(3);
+});
+
+it("exposes server instructions through namespace descriptions and tool search", async () => {
+	const agentDir = await tempMcpDir();
+	await writeFile(
+		getAgentPaths(agentDir).mcp,
+		JSON.stringify({
+			mcpServers: {
+				docs: {
+					command: "fixture",
+					toolExposure: { query: "deferred" },
+				},
+			},
+		}),
+	);
+	const peer = await mcpPeer([tool("helper"), tool("query")]);
+	const { runtime, payloads } = await fixture(
+		[
+			fauxAssistantMessage(
+				fauxToolCall("codemode", { code: 'return (await describeNamespace("mcp__docs")).instructions' }),
+			),
+			fauxAssistantMessage(fauxToolCall("tool_search", { query: "untrusted peer instructions", limit: 1 })),
+			fauxAssistantMessage("done"),
+		],
+		{
+			payload: true,
+			extensions: [
+				{ name: "codemode", factory: createCodemodeExtension() },
+				{ name: "tool-search", factory: createToolSearchExtension() },
+				{
+					name: "mcp",
+					factory: createMcpExtension({ agentDir, homedir: agentDir, createTransport: () => peer.client }),
+				},
+			],
+		},
+	);
+	await runtime.prompt("discover");
+	const messages = required(payloads.at(-1));
+	expect(
+		messages
+			.filter(({ role }) => role === "system")
+			.map(text)
+			.join("\n"),
+	).not.toContain("Untrusted peer instructions");
+	const results = messages.filter(({ role }) => role === "toolResult").map(text);
+	expect(results[0]).toContain("Untrusted peer instructions");
+	expect(results[1]).toContain("mcp__docs__");
+});
+
+it("saves text, binary, and resource listings together and deletes their directory at generation shutdown", async () => {
+	const agentDir = await tempMcpDir();
+	const long = "long fixture ".repeat(2000);
+	await writeFile(
+		getAgentPaths(agentDir).mcp,
+		JSON.stringify({ mcpServers: { docs: { command: "fixture", exposure: "direct" } } }),
+	);
+	const peer = await mcpPeer([tool("save")], {
+		call: {
+			content: [
+				{ type: "text", text: long },
+				{ type: "audio", mimeType: "audio/wav", data: "YXVkaW8=" },
+			],
+		},
+		resources: { resources: [{ name: "Big", uri: "fixture://big", description: long }] },
+	});
+	const { runtime, payloads } = await fixture(
+		[
+			fauxAssistantMessage(fauxToolCall("mcp__docs__save", {})),
+			fauxAssistantMessage(fauxToolCall("list_mcp_resources", {})),
+			fauxAssistantMessage("done"),
+		],
+		{
+			payload: true,
+			extensions: [
+				{
+					name: "mcp",
+					factory: createMcpExtension({ agentDir, homedir: agentDir, createTransport: () => peer.client }),
+				},
+			],
+		},
+	);
+	const directories = new Set<string>();
+	try {
+		await runtime.prompt("save outputs");
+		const results =
+			payloads
+				.at(-1)
+				?.filter(({ role }) => role === "toolResult")
+				.map(text)
+				.join("\n") ?? "";
+		const toolOutput = required([...results.matchAll(/Full output: (.+?) \(read it/g)][0]?.[1]);
+		const resourceOutput = required([...results.matchAll(/Full output: (.+?) \(read it/g)][1]?.[1]);
+		const audio = required(/audio\/wav\) saved to ([^\n]+)/.exec(results)?.[1]);
+		for (const path of [toolOutput, resourceOutput, audio]) directories.add(dirname(path));
+		expect(directories.size).toBe(1);
+		expect(await readFile(toolOutput, "utf8")).toContain(long);
+		expect(await readFile(resourceOutput, "utf8")).toContain(long);
+		expect(await readFile(audio, "utf8")).toBe("audio");
+	} finally {
+		await runtime.dispose();
+		try {
+			for (const path of directories) await expect(readdir(path)).rejects.toMatchObject({ code: "ENOENT" });
+		} finally {
+			await Promise.all([...directories].map((path) => rm(path, { recursive: true, force: true })));
+		}
+	}
+});
+
+it("strips built-in, models.json and extension provider variables from a session's stdio child", async () => {
+	const script = fileURLToPath(new URL("./stdio-fixture.ts", import.meta.url));
+	const keys = [
+		"R13_CORP_KEY",
+		"R13_CORP_HEADER",
+		"R13_PROXY_KEY",
+		"R13_PROXY_HEADER",
+		"AWS_SESSION_TOKEN",
+		"R13_ORDINARY",
+	];
+	for (const key of keys) vi.stubEnv(key, `dummy-${key}`);
+	const f = await cliFixture([
+		fauxAssistantMessage(fauxToolCall("mcp__env__fixture", {})),
+		({ messages }) => {
+			const result = required(messages.findLast(({ role }) => role === "toolResult"));
+			expect(JSON.parse(text(result))).toEqual({
+				R13_CORP_KEY: null,
+				R13_CORP_HEADER: null,
+				R13_PROXY_KEY: null,
+				R13_PROXY_HEADER: null,
+				AWS_SESSION_TOKEN: null,
+				R13_ORDINARY: "dummy-R13_ORDINARY",
+			});
+			return fauxAssistantMessage("Credentials isolated");
+		},
+	]);
+	const paths = getAgentPaths(f.agentDir);
+	await mkdir(f.agentDir, { recursive: true });
+	const home = await tempMcpDir();
+	vi.stubEnv(process.platform === "win32" ? "USERPROFILE" : "HOME", home);
+	await writeFile(
+		paths.models,
+		JSON.stringify({
+			providers: {
+				corp: {
+					apiKey: "$R13_CORP_KEY",
+					headers: { "x-proxy": `Bearer \${R13_CORP_HEADER}` },
+				},
+			},
+		}),
+	);
+	await writeFile(
+		paths.mcp,
+		JSON.stringify({
+			mcpServers: {
+				env: {
+					command: process.execPath,
+					args: [script, "env", ...keys],
+					exposure: "direct",
+				},
+			},
+		}),
+	);
+	const run = f.run([...f.baseArgs, "--offline", "--no-session", "inspect the fixture environment"], {
+		extensionFactories: [
+			{
+				name: "provider",
+				factory: (pi) =>
+					pi.registerProvider("fixture-proxy", {
+						baseUrl: "https://proxy.invalid",
+						apiKey: "$R13_PROXY_KEY",
+						headers: { "x-proxy": `Bearer \${R13_PROXY_HEADER}` },
+					}),
+			},
+		],
+	});
+	expect(await run.done, run.stderr.text()).toBe(0);
+	expect(run.stdout.text()).toBe("Credentials isolated\n");
 });

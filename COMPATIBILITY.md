@@ -288,15 +288,25 @@ MCP accepts pi’s `mcpServers` format. Files are applied in ascending precedenc
 `enabled`, `exposure` and `toolExposure` without declaring a new transport. Files take
 precedence over session registrations from `registerMcpServer()`. Use the native files
 for changes and `mcp-auth.json` in the notagent-lite agent directory for OAuth state.
+When `/mcp` changes the exposure or enabled state of an entry inherited from pi, it
+writes only the edited settings to the corresponding native override. The remaining
+settings continue to follow pi’s configuration.
 
 Direct declarations are sorted and fixed for the generation before its first provider request,
 including a compaction or branch summary. Direct server readiness has a 10-second budget. The manager continues reporting live catalogue changes. Tools that
 withdraw return an availability error if called through an existing declaration.
 Code mode and tool search can discover newly connected indirect tools. The system prompt
-lists configured server descriptions. Remote initialization instructions stay out of it.
+lists configured server descriptions. Remote initialization instructions stay out of the
+system prompt and are available through `describeNamespace()` and tool search ranking.
 
 The client uses pi-mcp 1.6.0. It supports stdio, Streamable HTTP and resource operations.
 The host owns stdio process trees, applies a 128-tool cap per server and limits tool
 descriptions to 1,024 characters. OAuth sign-in is available as a user action in the
 terminal. Explicit `cimd` uses pi’s documents for compatibility. Automatic registration
 uses notagent-lite’s client identity and dynamic registration.
+The per-server `timeout` is an absolute deadline for a call. Progress updates do not
+reset it. Requests without credentials can follow redirects within the same origin.
+Credential-bearing requests refuse redirects, including OAuth requests with a body.
+Workspace roots are advertised only to stdio servers.
+Audio, images over 1 MiB of base64, and inline-capable images after the fourth are
+saved to files. Saved outputs are deleted when the session generation closes.

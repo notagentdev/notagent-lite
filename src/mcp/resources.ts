@@ -10,6 +10,7 @@ import {
 import { type TSchema, Type } from "typebox";
 import type { McpExposure, ToolAnnotations, ToolDefinition } from "../extensions/index.ts";
 import { toToolExposure } from "./exposure.ts";
+import type { SaveMcpOutput } from "./output.ts";
 import {
 	convertMcpResult,
 	jsonValue,
@@ -17,7 +18,6 @@ import {
 	LIST_MCP_RESOURCES_TOOL,
 	type McpToolDetails,
 	READ_MCP_RESOURCE_TOOL,
-	saveToTempFile,
 } from "./tools.ts";
 
 export { LIST_MCP_RESOURCE_TEMPLATES_TOOL, LIST_MCP_RESOURCES_TOOL, READ_MCP_RESOURCE_TOOL };
@@ -29,6 +29,11 @@ export interface McpResourceServer {
 	resourcesPage(cursor: string | undefined, options: McpRequestOptions): Promise<ListResourcesResult>;
 	resourceTemplatesPage(cursor: string | undefined, options: McpRequestOptions): Promise<ListResourceTemplatesResult>;
 	readResource(uri: string, options: McpRequestOptions): Promise<ReadResourceResult>;
+}
+
+interface ResourceServerError {
+	server: string;
+	error: string;
 }
 
 /** MCP App user interfaces, which only hosts that render them can use. */
@@ -167,10 +172,11 @@ async function jsonResult(
 	tool: string,
 	server: string | undefined,
 	payload: Record<string, unknown>,
+	saveOutput: SaveMcpOutput,
 ): Promise<{ content: (TextContent | ImageContent)[]; details: McpToolDetails; structuredContent: JsonValue }> {
 	const { content, fullOutputPath } = await limitMcpContent(
 		[{ type: "text", text: JSON.stringify(payload) }],
-		saveToTempFile,
+		saveOutput,
 	);
 	return {
 		content,
@@ -184,17 +190,23 @@ async function jsonResult(
  */
 export function createMcpResourceToolDefinitions(options: {
 	exposure: McpExposure;
-	servers: (signal?: AbortSignal) => Promise<readonly McpResourceServer[]>;
+	servers: (
+		name?: string,
+		signal?: AbortSignal,
+	) => Promise<{
+		servers: McpResourceServer[];
+		errors: ResourceServerError[];
+	}>;
+	saveOutput: SaveMcpOutput;
 }): ToolDefinition<TSchema, McpToolDetails>[] {
 	const readOnly: ToolAnnotations = { readOnlyHint: true };
 
-	const findServer = (servers: readonly McpResourceServer[], name: string): McpResourceServer => {
+	const findServer = (servers: readonly McpResourceServer[], errors: readonly ResourceServerError[], name: string) => {
+		const failure = errors.find((candidate) => candidate.server === name);
+		if (failure) throw new Error(`MCP server "${name}" could not connect: ${failure.error}`);
 		const server = servers.find((candidate) => candidate.name === name);
-		if (server) return server;
-		const available = servers.map((candidate) => candidate.name).join(", ");
-		throw new Error(
-			`MCP server "${name}" has no resources${available ? `. Servers with resources: ${available}` : ""}`,
-		);
+		if (!server) throw new Error(`MCP server "${name}" has no resources`);
+		return server;
 	};
 
 	/** Preserve one-page navigation, and bound whole-catalogue requests across servers. */
@@ -211,15 +223,16 @@ export function createMcpResourceToolDefinitions(options: {
 			nextCursor?: string;
 		}>,
 	): Promise<Record<string, unknown>> => {
-		const servers = [...(await options.servers(signal))].sort((a, b) => a.name.localeCompare(b.name));
 		const serverName = stringArgument(params, "server");
 		const cursor = stringArgument(params, "cursor");
-		const selected = serverName ? [findServer(servers, serverName)] : servers;
 		if (cursor && !serverName) throw new Error("cursor can only be used when a server is specified");
 		const deadline = AbortSignal.timeout(60_000);
 		const operation = signal ? AbortSignal.any([signal, deadline]) : deadline;
+		const { servers, errors } = await options.servers(serverName, operation);
+		const selected = serverName
+			? [findServer(servers, errors, serverName)]
+			: servers.sort((a, b) => a.name.localeCompare(b.name));
 		const items: Record<string, unknown>[] = [];
-		const errors: { server: string; error: string }[] = [];
 		let bytes = 0;
 		let pages = 0;
 		let nextCursor: string | undefined;
@@ -275,7 +288,7 @@ export function createMcpResourceToolDefinitions(options: {
 				const result = await server.resourcesPage(cursor, requestOptions);
 				return { items: result.resources, nextCursor: result.nextCursor };
 			});
-			return jsonResult(LIST_MCP_RESOURCES_TOOL, stringArgument(params, "server"), payload);
+			return jsonResult(LIST_MCP_RESOURCES_TOOL, stringArgument(params, "server"), payload, options.saveOutput);
 		},
 	};
 
@@ -293,7 +306,12 @@ export function createMcpResourceToolDefinitions(options: {
 				const result = await server.resourceTemplatesPage(cursor, requestOptions);
 				return { items: result.resourceTemplates, nextCursor: result.nextCursor };
 			});
-			return jsonResult(LIST_MCP_RESOURCE_TEMPLATES_TOOL, stringArgument(params, "server"), payload);
+			return jsonResult(
+				LIST_MCP_RESOURCE_TEMPLATES_TOOL,
+				stringArgument(params, "server"),
+				payload,
+				options.saveOutput,
+			);
 		},
 	};
 
@@ -310,16 +328,22 @@ export function createMcpResourceToolDefinitions(options: {
 			const uri = stringArgument(params, "uri");
 			if (!serverName) throw new Error("server must be provided");
 			if (!uri) throw new Error("uri must be provided");
-			const server = findServer(await options.servers(signal), serverName);
+			const { servers, errors } = await options.servers(serverName, signal);
+			const server = findServer(servers, errors, serverName);
 			const result = await server.readResource(uri, { signal, timeoutMs: server.timeoutMs });
 			// Several contents (for example a directory) are labeled with their URIs.
 			const blocks: ContentBlock[] = result.contents.flatMap((contents) => [
 				...(result.contents.length > 1 ? [{ type: "text" as const, text: `${contents.uri}:` }] : []),
 				{ type: "resource" as const, resource: contents },
 			]);
-			const adapted = await convertMcpResult(server.name, READ_MCP_RESOURCE_TOOL, {
-				content: blocks.length ? blocks : [{ type: "text", text: `Resource ${uri} is empty.` }],
-			});
+			const adapted = await convertMcpResult(
+				server.name,
+				READ_MCP_RESOURCE_TOOL,
+				{
+					content: blocks.length ? blocks : [{ type: "text", text: `Resource ${uri} is empty.` }],
+				},
+				{ saveOutput: options.saveOutput },
+			);
 			const contents = result.contents.map(({ _meta, ...rest }) => rest);
 			return { ...adapted, structuredContent: jsonValue({ server: server.name, uri, contents }) };
 		},

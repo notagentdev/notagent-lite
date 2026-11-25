@@ -81,7 +81,7 @@ async function configExists(path: string): Promise<boolean> {
 	}
 }
 
-export interface McpCommandOptions {
+interface McpCommandContext {
 	cwd: string;
 	agentDir: string;
 	/** Defaults to `mcp-auth.json` in the agent directory. */
@@ -99,6 +99,10 @@ export interface McpCommandOptions {
 	/** Defaults to console output. */
 	log?: (line: string) => void;
 	error?: (line: string) => void;
+}
+
+export interface McpCommandOptions extends Omit<McpCommandContext, "credentialEnvironment"> {
+	credentialEnvironment?: readonly string[] | Promise<readonly string[]>;
 }
 
 interface ServerReport {
@@ -135,7 +139,7 @@ function getAuthProvider(entry: McpServerEntry): string | undefined {
 
 function createConnection(
 	entry: McpServerEntry,
-	options: McpCommandOptions,
+	options: McpCommandContext,
 	credentials: McpOAuthCredentialStore,
 	providerToken: McpCommandOptions["providerToken"],
 ) {
@@ -209,7 +213,8 @@ function parseOptions(
 }
 
 /** Run `pi mcp <args>` and return the exit code. */
-export async function runMcpCommand(args: string[], options: McpCommandOptions): Promise<number> {
+export async function runMcpCommand(args: string[], input: McpCommandOptions): Promise<number> {
+	const options: McpCommandContext = { ...input, credentialEnvironment: await input.credentialEnvironment };
 	const log = options.log ?? ((line: string) => console.log(line));
 	const error = options.error ?? ((line: string) => console.error(line));
 	if (options.disabled) {
@@ -343,7 +348,7 @@ function parsePairs(option: string, pairs: string[] | undefined, error: (line: s
 async function add(
 	args: string[],
 	projectConfig: string,
-	options: McpCommandOptions,
+	options: McpCommandContext,
 	log: (line: string) => void,
 	error: (line: string) => void,
 ): Promise<number> {
@@ -474,7 +479,7 @@ async function add(
 async function remove(
 	args: string[],
 	projectConfig: string,
-	options: McpCommandOptions,
+	options: McpCommandContext,
 	log: (line: string) => void,
 	error: (line: string) => void,
 ): Promise<number> {
@@ -514,7 +519,7 @@ async function list(
 	loaded: LoadedMcpConfig,
 	json: boolean,
 	untrustedNote: string | undefined,
-	options: McpCommandOptions,
+	options: McpCommandContext,
 	credentials: McpOAuthCredentialStore,
 	providerToken: McpCommandOptions["providerToken"],
 	log: (line: string) => void,
@@ -614,7 +619,7 @@ async function login(
 	entry: McpServerEntry,
 	connection: McpServerConnection,
 	timeoutMs: number,
-	options: McpCommandOptions,
+	options: McpCommandContext,
 	log: (line: string) => void,
 	error: (line: string) => void,
 ): Promise<number> {

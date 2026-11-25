@@ -1,4 +1,4 @@
-import { validateMcpServerConfig } from "../mcp/index.ts";
+import { validateMcpServerConfig } from "../mcp/validation.ts";
 import type { McpServerRegistry, RegisteredMcpServer } from "./types.ts";
 
 export { validateMcpServerConfig };

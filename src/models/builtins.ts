@@ -135,3 +135,51 @@ const authAliases: Readonly<Record<string, string[]>> = {
 	"qwen-token-plan-individual-cn": qwenCn,
 	"vercel-ai-gateway": ["AI_GATEWAY_API_KEY"],
 };
+
+// These credential sources are consumed by the streaming implementation or its SDK,
+// including values that the provider's auth check only reads conditionally.
+const streamCredentialNames = [
+	"AWS_ACCESS_KEY_ID",
+	"AWS_SECRET_ACCESS_KEY",
+	"AWS_SESSION_TOKEN",
+	"AWS_CONTAINER_AUTHORIZATION_TOKEN",
+	"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+	"AWS_CONTAINER_CREDENTIALS_FULL_URI",
+	"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+	"AWS_WEB_IDENTITY_TOKEN_FILE",
+	"GOOGLE_APPLICATION_CREDENTIALS",
+];
+
+export async function providerAuthEnvironment(providers: readonly Provider[], signal: AbortSignal): Promise<string[]> {
+	const names = new Set(streamCredentialNames);
+	const present = new Set(
+		Object.keys(process.env)
+			.filter((name) => process.env[name])
+			.map((name) => name.toUpperCase()),
+	);
+	await Promise.all(
+		providers.map(async ({ auth }) => {
+			const apiKey = auth.apiKey;
+			if (!apiKey) return;
+			const excluded = new Set<string>();
+			for (;;) {
+				signal.throwIfAborted();
+				const available = new Set<string>();
+				const ctx = {
+					env: async (name: string) => {
+						const key = name.toUpperCase();
+						names.add(key);
+						if (excluded.has(key) || !present.has(key)) return undefined;
+						available.add(key);
+						return "credential-environment-probe";
+					},
+					fileExists: async () => false,
+				};
+				await (apiKey.check ?? apiKey.resolve)({ ctx, signal });
+				if (available.size === 0) return;
+				for (const key of available) excluded.add(key);
+			}
+		}),
+	);
+	return [...names];
+}

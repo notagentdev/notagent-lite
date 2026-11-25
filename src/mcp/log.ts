@@ -11,7 +11,12 @@ export function createMcpLog(agentDir: string) {
 	let queued = 0;
 	return {
 		path,
-		write(server: string, event: string, params: unknown, onError: (error: unknown) => void) {
+		write(
+			server: string,
+			event: string,
+			data: { level?: string; logger?: string; message: string },
+			onError: (error: unknown) => void,
+		) {
 			if (queued >= MAX_QUEUE) {
 				if (queued === MAX_QUEUE) {
 					queued++;
@@ -23,14 +28,13 @@ export function createMcpLog(agentDir: string) {
 				return;
 			}
 			queued++;
-			const data = isRecord(params) ? params : { message: String(params) };
 			const line = JSON.stringify({
 				time: new Date().toISOString(),
 				server,
 				event,
-				level: typeof data.level === "string" ? data.level.slice(0, 32) : undefined,
-				logger: typeof data.logger === "string" ? data.logger.slice(0, 128) : undefined,
-				message: JSON.stringify(data.data ?? data.message ?? null).slice(0, 8192),
+				level: data.level?.slice(0, 32),
+				logger: data.logger?.slice(0, 128),
+				message: data.message.slice(0, 8192),
 			});
 			pending = pending
 				.then(async () => {

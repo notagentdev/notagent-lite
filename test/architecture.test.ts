@@ -86,7 +86,14 @@ function importViolations(file: string, source: string, layers: ReadonlyMap<stri
 		const [target] = destination.split(sep);
 		if (target === file.split(sep)[0]) continue;
 		const to = target && layers.get(target);
-		if (destination !== join(target ?? "", "index.ts") || !to || (!typeOnly && to <= from))
+		const mcpValidation = file === join("extensions", "mcp-servers.ts") && destination === join("mcp", "validation.ts");
+		const extensionLoadsMcp = file.split(sep)[0] === "extensions" && destination === join("mcp", "index.ts");
+		if (
+			extensionLoadsMcp ||
+			(!mcpValidation && destination !== join(target ?? "", "index.ts")) ||
+			!to ||
+			(!typeOnly && to <= from)
+		)
 			violations.push(`${file} → ${specifier}`);
 	}
 	return violations;
@@ -103,4 +110,14 @@ it("rejects forbidden value edges and unresolved imports while allowing public t
 	]);
 	expect(importViolations(file, 'import "../ui/index.ts"', layers, 7)).toEqual([`${file} → ../ui/index.ts`]);
 	expect(importViolations(file, 'import type { Theme } from "../ui/index.ts"', layers, 7)).toEqual([]);
+});
+
+it("keeps the MCP extension entry out of the extension host", () => {
+	const file = join("extensions", "mcp-servers.ts");
+	const layers = new Map([
+		["extensions", 6],
+		["mcp", 7],
+	]);
+	expect(importViolations(file, 'import { validate } from "../mcp/validation.ts"', layers, 6)).toEqual([]);
+	expect(importViolations(file, 'import "../mcp/index.ts"', layers, 6)).toEqual([`${file} → ../mcp/index.ts`]);
 });

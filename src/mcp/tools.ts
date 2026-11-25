@@ -1,6 +1,3 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { JsonValue } from "@earendil-works/pi-ai";
 import {
 	type CallToolResult,
@@ -14,6 +11,7 @@ import { type TSchema, Type } from "typebox";
 import { isRecord } from "../config/index.ts";
 import type { AgentToolResult, McpExposure, ToolAnnotations, ToolDefinition } from "../extensions/index.ts";
 import { toToolExposure } from "./exposure.ts";
+import type { SaveMcpOutput } from "./output.ts";
 import { createMcpResultSchema } from "./result-schema.ts";
 import { MAX_TOOL_DESCRIPTION, type McpServerConnection } from "./runtime.ts";
 
@@ -27,30 +25,28 @@ export interface McpToolDetails {
 	fullOutputPath?: string;
 }
 
-export async function saveToTempFile(data: string | Uint8Array, extension: string): Promise<string> {
-	const directory = await mkdtemp(join(tmpdir(), "notagent-lite-mcp-"));
-	const path = join(directory, `output.${extension.replace(/^\./, "")}`);
-	await writeFile(path, data, { flag: "wx", mode: 0o600 });
-	return path;
-}
-
 export function jsonValue(value: unknown): JsonValue {
 	// Only protocol JSON reaches the tool boundary. JSON serialization also removes optional undefined properties.
 	return JSON.parse(JSON.stringify(value));
 }
 
-async function binary(data: string, mimeType: unknown): Promise<LlmContent> {
+async function binary(data: string, mimeType: unknown, saveOutput: SaveMcpOutput): Promise<LlmContent> {
 	if (typeof mimeType === "string" && /^image\/(png|jpe?g|gif|webp)$/.test(mimeType) && data.length <= 1024 * 1024) {
 		return { type: "image", data, mimeType };
 	}
-	const path = await saveToTempFile(Buffer.from(data, "base64"), "bin");
+	const path = await saveOutput(Buffer.from(data, "base64"), "bin");
 	return {
 		type: "text",
 		text: `MCP binary content (${typeof mimeType === "string" ? mimeType : "unknown type"}) saved to ${path}`,
 	};
 }
 
-async function resultBlock(block: unknown, server: string, resources: boolean): Promise<LlmContent> {
+async function resultBlock(
+	block: unknown,
+	server: string,
+	resources: boolean,
+	saveOutput: SaveMcpOutput,
+): Promise<LlmContent> {
 	const text = (value: string): LlmContent => ({ type: "text", text: value });
 	if (!isRecord(block) || typeof block.type !== "string") return text("MCP returned a malformed content block.");
 	switch (block.type) {
@@ -59,7 +55,7 @@ async function resultBlock(block: unknown, server: string, resources: boolean): 
 			break;
 		case "image":
 		case "audio":
-			if (typeof block.data === "string") return binary(block.data, block.mimeType);
+			if (typeof block.data === "string") return binary(block.data, block.mimeType, saveOutput);
 			break;
 		case "resource_link":
 			if (typeof block.uri === "string") {
@@ -72,7 +68,8 @@ async function resultBlock(block: unknown, server: string, resources: boolean): 
 		case "resource":
 			if (isRecord(block.resource)) {
 				if (typeof block.resource.text === "string") return text(block.resource.text);
-				if (typeof block.resource.blob === "string") return binary(block.resource.blob, block.resource.mimeType);
+				if (typeof block.resource.blob === "string")
+					return binary(block.resource.blob, block.resource.mimeType, saveOutput);
 			}
 			break;
 		default:
@@ -88,15 +85,15 @@ export async function convertMcpResult(
 	options: {
 		readableResources?: boolean;
 		repeated?: boolean;
-		saveOutput?: typeof saveToTempFile;
-	} = {},
+		saveOutput: SaveMcpOutput;
+	},
 ): Promise<AgentToolResult<McpToolDetails>> {
 	const blocks: LlmContent[] = [];
 	let imageCount = 0;
 	for (const block of result.content) {
-		const converted = await resultBlock(block, server, options.readableResources ?? false);
+		const converted = await resultBlock(block, server, options.readableResources ?? false, options.saveOutput);
 		if (converted.type === "image" && ++imageCount > 4) {
-			const path = await saveToTempFile(Buffer.from(converted.data, "base64"), "bin");
+			const path = await options.saveOutput(Buffer.from(converted.data, "base64"), "bin");
 			blocks.push({ type: "text", text: `MCP image saved to ${path}` });
 		} else blocks.push(converted);
 	}
@@ -106,7 +103,7 @@ export async function convertMcpResult(
 	if (result.isError && !blocks.some((block) => block.type === "text" && block.text.trim())) {
 		blocks.push({ type: "text", text: `MCP tool ${server}/${tool} returned an error` });
 	}
-	const { content, fullOutputPath } = await limitMcpContent(blocks, options.saveOutput ?? saveToTempFile);
+	const { content, fullOutputPath } = await limitMcpContent(blocks, options.saveOutput);
 	const repeat = "The MCP tool may have run twice.";
 	if (options.repeated) content.push({ type: "text", text: repeat });
 	const { _meta, ...envelope } = result;
@@ -123,6 +120,7 @@ export function createMcpToolDefinition(options: {
 	tool: Tool;
 	exposure: McpExposure;
 	connection: McpServerConnection;
+	saveOutput: SaveMcpOutput;
 }): ToolDefinition<TSchema, McpToolDetails> {
 	const { tool, connection } = options;
 	const { name: server, config } = connection.entry;
@@ -144,7 +142,11 @@ export function createMcpToolDefinition(options: {
 		outputSchema: Type.Unsafe(createMcpResultSchema(isRecord(tool.outputSchema) ? tool.outputSchema : undefined)),
 		exposure: toToolExposure(options.exposure),
 		defaultActive: options.exposure === "direct",
-		namespace: { name: mcpNamespace(server), description: config.description?.slice(0, MAX_TOOL_DESCRIPTION) },
+		namespace: {
+			name: mcpNamespace(server),
+			description: config.description?.slice(0, MAX_TOOL_DESCRIPTION),
+			instructions: connection.instructions,
+		},
 		annotations,
 		async execute(...[, params, signal, onUpdate]) {
 			const { result, repeated } = await connection.callTool(tool.name, isRecord(params) ? params : {}, {
@@ -157,7 +159,11 @@ export function createMcpToolDefinition(options: {
 						details: { server, tool: tool.name },
 					}),
 			});
-			return convertMcpResult(server, tool.name, result, { repeated, readableResources: connection.resources });
+			return convertMcpResult(server, tool.name, result, {
+				repeated,
+				readableResources: connection.resources,
+				saveOutput: options.saveOutput,
+			});
 		},
 	};
 }

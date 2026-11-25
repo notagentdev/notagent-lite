@@ -25,7 +25,7 @@ export interface McpServerEntry {
 	 */
 	compatibility?: boolean;
 	scope: "global" | "project" | "extension";
-	/** Project `mcp.json` with an override of this global server's `enabled`, `exposure`, or `toolExposure`. */
+	/** An `mcp.json` with an override of this server's `enabled`, `exposure`, or `toolExposure`. */
 	override?: string;
 	compatibilityOverride?: boolean;
 }
@@ -35,6 +35,7 @@ export interface LoadedMcpConfig {
 	/** Activate the codemode tool when `codemode` servers connect. Default: true. */
 	autoEnableCodemode?: boolean;
 	errors: string[];
+	globalConfig: string;
 	/** The project `mcp.json` when the project is trusted, where `/mcp` saves project overrides. */
 	projectConfig?: string;
 }
@@ -71,8 +72,12 @@ async function readConfigFile(
 	if (typeof parsed.autoEnableCodemode === "boolean") state.autoEnableCodemode = parsed.autoEnableCodemode;
 	else if (parsed.autoEnableCodemode !== undefined) errors.push(`${path}: autoEnableCodemode must be a boolean`);
 	for (const [name, value] of Object.entries(parsed.mcpServers ?? {})) {
-		if (scope === "project" && isRecord(value) && isMcpServerOverride(value)) {
-			const base = servers.get(name);
+		const base = servers.get(name);
+		if (
+			(scope === "project" || (!compatibility && base?.compatibility)) &&
+			isRecord(value) &&
+			isMcpServerOverride(value)
+		) {
 			const extra = Object.keys(value).filter((key) => !OVERRIDE_KEYS.includes(key));
 			if (!base) {
 				errors.push(`${path}: server "${name}" needs "command" or "url", or a global server to override`);
@@ -121,12 +126,14 @@ export async function loadMcpConfig(options: {
 	const projectConfig = options.projectTrusted ? getProjectPaths(options.cwd).mcp : undefined;
 	await readConfigFile(piUser.mcp, "global", state, true);
 	if (projectConfig) await readConfigFile(piProject.mcp, "project", state, true);
-	await readConfigFile(getAgentPaths(options.agentDir).mcp, "global", state, false);
+	const globalConfig = getAgentPaths(options.agentDir).mcp;
+	await readConfigFile(globalConfig, "global", state, false);
 	if (projectConfig) await readConfigFile(projectConfig, "project", state, false);
 	return {
 		servers: [...state.servers.values()],
 		...(state.autoEnableCodemode === undefined ? {} : { autoEnableCodemode: state.autoEnableCodemode }),
 		errors: state.errors,
+		globalConfig,
 		...(projectConfig ? { projectConfig } : {}),
 	};
 }
@@ -139,8 +146,8 @@ export interface McpServerConfigPatch {
 
 /**
  * Change one server's settings in the `mcp.json` that defines or overrides it. With `override`, a
- * missing entry is added as an override. Overrides keep default values, since they replace the global
- * server's. Other content is kept; the file is rewritten with its indentation.
+ * missing entry is added as an override. Overrides keep default values to replace the inherited
+ * settings. Other content is kept; the file is rewritten with its indentation.
  */
 export async function updateMcpServerConfig(
 	path: string,

@@ -779,3 +779,60 @@ it("scopes startup credentials and catalogs while keeping other providers availa
 		await runtime.close();
 	}
 });
+
+it("collects deferred config references and native provider auth lookups without resolving real credentials", async () => {
+	const agentDir = await modelsFile(
+		JSON.stringify({
+			providers: {
+				custom: { apiKey: "$R13_CORP_KEY", headers: { "x-proxy": `Bearer \${R13_CORP_HEADER}` } },
+				openai: {
+					apiKey: "$R13_TEAM_OPENAI",
+					modelOverrides: {
+						"some-model": { headers: { "x-test": `\${R13_MODEL_HEADER}` } },
+					},
+				},
+			},
+		}),
+	);
+	const faux = fauxProvider({ provider: "fixture" });
+	const models = await ModelRuntime.create({
+		agentDir,
+		selectedProvider: "fixture",
+		providerFactories: { fixture: () => faux.provider },
+	});
+	const registry = new ModelRegistry(models);
+	const native = fauxProvider({ provider: "native-fixture" }).provider;
+	try {
+		registry.registerProvider({
+			...native,
+			auth: {
+				apiKey: {
+					name: "Native fixture",
+					resolve: async ({ ctx }) => {
+						await ctx.env("R13_NATIVE_KEY");
+						return undefined;
+					},
+				},
+			},
+		});
+		registry.registerProvider("extension-fixture", {
+			apiKey: "$R13_EXTENSION_KEY",
+			headers: { "x-extra": "$R13_EXTENSION_HEADER" },
+		});
+		expect(await models.credentialEnvironment()).toEqual(
+			expect.arrayContaining([
+				"R13_CORP_KEY",
+				"R13_CORP_HEADER",
+				"R13_TEAM_OPENAI",
+				"R13_MODEL_HEADER",
+				"R13_NATIVE_KEY",
+				"R13_EXTENSION_KEY",
+				"R13_EXTENSION_HEADER",
+				"AWS_SESSION_TOKEN",
+				"AWS_SECRET_ACCESS_KEY",
+			]),
+		);
+	} finally {
+		await models.close();
+	}
+});
