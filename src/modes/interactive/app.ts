@@ -113,6 +113,7 @@ export class InteractiveApp {
 	private focused = true;
 	private readonly cleanupErrors: unknown[] = [];
 	private settingsWatcher?: { settings: SettingsManagerContract; unsubscribe?: () => void };
+	private readonly displayedSaveErrors = new WeakSet<Error>();
 	private readonly settingsWrites = new Set<Promise<void>>();
 	private readonly failures: unknown[] = [];
 	private providerCount = 0;
@@ -633,9 +634,11 @@ export class InteractiveApp {
 		const unsubscribe =
 			settings instanceof SettingsManager
 				? settings.onSaveError((error) => {
+						if (!this.terminalSession.started) return;
 						try {
 							this.notices.show(error.message, "warning");
 							this.tui.requestRender();
+							this.displayedSaveErrors.add(error);
 						} catch (failure) {
 							this.cleanupErrors.push(failure);
 						}
@@ -648,10 +651,19 @@ export class InteractiveApp {
 		try {
 			await settings.flush();
 		} catch (error) {
-			this.cleanupErrors.push(error);
+			if (error instanceof AggregateError) {
+				const failures = error.errors.filter((cause: unknown) => !this.wasSaveErrorDisplayed(cause));
+				if (failures.length) this.cleanupErrors.push(new AggregateError(failures, error.message));
+			} else if (!this.wasSaveErrorDisplayed(error)) {
+				this.cleanupErrors.push(error);
+			}
 		} finally {
 			unsubscribe?.();
 		}
+	}
+
+	private wasSaveErrorDisplayed(error: unknown): boolean {
+		return error instanceof Error && this.displayedSaveErrors.has(error);
 	}
 
 	private syncGeneration(): void {

@@ -7,6 +7,7 @@ import { errorMessage, isRecord } from "./helpers.ts";
 import type { McpServers } from "./mcp-servers.ts";
 import type { HostedExtensionRuntime } from "./runtime.ts";
 import type {
+	EventBus,
 	Extension,
 	ExtensionAPI,
 	ExtensionFlag,
@@ -32,7 +33,8 @@ export function createExtensionAPI(
 	const providers = new Map<string, Provider | ProviderConfig>();
 	const virtualModels = new Map<string, VirtualModelDefinition>();
 	const subscriptions = new Set<() => void>();
-	const pendingBus = new Set<() => void>();
+	const pendingBus = new Set<(bus: EventBus) => void>();
+	let trustBus: EventBus | undefined;
 	const pendingEmits: { channel: string; data: unknown }[] = [];
 	let replaying: (typeof pendingEmits)[number] | undefined;
 	let state: "loading" | "active" | "discarded" = "loading";
@@ -289,7 +291,9 @@ export function createExtensionAPI(
 		events: {
 			emit(channel, data) {
 				assertActive();
-				if (state === "loading") {
+				if (trustBus) {
+					trustBus.emit(channel, data);
+				} else if (state === "loading") {
 					pendingEmits.push({ channel, data });
 					localBus.emit(channel, data);
 				} else {
@@ -300,23 +304,25 @@ export function createExtensionAPI(
 				assertActive();
 				let dispose: (() => void) | undefined;
 				const localDispose = state === "loading" ? localBus.on(channel, handler) : undefined;
-				const attach = () => {
+				const attach = (bus: EventBus) => {
 					dispose = runtime.trackEventBusSubscription(
 						subscribeOwned(
-							runtime.bus,
+							bus,
 							channel,
 							(data) => {
 								// This generation's local subscribers already saw their factory's emission.
 								if (replaying?.channel === channel && Object.is(replaying.data, data)) return;
-								if (state === "active" && runtime.isActive()) return handler(data);
+								if (runtime.isActive() && (state === "active" || trustBus === bus)) return handler(data);
 							},
 							(name, error) => report(`events:${name}`, error),
 						),
 					);
 					subscriptions.add(dispose);
 				};
-				if (state === "loading") pendingBus.add(attach);
-				else attach();
+				if (state === "loading") {
+					pendingBus.add(attach);
+					if (trustBus) attach(trustBus);
+				} else attach(runtime.bus);
 				return () => {
 					assertActive();
 					pendingBus.delete(attach);
@@ -337,8 +343,17 @@ export function createExtensionAPI(
 		servers(): RegisteredMcpServer[] {
 			return stagedMcp.owned(owner);
 		},
+		shareTrustBus(bus: EventBus) {
+			trustBus = bus;
+			for (const attach of pendingBus) attach(bus);
+			return () => {
+				trustBus = undefined;
+				for (const dispose of subscriptions) dispose();
+				subscriptions.clear();
+			};
+		},
 		commit() {
-			for (const attach of pendingBus) attach();
+			for (const attach of pendingBus) attach(runtime.bus);
 			for (const [id, provider] of providers) {
 				if ("id" in provider) runtime.registerNativeProvider(provider, owner);
 				else runtime.registerProvider(id, provider, owner);

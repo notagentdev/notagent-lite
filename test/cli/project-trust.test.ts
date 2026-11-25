@@ -3,10 +3,11 @@ import { dirname, join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, expect, it, vi } from "vitest";
 import { parseArgs } from "../../src/cli/args.ts";
-import { getProjectTrust } from "../../src/cli/startup.ts";
-import { getAgentPaths, TrustStore } from "../../src/config/index.ts";
+import { createModels, getProjectTrust, loadExtensionsFor, type StartupOptions } from "../../src/cli/startup.ts";
+import { getAgentPaths, type ProjectTrustContext, TrustStore } from "../../src/config/index.ts";
 import { SessionRuntime } from "../../src/core/index.ts";
 import type { ExtensionAPI, ProjectTrustEventResult } from "../../src/extensions/index.ts";
+import { ModelRuntime } from "../../src/models/index.ts";
 import * as modes from "../../src/modes/index.ts";
 import { DARK_THEME } from "../../src/ui/index.ts";
 import { start, wrappedText } from "../modes/interactive/harness.ts";
@@ -112,7 +113,7 @@ it("renders one startup warning for a missing configured package", async () => {
 	}
 });
 
-it("warns when a theme change cannot be saved and reports the cause once at exit", async () => {
+it("shows a failed theme save once in the interface and exits successfully", async () => {
 	const f = await interactiveFixture();
 	const settings = getAgentPaths(f.agentDir).settings;
 	const broken = '{"theme": oops';
@@ -127,16 +128,332 @@ it("warns when a theme change cannot be saved and reports the cause once at exit
 		await ui.seeWrapped(`Warning: Unable to save global settings (${settings}): Unexpected token 'o'`);
 		expect(ui.screen().match(/Unable to save global settings/g)).toHaveLength(1);
 		ui.terminal.enter("/quit");
-		expect(await result.done).toBe(1);
-		const lines = result.stderr.text().trim().split("\n");
-		expect(lines).toHaveLength(1);
-		expect(lines[0]).toContain(`Unable to save global settings (${settings})`);
-		expect(lines[0]?.split(settings)).toHaveLength(2);
-		expect(lines[0]?.match(/Unexpected token 'o'/g)).toHaveLength(1);
+		expect(await result.done).toBe(0);
+		expect(result.stderr.text()).toBe("");
 		expect(await readFile(settings, "utf8")).toBe(broken);
 	} finally {
 		f.stdin.destroy();
 	}
+});
+
+it("reports only the late theme save at exit when another failure was shown in the interface", async () => {
+	const f = await interactiveFixture();
+	const settings = getAgentPaths(f.agentDir).settings;
+	await save(settings, '{"theme": oops');
+	const changed = vi.fn();
+	const result = f.launch([], {
+		extensionFactories: [
+			(pi) => {
+				pi.on("session_shutdown", (event, ctx) => {
+					changed(ctx.ui.setTheme("light").success);
+				});
+			},
+		],
+	});
+	const ui = await f.ready;
+	try {
+		ui.terminal.enter("/theme");
+		await ui.see(/^ +Theme$/m);
+		ui.terminal.key("\x1b[B");
+		ui.terminal.key("\r");
+		await ui.seeWrapped(`Warning: Unable to save global settings (${settings}): Unexpected token 'o'`);
+		expect(ui.screen().match(/Unable to save global settings/g)).toHaveLength(1);
+		ui.terminal.enter("/quit");
+		expect(await result.done).toBe(1);
+		expect(changed).toHaveBeenCalledExactlyOnceWith(true);
+		expect(result.stderr.text().match(/Unable to save global settings/g)).toHaveLength(1);
+		expect(result.stderr.text()).toContain(settings);
+	} finally {
+		f.stdin.destroy();
+	}
+});
+
+it("excludes a replaced extension from voting before loading project extensions", async () => {
+	const f = await fixture([fauxAssistantMessage("OK")]);
+	await save(getAgentPaths(f.agentDir).settings, '{"defaultProjectTrust":"never"}');
+	await save(
+		join(f.cwd, ".notagent-lite", "extensions", "project.ts"),
+		`
+		export default () => { throw new Error("Project factory ran"); };
+	`,
+	);
+	const vote = vi.fn();
+	const trusted = vi.fn();
+	const result = f.run([...f.baseArgs, "--offline", "--no-session", "-p", "hello"], {
+		extensionFactories: [
+			(pi) => {
+				pi.registerFlag("choice", { type: "boolean" });
+				pi.on("session_start", (event, ctx) => trusted(ctx.isProjectTrusted()));
+			},
+			{
+				name: "fallback",
+				replaceable: true,
+				factory(pi) {
+					pi.registerFlag("choice", { type: "boolean" });
+					pi.on("project_trust", () => {
+						vote();
+						return { trusted: "yes" };
+					});
+				},
+			},
+		],
+	});
+	expect(await result.done, result.stderr.text()).toBe(0);
+	expect(vote).not.toHaveBeenCalled();
+	expect(trusted).toHaveBeenCalledExactlyOnceWith(false);
+	expect(result.stderr.text()).not.toContain("Project factory ran");
+});
+
+it("delivers trust bus messages once to eligible peers before they vote", async () => {
+	const f = await fixture([fauxAssistantMessage("OK")]);
+	await save(
+		join(f.cwd, ".notagent-lite", "extensions", "project.ts"),
+		`
+		export default (pi) => {
+			pi.events.on("vote", (value) => pi.events.emit("gated received vote", value));
+			pi.on("project_trust", () => { throw new Error("Project voted"); });
+		};
+	`,
+	);
+	const received = vi.fn();
+	const own = vi.fn();
+	const leaked = vi.fn();
+	const failed = vi.fn();
+	const gated = vi.fn();
+	const trusted = vi.fn();
+	const result = f.run([...f.baseArgs, "--offline", "--no-session", "-p", "hello"], {
+		extensionFactories: [
+			(pi) => {
+				pi.events.on("vote", own);
+				pi.events.on("gated received vote", gated);
+				pi.events.on("failed emission", leaked);
+				pi.on("project_trust", () => {
+					pi.events.emit("vote", "allow");
+					return { trusted: "undecided" };
+				});
+			},
+			(pi) => {
+				pi.events.on("vote", failed);
+				pi.events.emit("failed emission", undefined);
+				throw new Error("Failed factory");
+			},
+			(pi) => {
+				pi.events.on("vote", received);
+				pi.on("project_trust", () => ({ trusted: received.mock.calls.length ? "yes" : "undecided" }));
+				pi.on("session_start", (event, ctx) => {
+					trusted(ctx.isProjectTrusted());
+					pi.events.emit("vote", "session");
+				});
+			},
+		],
+	});
+	expect(await result.done, result.stderr.text()).toBe(0);
+	expect(trusted).toHaveBeenCalledExactlyOnceWith(true);
+	expect(received.mock.calls).toEqual([["allow"], ["session"]]);
+	expect(own.mock.calls).toEqual(received.mock.calls);
+	expect(failed).not.toHaveBeenCalled();
+	expect(leaked).not.toHaveBeenCalled();
+	expect(gated).toHaveBeenCalledExactlyOnceWith("session");
+	expect(result.stderr.text()).not.toContain("Project voted");
+});
+
+it.each(["saved", "invocation"] as const)(
+	"keeps other user registrations when a project MCP server wins with %s trust",
+	async (decision) => {
+		const f = await fixture([fauxAssistantMessage("OK")]);
+		await save(
+			join(f.cwd, ".notagent-lite", "extensions", "project.ts"),
+			`
+			export default (pi) => pi.registerMcpServer("shared", { command: "project", enabled: false });
+		`,
+		);
+		if (decision === "saved") await new TrustStore(f.agentDir).setProjectTrust(f.cwd, true);
+		const state = vi.fn();
+		const factory = vi.fn((pi: ExtensionAPI) => {
+			pi.registerFlag("other", { type: "string", default: "user" });
+			if (!pi.getMcpServers().some(({ name }) => name === "shared")) {
+				pi.registerMcpServer("shared", { command: "user", enabled: false });
+			}
+			pi.registerMcpServer("other", { command: "other", enabled: false });
+			pi.on("session_start", () => {
+				state(
+					pi.getFlag("other"),
+					pi.getMcpServers().map(({ name, config }) => [name, "command" in config ? config.command : undefined]),
+				);
+			});
+		});
+		const result = f.run(
+			[...f.baseArgs, "--offline", "--no-session", "-p", "hello", ...(decision === "invocation" ? ["--trust"] : [])],
+			{ extensionFactories: [factory] },
+		);
+		expect(await result.done, result.stderr.text()).toBe(0);
+		expect(factory).toHaveBeenCalledOnce();
+		expect(state).toHaveBeenCalledExactlyOnceWith("user", [
+			["shared", "project"],
+			["other", "other"],
+		]);
+		expect(result.stderr.text()).not.toContain('MCP server "shared" is already registered');
+	},
+);
+
+it.each(["saved", "invocation"] as const)(
+	"resolves competing flag defaults by final order at session start with %s trust",
+	async (decision) => {
+		const f = await fixture([fauxAssistantMessage("OK")]);
+		await save(
+			join(f.cwd, ".notagent-lite", "extensions", "project.ts"),
+			`
+			export default (pi) => {
+				pi.registerFlag("choice", { type: "string", default: "project" });
+				pi.registerFlag("explicit", { type: "boolean", default: true });
+			};
+		`,
+		);
+		if (decision === "saved") await new TrustStore(f.agentDir).setProjectTrust(f.cwd, true);
+		const values = vi.fn();
+		const factory = vi.fn((pi: ExtensionAPI) => {
+			pi.registerFlag("choice", { type: "string", default: "user" });
+			pi.registerFlag("explicit", { type: "boolean", default: true });
+			const initial = pi.getFlag("choice");
+			pi.on("session_start", () => values(initial, pi.getFlag("choice"), pi.getFlag("explicit")));
+		});
+		const result = f.run(
+			[
+				...f.baseArgs,
+				"--offline",
+				"--no-session",
+				"-p",
+				"hello",
+				"--explicit=false",
+				...(decision === "invocation" ? ["--trust"] : []),
+			],
+			{ extensionFactories: [factory] },
+		);
+		expect(await result.done, result.stderr.text()).toBe(0);
+		expect(factory).toHaveBeenCalledOnce();
+		expect(values).toHaveBeenCalledExactlyOnceWith(decision === "saved" ? "user" : "project", "project", false);
+	},
+);
+
+it.each([false, true])(
+	"checks models against the invocation catalogue with a trust gate present: %s",
+	async (gated) => {
+		const f = await fixture();
+		if (gated) await save(join(f.cwd, "AGENTS.md"), "Project context");
+		const defaults = await ModelRuntime.create({ allowModelNetwork: false, refreshOnCreate: false });
+		const id = defaults.getModels("anthropic")[0]?.id;
+		await defaults.close();
+		if (!id) throw new Error("The default Anthropic catalogue is empty.");
+		const factory = vi.fn((pi: ExtensionAPI) => {
+			pi.registerVirtualModel({
+				provider: "anthropic",
+				id,
+				name: "Host virtual",
+				route: () => {
+					throw new Error("This test does not invoke the virtual model");
+				},
+			});
+		});
+		const argv = ["--offline"];
+		const report = vi.fn();
+		const startup: StartupOptions = {
+			argv,
+			args: parseArgs(argv),
+			cwd: f.cwd,
+			agentDir: f.agentDir,
+			env: process.env,
+			report,
+			mode: "print",
+			extensionFactories: [factory],
+			modelOptions: { providerFactories: {} },
+		};
+		const { signal } = new AbortController();
+		const trust = await getProjectTrust(f.cwd, startup, signal);
+		const models = await createModels(startup, f.cwd, signal);
+		try {
+			const { loaded } = await loadExtensionsFor(startup, f.cwd, trust.settings, models, trust.preloaded);
+			try {
+				expect(report).not.toHaveBeenCalled();
+				expect(factory).toHaveBeenCalledOnce();
+				expect(models.getModel("anthropic", id)?.name).toBe("Host virtual");
+			} finally {
+				loaded.runtime.invalidate();
+			}
+		} finally {
+			trust.preloaded?.loader.invalidate();
+			await models.close();
+		}
+	},
+);
+
+it.each(["success", "abort"] as const)("revokes captured project trust UI methods after %s", async (outcome) => {
+	const f = await fixture();
+	await save(join(f.cwd, "AGENTS.md"), "Project context");
+	const controller = new AbortController();
+	const entered = Promise.withResolvers<ProjectTrustContext["ui"]>();
+	const ui = {
+		notify: vi.fn(),
+		input: vi.fn(async () => undefined),
+		select: vi.fn(async () => undefined),
+		confirm: vi.fn(async () => true),
+	};
+	const argv = ["--offline"];
+	const startup: StartupOptions = {
+		argv,
+		args: parseArgs(argv),
+		cwd: f.cwd,
+		agentDir: f.agentDir,
+		env: process.env,
+		report: vi.fn(),
+		mode: "interactive",
+		extensionFactories: [
+			(pi) => {
+				pi.on("project_trust", async (event, ctx) => {
+					ctx.ui.notify("during trust");
+					entered.resolve(ctx.ui);
+					if (outcome === "abort") {
+						await new Promise<void>((resolve) => controller.signal.addEventListener("abort", () => resolve()));
+					}
+					return { trusted: "yes" };
+				});
+			},
+		],
+	};
+	const resolution = getProjectTrust(f.cwd, startup, controller.signal, ui);
+	const { notify, input, select, confirm } = await entered.promise;
+	const checkRevoked = () => {
+		expect(() => notify("late")).toThrow("no longer active");
+		expect(() => input("late")).toThrow("no longer active");
+		expect(() => select("late", ["yes"])).toThrow("no longer active");
+		expect(() => confirm("late", "late")).toThrow("no longer active");
+	};
+	if (outcome === "abort") {
+		const reason = new Error("Trust interrupted");
+		controller.abort(reason);
+		await expect(resolution).rejects.toBe(reason);
+		checkRevoked();
+	} else {
+		const trust = await resolution;
+		expect(trust.decision).toBe(true);
+		const models = await ModelRuntime.create({ providerFactories: {} });
+		try {
+			const { loaded } = await loadExtensionsFor(startup, f.cwd, trust.settings, models, trust.preloaded);
+			try {
+				loaded.runtime.assertActive();
+				checkRevoked();
+			} finally {
+				loaded.runtime.invalidate();
+			}
+		} finally {
+			trust.preloaded?.loader.invalidate();
+			await models.close();
+		}
+	}
+
+	expect(ui.notify).toHaveBeenCalledExactlyOnceWith("during trust");
+	expect(ui.input).not.toHaveBeenCalled();
+	expect(ui.select).not.toHaveBeenCalled();
+	expect(ui.confirm).not.toHaveBeenCalled();
 });
 
 it.each(["saved", "undecided", "invocation"] as const)(
@@ -490,15 +807,25 @@ it("offers a terminal dialog to a command-line extension before the built-in tru
 	await save(
 		extension,
 		`export default (pi) => {
+		let notifyDuringTrust;
 		pi.on("project_trust", async (event, ctx) => {
 			if (!ctx.hasUI || ctx.mode !== "tui") throw Error("Expected interactive context");
 			const option = await ctx.ui.select("Extension trust choice", ["Approve project", "Defer"]);
 			if (option === "Approve project") {
 				const note = await ctx.ui.input("Approval note");
 				ctx.ui.notify(note);
+				notifyDuringTrust = ctx.ui.notify;
 				return { trusted: "yes", remember: true };
 			}
 			return { trusted: "undecided" };
+		});
+		pi.on("session_start", (event, ctx) => {
+			try {
+				notifyDuringTrust("stale trust notice");
+			} catch (error) {
+				if (!error.message.includes("no longer active")) throw error;
+				ctx.ui.notify("session UI is active");
+			}
 		});
 	};`,
 	);
@@ -510,6 +837,8 @@ it("offers a terminal dialog to a command-line extension before the built-in tru
 		f.stdin.write("approved by extension\r");
 		const ui = await f.ready;
 		await ui.see("approved by extension");
+		await ui.see("session UI is active");
+		expect(ui.screen()).not.toContain("stale trust notice");
 		expect(result.stderr.text()).not.toContain("approved by extension");
 		expect(f.output.text()).not.toContain("Trust project resources");
 		expect(await new TrustStore(f.agentDir).isProjectTrusted(f.cwd)).toBe(true);

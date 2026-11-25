@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { expect, it, vi } from "vitest";
+import { TrustStore } from "../../src/config/index.ts";
 import { posixOnly } from "../platform.ts";
 import { fixture } from "./fixture.ts";
 
@@ -313,8 +314,12 @@ it("routes package and credential commands without starting a session", async ()
 	expect(faux.state.callCount).toBe(0);
 });
 
-it("runs an explicitly selected one-shot provider with unrelated ambient auth and extension catalogs untouched", async () => {
-	const { agentDir, baseArgs, faux, run } = await fixture([fauxAssistantMessage("selected provider")]);
+it.each([false, true])("isolates an explicit one-shot provider with a trust gate present: %s", async (gated) => {
+	const { cwd, agentDir, baseArgs, faux, run } = await fixture([fauxAssistantMessage("selected provider")]);
+	if (gated) {
+		await writeFile(join(cwd, "AGENTS.md"), "Project context");
+		await new TrustStore(agentDir).setProjectTrust(cwd, true);
+	}
 	await mkdir(agentDir, { recursive: true });
 	await writeFile(
 		join(agentDir, "models.json"),
@@ -331,7 +336,19 @@ it("runs an explicitly selected one-shot provider with unrelated ambient auth an
 			providerFactories: { [faux.provider.id]: () => faux.provider, unrelated: createUnrelated },
 			authContext: { env, fileExists: async () => false },
 		},
-		extensionFactories: [(pi) => pi.registerProvider(unrelated.provider)],
+		extensionFactories: [
+			(pi) => {
+				pi.registerProvider(unrelated.provider);
+				pi.registerVirtualModel({
+					provider: "unrelated",
+					id: "virtual",
+					name: "Virtual",
+					route: () => {
+						throw new Error("This test does not invoke the unrelated provider");
+					},
+				});
+			},
+		],
 	});
 	expect(await result.done).toBe(0);
 	expect(result.stdout.text()).toBe("selected provider\n");

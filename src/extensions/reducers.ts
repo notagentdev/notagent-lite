@@ -124,11 +124,19 @@ async function dispatch<K extends EventType>(
 }
 
 export async function emitProjectTrustEvent(
-	loaded: { extensions: readonly Extension[]; runtime: { assertActive(): void } },
+	loaded: {
+		extensions: readonly Extension[];
+		runtime: { assertActive(): void };
+		openTrustBus?: () => () => void;
+	},
 	event: ProjectTrustEvent,
 	context: ProjectTrustContext,
 ): Promise<{ result?: ProjectTrustEventResult; errors: ExtensionError[] }> {
-	const check = () => loaded.runtime.assertActive();
+	let active = true;
+	const check = () => {
+		if (!active) throw new Error("The project trust context is no longer active.");
+		loaded.runtime.assertActive();
+	};
 	const guarded: ProjectTrustContext = {
 		get cwd() {
 			check();
@@ -167,19 +175,25 @@ export async function emitProjectTrustEvent(
 	};
 	const errors: ExtensionError[] = [];
 	let result: ProjectTrustEventResult | undefined;
-	await dispatch(
-		"project_trust",
-		snapshot(loaded.extensions, "project_trust"),
-		() => event,
-		() => guarded,
-		(next) => {
-			if (next?.trusted !== "yes" && next?.trusted !== "no") return;
-			result = next;
-			return true;
-		},
-		(error) => errors.push(error),
-		check,
-	);
+	const closeTrustBus = loaded.openTrustBus?.();
+	try {
+		await dispatch(
+			"project_trust",
+			snapshot(loaded.extensions, "project_trust"),
+			() => event,
+			() => guarded,
+			(next) => {
+				if (next?.trusted !== "yes" && next?.trusted !== "no") return;
+				result = next;
+				return true;
+			},
+			(error) => errors.push(error),
+			check,
+		);
+	} finally {
+		active = false;
+		closeTrustBus?.();
+	}
 	return { result, errors };
 }
 

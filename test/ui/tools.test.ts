@@ -114,31 +114,45 @@ describe("bash tool", () => {
 		);
 	});
 
-	it("replays an older failed shell result with its embedded notice and exit status", () => {
+	it.each([false, true])("pins the legacy truncation notice below collapsed output when isError is %s", (isError) => {
+		const fullOutputPath = `/tmp/${"a".repeat(150)}-end.log`;
+		const tail = "first\nsecond\nthird\nfourth\nfifth\nsixth";
 		const details = {
-			fullOutputPath: "/tmp/out.log",
+			fullOutputPath,
 			truncation: {
-				content: "tail",
+				content: tail,
 				truncated: true,
 				truncatedBy: "lines",
-				outputLines: 1,
-				totalLines: 3,
+				outputLines: 6,
+				totalLines: 9,
 				maxBytes: 51200,
 			},
 		};
-		const notice = "[Showing lines 3-3 of 3. Full output: /tmp/out.log]";
+		const notice = `[Showing lines 4-9 of 9. Full output: ${fullOutputPath}]`;
+		const status = "Command exited with code 1";
 		const item = tool(
 			"bash",
 			{ command: "x" },
 			{
-				status: "error",
-				result: textResult(`tail\n\n${notice}\n\nCommand exited with code 1`, true, details),
+				status: isError ? "error" : "success",
+				result: textResult(`${tail}\n\n${notice}${isError ? `\n\n${status}` : ""}`, isError, details),
 			},
 		);
-		const screen = frame(renderAlone(item, 90)).join("\n");
-		expect(screen).toContain(notice);
-		expect(screen).toContain("Command exited with code 1");
-		expect(screen.match(/Full output:/g)).toHaveLength(1);
+		const rows = frame(renderAlone(item, 40));
+		const screen = rows.join("\n");
+		expect(screen).toContain("earlier lines");
+		expect(screen).not.toContain("first");
+		expect(screen).toContain("sixth");
+		const warningRow = rows.findIndex((row) => row.includes("Showing lines 4-9 of 9"));
+		expect(warningRow).toBeGreaterThan(rows.findIndex((row) => row.includes("sixth")));
+		expect(
+			rows
+				.slice(warningRow)
+				.map((row) => row.trim())
+				.join(""),
+		).toContain(`${fullOutputPath}]`);
+		expect(screen.match(/Showing lines/g)).toHaveLength(1);
+		if (isError) expect(rows.findIndex((row) => row.includes(status))).toBeLessThan(warningRow);
 	});
 
 	it("treats notice-shaped stdout as command output", () => {

@@ -55,12 +55,15 @@ function outputRows(item: ToolItem, ctx: RenderContext, width: number): string[]
 			? details.truncationNoticeIndex
 			: undefined;
 	const notice = typeof index === "number" ? result?.content[index] : undefined;
-	const warning = notice?.type === "text" ? notice.text : truncationWarning(item);
 	const resultWithoutNotice =
 		result && notice?.type === "text"
 			? { ...result, content: result.content.filter((block) => block !== notice) }
 			: result;
-	const output = resultText(resultWithoutNotice).trim();
+	const text = resultText(resultWithoutNotice);
+	const legacy =
+		index === undefined && !item.partial && result?.content.length === 1 ? legacyTruncation(text, details) : undefined;
+	const output = (legacy?.output ?? text).trim();
+	const warning = notice?.type === "text" ? notice.text : (legacy?.notice ?? truncationWarning(item));
 	const visual =
 		output === "" ? [] : output.split("\n").flatMap((line) => wrapRows(theme.fg("toolOutput", line), width));
 	const rows: string[] = [];
@@ -77,8 +80,26 @@ function outputRows(item: ToolItem, ctx: RenderContext, width: number): string[]
 	return rows;
 }
 
+function legacyTruncation(text: string, details: unknown) {
+	if (typeof details !== "object" || details === null || !("truncation" in details)) return;
+	const truncation = details.truncation;
+	if (!isTruncationInfo(truncation) || !truncation.truncated || typeof truncation.content !== "string") return;
+
+	// The saved tail identifies where the old formatter appended the notice, even if stdout resembles one.
+	const tail = truncation.content || "(no output)";
+	const prefix = `${tail}\n\n`;
+	if (!text.startsWith(prefix)) return;
+	const match =
+		/^(\[Showing (?:lines \d+-\d+ of \d+|last [^\n]+ starting at line \d+)[^\n]*?\. (?:Full output: |Could not save the full output)[^\n]*\])(?=\n\n|$)/.exec(
+			text.slice(prefix.length),
+		);
+	if (!match) return;
+	return { output: tail + text.slice(prefix.length + match[0].length), notice: match[0] };
+}
+
 /** The truncation fields of a bash result's details that the warning shows. */
 interface TruncationInfo {
+	readonly content?: unknown;
 	readonly truncated: boolean;
 	readonly truncatedBy: "lines" | "bytes" | null;
 	readonly outputLines: number;
@@ -91,8 +112,6 @@ function truncationWarning(item: ToolItem): string | undefined {
 	if (typeof details !== "object" || details === null) return undefined;
 	const truncation = "truncation" in details ? details.truncation : undefined;
 	if (!isTruncationInfo(truncation) || !truncation.truncated) return undefined;
-	// Finished shell results saved before notice blocks already include the notice in their text.
-	if (!item.partial && "content" in truncation && typeof truncation.content === "string") return undefined;
 	const parts: string[] = [];
 	const fullOutputPath = "fullOutputPath" in details ? details.fullOutputPath : undefined;
 	if (typeof fullOutputPath === "string") parts.push(`Full output: ${fullOutputPath}`);

@@ -19,6 +19,7 @@ import {
 	type ExtensionDiscoveryOptions,
 	extensionPathKey,
 } from "./discovery.ts";
+import { createEventBus } from "./event-bus.ts";
 import { errorMessage, isRecord } from "./helpers.ts";
 import { McpServers } from "./mcp-servers.ts";
 import * as ai from "./pi-ai-view.ts";
@@ -53,7 +54,11 @@ export interface HostedLoadResult extends LoadExtensionsResult {
 	runtime: HostedExtensionRuntime;
 }
 
-type StagedExtension = { extension: Extension; transaction: ReturnType<typeof createExtensionAPI> };
+type StagedExtension = {
+	extension: Extension;
+	transaction: ReturnType<typeof createExtensionAPI>;
+	retained: boolean;
+};
 
 async function createImporter(entryPath: string, cwd: string) {
 	const codingAgent: unknown = await import(pathToFileURL(resolve(cwd, entryPath)).href);
@@ -163,6 +168,15 @@ function conflicts(left: Extension, right: Extension): boolean {
 	);
 }
 
+function isReplaced(candidate: StagedExtension, staged: StagedExtension[], accepted: StagedExtension[]): boolean {
+	const { extension } = candidate;
+	return (
+		extension.replaceable === true &&
+		(staged.some((other) => !other.extension.replaceable && conflicts(extension, other.extension)) ||
+			accepted.some((other) => conflicts(extension, other.extension)))
+	);
+}
+
 function selectEntries(
 	entries: readonly DiscoveredExtension[],
 	{ cwd, inlineExtensions = [], autoloadBuiltins = true }: LoadExtensionOptions,
@@ -216,9 +230,12 @@ function modelValidation(agentDir: string | undefined, supplied?: LoadExtensionO
 	};
 }
 
-function stageServers(registry: McpServers, { extension, transaction }: StagedExtension) {
+function stageServers(registry: McpServers, { extension, transaction, retained }: StagedExtension) {
 	const batch = registry.fork();
-	for (const server of transaction.servers()) batch.register(server, extension.resolvedPath);
+	for (const server of transaction.servers()) {
+		// A retained factory registered against the pre-trust order. Keep the final owner's server.
+		if (!retained || !batch.get(server.name)) batch.register(server, extension.resolvedPath);
+	}
 	return batch;
 }
 
@@ -247,7 +264,7 @@ function createExtensionLoader(options: LoadExtensionOptions) {
 	async function stageEntries(
 		entries: readonly DiscoveredExtension[],
 		preTrust: boolean,
-		validate: ReturnType<typeof modelValidation>["validate"],
+		validate?: ReturnType<typeof modelValidation>["validate"],
 	) {
 		const staged: StagedExtension[] = [];
 		const visibleMcp = new McpServers();
@@ -262,7 +279,7 @@ function createExtensionLoader(options: LoadExtensionOptions) {
 				const transaction =
 					loaded?.transaction ??
 					createExtensionAPI(extension, runtime, cwd, visibleMcp, readFlag, claimFlag, options.resolveFlag);
-				const candidate = { extension, transaction };
+				const candidate = { extension, transaction, retained: loaded !== undefined };
 				try {
 					if (loaded) {
 						// A trusted alias can change which declaration supplies the metadata for this file.
@@ -276,10 +293,12 @@ function createExtensionLoader(options: LoadExtensionOptions) {
 					}
 					runtime.assertActive();
 					if (!extension.replaceable) {
-						await validate(
-							transaction,
-							staged.filter(({ extension }) => !extension.replaceable),
-						);
+						if (validate) {
+							await validate(
+								transaction,
+								staged.filter(({ extension }) => !extension.replaceable),
+							);
+						}
 						runtime.assertActive();
 						visibleMcp.commit(stageServers(visibleMcp, candidate));
 						for (const [name, flag] of extension.flags) {
@@ -309,11 +328,7 @@ function createExtensionLoader(options: LoadExtensionOptions) {
 		for (const candidate of staged) {
 			runtime.assertActive();
 			const { extension, transaction } = candidate;
-			if (
-				extension.replaceable &&
-				(staged.some((other) => !other.extension.replaceable && conflicts(extension, other.extension)) ||
-					committed.some((other) => conflicts(extension, other.extension)))
-			) {
+			if (isReplaced(candidate, staged, committed)) {
 				transaction.discard();
 				continue;
 			}
@@ -349,12 +364,22 @@ function createExtensionLoader(options: LoadExtensionOptions) {
 		runtime,
 		invalidate,
 		async preload(entries: readonly DiscoveredExtension[]) {
-			const models = modelValidation(options.agentDir, options.modelRuntime);
-			try {
-				return (await stageEntries(entries, true, models.validate)).map(({ extension }) => extension);
-			} finally {
-				await models.close();
+			// The invocation's catalogue is created after trust resolves.
+			const staged = await stageEntries(entries, true);
+			const selected: StagedExtension[] = [];
+			for (const candidate of staged) {
+				if (!isReplaced(candidate, staged, selected)) selected.push(candidate);
 			}
+			return {
+				extensions: selected.map(({ extension }) => extension),
+				openTrustBus() {
+					const bus = createEventBus();
+					const close = selected.map(({ transaction }) => transaction.shareTrustBus(bus));
+					return () => {
+						for (const stopSharing of close) stopSharing();
+					};
+				},
+			};
 		},
 		async load(entries: readonly DiscoveredExtension[], modelRuntime?: LoadExtensionOptions["modelRuntime"]) {
 			if (finalized) throw new Error("This extension generation has already been loaded.");
@@ -396,9 +421,9 @@ export async function preloadProjectTrustExtensions(
 	signal.addEventListener("abort", loader.invalidate, { once: true });
 	try {
 		signal.throwIfAborted();
-		const extensions = await loader.preload(entries);
+		const trust = await loader.preload(entries);
 		signal.throwIfAborted();
-		return { extensions, runtime: loader.runtime, invalidate: loader.invalidate, load: loader.load };
+		return { ...trust, runtime: loader.runtime, invalidate: loader.invalidate, load: loader.load };
 	} catch (error) {
 		loader.invalidate();
 		signal.throwIfAborted();
