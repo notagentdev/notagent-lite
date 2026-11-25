@@ -41,15 +41,108 @@ export function bindModelRegistry(
 		if (owner === undefined) throw new Error("Model registry mutation requires an extension owner");
 		return owner;
 	};
-	const mutations = {
+	const methods: ModelRegistry = {
+		refresh(options) {
+			runtime.assertActive();
+			return registry.refresh(options);
+		},
+		getError() {
+			runtime.assertActive();
+			return registry.getError();
+		},
+		getAll() {
+			runtime.assertActive();
+			return registry.getAll();
+		},
+		getAvailable() {
+			runtime.assertActive();
+			return registry.getAvailable();
+		},
+		find(provider, modelId) {
+			runtime.assertActive();
+			return registry.find(provider, modelId);
+		},
+		findOfType(type, provider, modelId) {
+			runtime.assertActive();
+			return registry.findOfType(type, provider, modelId);
+		},
+		hasConfiguredAuth(model) {
+			runtime.assertActive();
+			return registry.hasConfiguredAuth(model);
+		},
+		getApiKeyAndHeaders(model) {
+			runtime.assertActive();
+			return registry.getApiKeyAndHeaders(model);
+		},
+		getProviderAuthStatus(provider) {
+			runtime.assertActive();
+			return registry.getProviderAuthStatus(provider);
+		},
+		getProvider(provider) {
+			runtime.assertActive();
+			return registry.getProvider(provider);
+		},
+		stream(model, context, options) {
+			runtime.assertActive();
+			return registry.stream(model, context, options);
+		},
+		streamSimple(model, context, options) {
+			runtime.assertActive();
+			return registry.streamSimple(model, context, options);
+		},
+		complete(model, context, options) {
+			runtime.assertActive();
+			return registry.complete(model, context, options);
+		},
+		getModelsOfType(type, provider) {
+			runtime.assertActive();
+			return registry.getModelsOfType(type, provider);
+		},
+		getAvailableOfType(type, provider, options) {
+			runtime.assertActive();
+			return registry.getAvailableOfType(type, provider, options);
+		},
+		getModelOfType(type, provider, modelId) {
+			runtime.assertActive();
+			return registry.getModelOfType(type, provider, modelId);
+		},
+		classify(model, context, options) {
+			runtime.assertActive();
+			return registry.classify(model, context, options);
+		},
+		generateImages(model, context, options) {
+			runtime.assertActive();
+			return registry.generateImages(model, context, options);
+		},
+		getProviderDisplayName(provider) {
+			runtime.assertActive();
+			return registry.getProviderDisplayName(provider);
+		},
+		getProviderAuth(provider) {
+			runtime.assertActive();
+			return registry.getProviderAuth(provider);
+		},
+		getApiKeyForProvider(provider) {
+			runtime.assertActive();
+			return registry.getApiKeyForProvider(provider);
+		},
+		isUsingOAuth(model) {
+			runtime.assertActive();
+			return registry.isUsingOAuth(model);
+		},
 		registerProvider(provider: string | Provider, config?: ProviderConfigInput) {
+			runtime.assertActive();
 			const path = requireOwner();
 			if (typeof provider !== "string") return runtime.registerNativeProvider(provider, path);
 			if (!config) throw new Error(`Provider "${provider}" requires a configuration`);
 			runtime.registerProvider(provider, config, path);
 		},
-		unregisterProvider: (provider: string) => runtime.unregisterProvider(provider, requireOwner()),
-		registerVirtualModel: (definition: Parameters<ModelRegistry["registerVirtualModel"]>[0]) =>
+		unregisterProvider(provider) {
+			runtime.assertActive();
+			runtime.unregisterProvider(provider, requireOwner());
+		},
+		registerVirtualModel(definition) {
+			runtime.assertActive();
 			runtime.registerVirtualModel(
 				{
 					...definition,
@@ -59,37 +152,118 @@ export function bindModelRegistry(
 					},
 				},
 				requireOwner(),
-			),
-		unregisterVirtualModel: (provider: string, id: string) =>
-			runtime.unregisterVirtualModel(provider, id, requireOwner()),
-	};
-	const methods = new Map<PropertyKey, (...args: unknown[]) => unknown>();
-	const get = (target: ModelRegistry, key: PropertyKey) => {
-		runtime.assertActive();
-		const method: unknown = Object.hasOwn(mutations, key) ? Reflect.get(mutations, key) : Reflect.get(target, key);
-		if (typeof method !== "function") return method;
-		let guarded = methods.get(key);
-		if (!guarded) {
-			guarded = (...args) => {
-				runtime.assertActive();
-				return Reflect.apply(method, target, args);
-			};
-			methods.set(key, guarded);
-		}
-		return guarded;
-	};
-	return new Proxy(registry, {
-		get,
-		getOwnPropertyDescriptor(target, key) {
-			const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
-			if (descriptor && typeof descriptor.value === "function") {
-				return { ...descriptor, value: get(target, key) };
-			}
-			return descriptor;
+			);
 		},
-		set: () => false,
-		defineProperty: () => false,
-		deleteProperty: () => false,
+		unregisterVirtualModel(provider, id) {
+			runtime.assertActive();
+			runtime.unregisterVirtualModel(provider, id, requireOwner());
+		},
+		getRegisteredProviderConfig(provider) {
+			runtime.assertActive();
+			return registry.getRegisteredProviderConfig(provider);
+		},
+		getRegisteredNativeProvider(provider) {
+			runtime.assertActive();
+			return registry.getRegisteredNativeProvider(provider);
+		},
+		getRegisteredProviderIds() {
+			runtime.assertActive();
+			return registry.getRegisteredProviderIds();
+		},
+	};
+	// Both looking up a method and invoking a previously captured method require an active generation.
+	function activeMethod<T>(method: T): T {
+		runtime.assertActive();
+		return method;
+	}
+	return Object.freeze({
+		get refresh() {
+			return activeMethod(methods.refresh);
+		},
+		get getError() {
+			return activeMethod(methods.getError);
+		},
+		get getAll() {
+			return activeMethod(methods.getAll);
+		},
+		get getAvailable() {
+			return activeMethod(methods.getAvailable);
+		},
+		get find() {
+			return activeMethod(methods.find);
+		},
+		get findOfType() {
+			return activeMethod(methods.findOfType);
+		},
+		get hasConfiguredAuth() {
+			return activeMethod(methods.hasConfiguredAuth);
+		},
+		get getApiKeyAndHeaders() {
+			return activeMethod(methods.getApiKeyAndHeaders);
+		},
+		get getProviderAuthStatus() {
+			return activeMethod(methods.getProviderAuthStatus);
+		},
+		get getProvider() {
+			return activeMethod(methods.getProvider);
+		},
+		get stream() {
+			return activeMethod(methods.stream);
+		},
+		get streamSimple() {
+			return activeMethod(methods.streamSimple);
+		},
+		get complete() {
+			return activeMethod(methods.complete);
+		},
+		get getModelsOfType() {
+			return activeMethod(methods.getModelsOfType);
+		},
+		get getAvailableOfType() {
+			return activeMethod(methods.getAvailableOfType);
+		},
+		get getModelOfType() {
+			return activeMethod(methods.getModelOfType);
+		},
+		get classify() {
+			return activeMethod(methods.classify);
+		},
+		get generateImages() {
+			return activeMethod(methods.generateImages);
+		},
+		get getProviderDisplayName() {
+			return activeMethod(methods.getProviderDisplayName);
+		},
+		get getProviderAuth() {
+			return activeMethod(methods.getProviderAuth);
+		},
+		get getApiKeyForProvider() {
+			return activeMethod(methods.getApiKeyForProvider);
+		},
+		get isUsingOAuth() {
+			return activeMethod(methods.isUsingOAuth);
+		},
+		get registerProvider() {
+			return activeMethod(methods.registerProvider);
+		},
+		get unregisterProvider() {
+			return activeMethod(methods.unregisterProvider);
+		},
+		get registerVirtualModel() {
+			return activeMethod(methods.registerVirtualModel);
+		},
+		get unregisterVirtualModel() {
+			return activeMethod(methods.unregisterVirtualModel);
+		},
+		get getRegisteredProviderConfig() {
+			return activeMethod(methods.getRegisteredProviderConfig);
+		},
+		get getRegisteredNativeProvider() {
+			return activeMethod(methods.getRegisteredNativeProvider);
+		},
+		get getRegisteredProviderIds() {
+			return activeMethod(methods.getRegisteredProviderIds);
+		},
 	});
 }
 

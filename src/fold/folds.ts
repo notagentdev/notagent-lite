@@ -112,15 +112,13 @@ function stepPreview(messages: readonly AgentMessage[]): string {
 /**
  * Folding's view of one branch (root to leaf): the steps, the folds in force, token totals and the reminder
  * watermark. Fold and unfold records are replayed in order, each accepted only if it would have been legal at
- * its position in history. The runtime keeps one instance per session and calls {@link FoldAnalysis.update}
- * with the current branch: appended entries are processed in O(new entries); only a compaction, a context
- * edit or a move to another branch starts the analysis over. Token estimates are cached per entry, so each is
- * computed once.
+ * its position in history. The runtime appends new entries in O(new entries); only a compaction, a context
+ * edit or a move to another branch starts the analysis over. Token estimates are cached per entry.
  */
 export class FoldAnalysis {
 	readonly stats: FoldAnalysisStats = { estimates: 0, rebuilds: 0, entriesProcessed: 0 };
 	private readonly estimateCache = new Map<string, number>();
-	private entries: readonly SessionEntry[] = [];
+	private entries: SessionEntry[] = [];
 	private boundary = 0;
 	private edits = new Map<string, ContextEditEntry>();
 	private positions = new Map<string, number>();
@@ -146,14 +144,27 @@ export class FoldAnalysis {
 		const known = this.entries.length;
 		const lastKnown = this.entries[known - 1];
 		const continues = known > 0 && branch.length >= known && branch[known - 1]?.id === lastKnown?.id;
-		const appended = continues ? branch.slice(known) : [];
-		if (!continues || appended.some(restructures)) {
-			this.rebuild(branch);
-			return this;
+		return continues ? this.append(branch.slice(known)) : this.reset(branch);
+	}
+
+	/** Appends a suffix in root-to-leaf order, replaying the branch if the suffix changes earlier entries. */
+	append(entries: readonly SessionEntry[]): this {
+		if (entries.some(restructures)) {
+			this.entries = this.entries.concat(entries);
+			return this.rebuild();
 		}
-		this.entries = branch;
-		for (const [offset, entry] of appended.entries()) this.process(entry, known + offset);
+		const start = this.entries.length;
+		entries.forEach((entry, offset) => {
+			this.entries.push(entry);
+			this.process(entry, start + offset);
+		});
 		return this;
+	}
+
+	/** Replaces the analysed branch with an owned copy and replays it. */
+	reset(branch: readonly SessionEntry[]): this {
+		this.entries = branch.slice();
+		return this.rebuild();
 	}
 
 	/** The analysed branch, root to leaf. */
@@ -299,9 +310,9 @@ export class FoldAnalysis {
 		return this.foldEvents.findLast((event) => event.index < index)?.folds ?? [];
 	}
 
-	private rebuild(branch: readonly SessionEntry[]): void {
+	private rebuild(): this {
+		const branch = this.entries;
 		this.stats.rebuilds++;
-		this.entries = branch;
 		this.boundary = branch.findLastIndex((entry) => entry.type === "compaction") + 1;
 		this.edits = new Map();
 		for (const entry of branch.slice(this.boundary)) {
@@ -325,6 +336,7 @@ export class FoldAnalysis {
 		this.foldEvents = [];
 		this.mark = 0;
 		for (const [index, entry] of branch.entries()) this.process(entry, index);
+		return this;
 	}
 
 	private estimate(entry: SessionEntry, messages: readonly AgentMessage[]): number {

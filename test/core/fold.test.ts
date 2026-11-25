@@ -1,7 +1,9 @@
 import { fauxAssistantMessage, fauxToolCall, type Message } from "@earendil-works/pi-ai";
 import { builtinModels, getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { expect, it, vi } from "vitest";
+import { SessionFoldIndex } from "../../src/core/fold-index.ts";
 import { FOLD_ENTRY_TYPE, FOLD_REMINDER_TYPE, pinFoldFrontier } from "../../src/fold/index.ts";
+import { SessionManager } from "../../src/session/index.ts";
 import { fixture, required, text } from "./fixture.ts";
 
 async function anthropicPayload(messages: Message[]) {
@@ -167,4 +169,29 @@ it("Does constant branch and overlay bookkeeping per appended message with foldi
 	expect(runtime.messages).toContainEqual(
 		expect.objectContaining({ content: expect.stringContaining("preserved fold summary") }),
 	);
+});
+
+it("Appends only the new fold entries and rebuilds after a context edit or leaf move", async () => {
+	const session = SessionManager.inMemory();
+	const index = new SessionFoldIndex(session);
+	const first = await session.appendMessage({ role: "user", content: "first", timestamp: 1 });
+	const analysis = index.analysis();
+	const { entriesProcessed, rebuilds } = analysis.stats;
+	const branch = vi.spyOn(session, "getBranch");
+
+	const second = await session.appendMessage(fauxAssistantMessage("reply"));
+	expect(index.analysis().indexOf(second)).toBe(1);
+	expect(analysis.stats).toMatchObject({ entriesProcessed: entriesProcessed + 1, rebuilds });
+	expect(branch).not.toHaveBeenCalled();
+
+	await session.appendContextEdit(second, { content: "edited reply" });
+	expect(index.analysis().stats.rebuilds).toBe(rebuilds + 1);
+	expect(branch).not.toHaveBeenCalled();
+
+	session.branch(first);
+	branch.mockClear();
+	expect(index.analysis().branch.map(({ id }) => id)).toEqual([first]);
+	expect(analysis.indexOf(second)).toBeUndefined();
+	expect(analysis.stats.rebuilds).toBe(rebuilds + 2);
+	expect(branch).toHaveBeenCalledOnce();
 });

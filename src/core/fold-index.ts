@@ -1,22 +1,9 @@
 import { FoldAnalysis, foldReplacements } from "../fold/index.ts";
 import type { SessionEntry, SessionManager, SessionProjection, SessionProjectionView } from "../session/index.ts";
 
-/** Supplies FoldAnalysis with a stable prefix length without copying its append-only backing array. */
-function branchSnapshot(branch: SessionEntry[]): readonly SessionEntry[] {
-	const length = branch.length;
-	return new Proxy(branch, {
-		get(target, key, receiver) {
-			if (key === "length") return length;
-			if (typeof key === "string" && /^\d+$/.test(key) && Number(key) >= length) return undefined;
-			return Reflect.get(target, key, receiver);
-		},
-	});
-}
-
 export class SessionFoldIndex {
 	private readonly session: SessionManager;
 	private readonly index = new FoldAnalysis();
-	private branch: SessionEntry[] = [];
 	private leaf: string | null = null;
 	private foldSet?: FoldAnalysis["folds"];
 	private lastFold?: FoldAnalysis["events"][number];
@@ -43,12 +30,11 @@ export class SessionFoldIndex {
 			cursor = entry.parentId;
 		}
 		if (cursor === this.leaf) {
-			for (const entry of suffix.reverse()) this.branch.push(entry);
+			this.index.append(suffix.reverse());
 		} else {
-			this.branch = this.session.getBranch();
+			this.index.reset(this.session.getBranch());
 			this.overlay = undefined;
 		}
-		this.index.update(branchSnapshot(this.branch));
 		this.leaf = leaf;
 		return this.index;
 	}

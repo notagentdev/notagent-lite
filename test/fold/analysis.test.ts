@@ -36,6 +36,28 @@ function accept(log: Log, analysis: FoldAnalysis, id: string, from: string, to: 
 }
 
 describe("the fold analysis", () => {
+	it("owns the branch and processes each appended entry once", () => {
+		const log = createLog();
+		addMessage(log, "u1", user("go"));
+		const analysis = new FoldAnalysis().update(log.entries);
+		const processed = analysis.stats.entriesProcessed;
+
+		addStep(log, "a1", BIG);
+		expect(analysis.branch.map(({ id }) => id)).toEqual(["u1"]);
+		expect(analysis.indexOf("a1")).toBeUndefined();
+		analysis.update(log.entries);
+		expect(analysis.stats.entriesProcessed).toBe(processed + 2);
+
+		addStep(log, "a2", "more work");
+		const suffix = log.entries.slice(analysis.branch.length);
+		analysis.append(suffix);
+		suffix.length = 0;
+		expect(analysis.branch).toEqual(log.entries);
+		expect(analysis.stats.entriesProcessed).toBe(processed + 4);
+		expect(analysis.stats.rebuilds).toBe(1);
+		expect(snapshot(analysis)).toEqual(snapshot(analyzeFolds(log.entries)));
+	});
+
 	it("ordinary appends and requests do not revisit token estimates for folded history", () => {
 		const log = createLog();
 		addMessage(log, "u1", user("go"));

@@ -6,7 +6,7 @@ import { stripVTControlCharacters } from "node:util";
 import { Container, getKeybindings, setKeybindings, Text, TuiMainScreen } from "@better-pi/tui";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { expect, it, vi } from "vitest";
-import { getActiveTheme, setActiveTheme } from "../../src/compat/active-theme.ts";
+import { getActiveTheme, liveTheme, setActiveTheme } from "../../src/compat/active-theme.ts";
 import * as entry from "../../src/index.ts";
 import { resolveShellBackend } from "../../src/tools/index.ts";
 import { AppKeybindingsManager, createBuiltinTheme } from "../../src/ui/index.ts";
@@ -40,6 +40,61 @@ it("exports every example import and records the status of the full pi runtime s
 	expect(exampleNames.filter((name) => !hasExport(name))).toEqual([]);
 	expect(guideNames.filter((name) => !hasExport(name) && !status.get(name)?.startsWith("not available"))).toEqual([]);
 	expect(allNames.filter((name) => hasExport(name) === status.get(name)?.startsWith("not available"))).toEqual([]);
+});
+
+it("delegates every public theme member to the active theme after a switch", () => {
+	type ThemeInstance = InstanceType<typeof entry.Theme>;
+	type PublicTheme = Pick<ThemeInstance, keyof ThemeInstance>;
+	const members = {
+		name: (theme) => theme.name,
+		sourcePath: (theme) => theme.sourcePath,
+		sourceInfo: (theme) => theme.sourceInfo,
+		appearance: (theme) => theme.appearance,
+		colors: (theme) => theme.colors,
+		style: (theme) => theme.style("styled", { fg: "accent", bold: true }),
+		fg: (theme) => theme.fg("accent", "foreground"),
+		bg: (theme) => theme.bg("selectedBg", "background"),
+		bold: (theme) => theme.bold("bold"),
+		italic: (theme) => theme.italic("italic"),
+		underline: (theme) => theme.underline("underline"),
+		inverse: (theme) => theme.inverse("inverse"),
+		strikethrough: (theme) => theme.strikethrough("strikethrough"),
+		getFgAnsi: (theme) => theme.getFgAnsi("accent"),
+		getBgAnsi: (theme) => theme.getBgAnsi("selectedBg"),
+		getColorMode: (theme) => theme.getColorMode(),
+		getRgb: (theme) => theme.getRgb("accent"),
+		getThinkingBorderColor: (theme) => theme.getThinkingBorderColor("high")("thinking"),
+		getBashModeBorderColor: (theme) => theme.getBashModeBorderColor()("bash"),
+	} satisfies { [Key in keyof PublicTheme]-?: (theme: PublicTheme) => unknown };
+	const dark = createBuiltinTheme("dark", "truecolor");
+	const light = createBuiltinTheme("light", "256color", { sourcePath: "light.json" });
+	// TypeScript's private members still have ordinary names on the runtime instance.
+	const implementationMembers = new Set(["constructor", "mode", "ansi", "concrete", "tokenAnsi"]);
+	const publicMembers = [
+		...Object.getOwnPropertyNames(dark),
+		...Object.getOwnPropertyNames(entry.Theme.prototype),
+	].filter((name) => !implementationMembers.has(name));
+	expect(Object.keys(members).sort()).toEqual(publicMembers.sort());
+
+	const previous = getActiveTheme();
+	try {
+		setActiveTheme(dark);
+		const { fg } = liveTheme;
+		for (const [name, read] of Object.entries(members)) {
+			expect(read(liveTheme), name).toEqual(read(dark));
+		}
+		setActiveTheme(light);
+		const sourceInfo = entry.createSyntheticSourceInfo("light.json", { source: "fixture" });
+		liveTheme.sourceInfo = sourceInfo;
+		expect(light.sourceInfo).toBe(sourceInfo);
+		expect(dark.sourceInfo).toBeUndefined();
+		expect(fg("accent", "captured")).toBe(light.fg("accent", "captured"));
+		for (const [name, read] of Object.entries(members)) {
+			expect(read(liveTheme), name).toEqual(read(light));
+		}
+	} finally {
+		setActiveTheme(previous);
+	}
 });
 
 it("keeps theme colors and key hints linked to the active theme", () => {

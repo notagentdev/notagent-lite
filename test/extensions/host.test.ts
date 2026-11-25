@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fauxProvider } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { expect, it, vi } from "vitest";
+import { expect, expectTypeOf, it, vi } from "vitest";
 import {
 	createEventBus,
 	createExtensionDiscovery,
@@ -723,13 +723,52 @@ it("A captured registry method is revoked and cannot remove another owner's prov
 	const runner = await bindHost(loaded, cwd);
 	await runner.emit({ type: "agent_start" });
 	const registry = await capture.promise;
-	expect(runner.getModelRegistry().getRegisteredProviderConfig("shared")?.name).toBe("agent_start");
-	const { refresh, registerProvider, getProviderAuth, find } = registry;
+	const underlying = runner.getModelRegistry();
+	expect(underlying.getRegisteredProviderConfig("shared")?.name).toBe("agent_start");
+	const methodNames = [
+		"refresh",
+		"getError",
+		"getAll",
+		"getAvailable",
+		"find",
+		"findOfType",
+		"hasConfiguredAuth",
+		"getApiKeyAndHeaders",
+		"getProviderAuthStatus",
+		"getProvider",
+		"stream",
+		"streamSimple",
+		"complete",
+		"getModelsOfType",
+		"getAvailableOfType",
+		"getModelOfType",
+		"classify",
+		"generateImages",
+		"getProviderDisplayName",
+		"getProviderAuth",
+		"getApiKeyForProvider",
+		"isUsingOAuth",
+		"registerProvider",
+		"unregisterProvider",
+		"registerVirtualModel",
+		"unregisterVirtualModel",
+		"getRegisteredProviderConfig",
+		"getRegisteredNativeProvider",
+		"getRegisteredProviderIds",
+	] as const;
+	expectTypeOf<(typeof methodNames)[number]>().toEqualTypeOf<keyof ModelRegistryContract>();
+	const underlyingMembers = [
+		...Object.getOwnPropertyNames(underlying),
+		...Object.getOwnPropertyNames(Object.getPrototypeOf(underlying)).filter((name) => name !== "constructor"),
+	];
+	expect(underlyingMembers.sort()).toEqual([...methodNames].sort());
+	expect(Object.keys(registry).sort()).toEqual([...methodNames].sort());
+	const captured = methodNames.map((name) => ({ name, method: registry[name] }));
 	runner.invalidate();
-	expect(() => refresh()).toThrow("stale");
-	expect(() => registerProvider("stale", { name: "Stale" })).toThrow("stale");
-	expect(() => getProviderAuth("shared")).toThrow("stale");
-	expect(() => find("shared", "model")).toThrow("stale");
+	for (const { name, method } of captured) {
+		expect(() => registry[name], name).toThrow("stale");
+		expect(method, name).toThrow("stale");
+	}
 });
 
 it("A sequence of async registrations only wraps changed definitions", async () => {
