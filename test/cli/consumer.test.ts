@@ -1,13 +1,11 @@
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { access, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
+import { stageRelease } from "./release-fixture.ts";
 
 const exec = promisify(execFile);
-const root = fileURLToPath(new URL("../../", import.meta.url));
 const runNpm = (args: string[], cwd: string) =>
 	process.platform === "win32"
 		? exec("cmd.exe", ["/d", "/s", "/c", "npm", ...args], { cwd, timeout: 55_000 })
@@ -16,14 +14,13 @@ const runNpm = (args: string[], cwd: string) =>
 it("packs documentation and the renderer and runs an isolated npm consumer under both pi scopes", {
 	timeout: 65_000,
 }, async (test) => {
-	const cwd = await mkdtemp(join(tmpdir(), "bpi-consumer-"));
-	test.onTestFinished(() => rm(cwd, { recursive: true, force: true }));
-	const agentDir = join(cwd, "agent");
-	const consumer = join(cwd, "consumer");
+	const { cwd, temporary } = await stageRelease(test);
+	const agentDir = join(temporary, "agent");
+	const consumer = join(temporary, "consumer");
 	await mkdir(consumer);
 	const { stdout } = await runNpm(
-		["pack", "--json", "--pack-destination", process.platform === "win32" ? `"${cwd}"` : cwd],
-		root,
+		["pack", "--json", "--pack-destination", process.platform === "win32" ? `"${temporary}"` : temporary],
+		cwd,
 	);
 	const [pack]: { filename: string; files: { path: string }[] }[] = JSON.parse(stdout);
 	if (!pack) throw new Error("npm pack did not report an artifact");
@@ -90,7 +87,7 @@ it("packs documentation and the renderer and runs an isolated npm consumer under
 	await exec(
 		process.execPath,
 		[
-			join(root, "node_modules", "typescript", "bin", "tsc"),
+			join(cwd, "node_modules", "typescript", "bin", "tsc"),
 			"--ignoreConfig",
 			"--noEmit",
 			"--skipLibCheck",

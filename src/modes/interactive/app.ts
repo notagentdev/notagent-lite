@@ -17,7 +17,7 @@ import {
 import { getAgentDir, VERSION } from "../../config/index.ts";
 import type { RuntimeEvent, SessionRuntime } from "../../core/index.ts";
 import type { EditorFactory } from "../../extensions/index.ts";
-import { bindShutdownSignals } from "../../process/index.ts";
+import { bindShutdownSignals, openBrowser } from "../../process/index.ts";
 import {
 	type AnimationDemand,
 	AnimationScheduler,
@@ -403,6 +403,9 @@ export class InteractiveApp {
 				return options.hooks?.();
 			},
 			credentialsChanged: () => this.refreshProviders(),
+			changed: () => this.changed(),
+			openBrowser: options.openBrowser ?? ((url) => openBrowser(url, { platform: options.platform })),
+			copyText: clipboard,
 			previewTheme: (name) => {
 				const theme = this.themes.get(name);
 				if (theme) this.applyTheme(theme);

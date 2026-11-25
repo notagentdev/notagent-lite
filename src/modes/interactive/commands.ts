@@ -36,6 +36,9 @@ interface CommandHost {
 	copy(): Promise<void>;
 	hooks(): readonly HookDeclaration[] | undefined;
 	credentialsChanged(): void;
+	changed(): void;
+	openBrowser(url: string): Promise<boolean>;
+	copyText(text: string): Promise<void>;
 	previewTheme(name: string): void;
 	toggleThinking(hide: boolean): void;
 	signal: AbortSignal;

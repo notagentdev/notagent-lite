@@ -78,8 +78,16 @@ posixOnly("requires POSIX process groups, signals, and process semantics").suite
 		expect(result.outcome).toEqual({ kind: "timeout" });
 		const pid = Number(result.stdout.trim());
 		expect(pid).toBeGreaterThan(0);
-		const state = await execFileCaptured("ps", ["-o", "stat=", "-p", String(pid)], { cwd, maxBytes: 32 });
-		expect(state.stdout.trim()).toMatch(/^(?:Z.*)?$/);
+		// The kill was issued; the kernel may still report the process as exiting for a moment.
+		await expect
+			.poll(
+				async () => {
+					const state = await execFileCaptured("ps", ["-o", "stat=", "-p", String(pid)], { cwd, maxBytes: 32 });
+					return state.stdout.trim();
+				},
+				{ timeout: 10_000, interval: 50 },
+			)
+			.toMatch(/^(?:Z.*)?$/);
 	});
 
 	test("ends drain on an absolute deadline even if an orphan keeps writing", async () => {

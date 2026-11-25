@@ -1,15 +1,15 @@
-import { type Component, Input, Text } from "@better-pi/tui";
+import type { Component } from "@better-pi/tui";
 import type { AuthEvent, AuthPrompt, AuthType } from "@earendil-works/pi-ai";
 import type { SessionRuntime } from "../../core/index.ts";
 import type { ExtensionUIContext } from "../../extensions/index.ts";
 import {
 	createLoginSelector,
 	type DialogContext,
-	InputDialog,
 	ListSelector,
+	LoginDialog,
 	type LoginProvider,
 } from "../../ui/index.ts";
-import type { Notices } from "./notices.ts";
+import { errorText, type Notices } from "./notices.ts";
 
 interface AuthHost {
 	runtime: SessionRuntime;
@@ -19,42 +19,112 @@ interface AuthHost {
 	notices: Notices;
 	signal: AbortSignal;
 	credentialsChanged(): void;
+	changed(): void;
+	openBrowser(url: string): Promise<boolean>;
+	copyText(text: string): Promise<void>;
 }
 
-function present(event: AuthEvent, notices: Notices): void {
+function present(event: AuthEvent, dialog: LoginDialog): void {
 	switch (event.type) {
 		case "auth_url":
-			notices.show([event.url, event.instructions].filter(Boolean).join("\n"));
+			dialog.showAuth(event.url, event.instructions);
 			break;
 		case "device_code":
-			notices.show(`Open ${event.verificationUri} and enter ${event.userCode}`);
+			dialog.showDeviceCode(event.verificationUri, event.userCode);
 			break;
 		case "info":
-			notices.show(
+			dialog.showProgress(
 				[event.message, ...(event.links ?? []).map(({ url, label }) => (label ? `${label}: ${url}` : url))].join("\n"),
 			);
 			break;
 		case "progress":
-			notices.show(event.message);
+			dialog.showProgress(event.message);
 			break;
 	}
 }
 
-function secretInput(prompt: AuthPrompt, done: (value?: string) => void): Component {
-	const field = new Input();
-	field.onSubmit = done;
-	field.onEscape = () => done();
-	const label = new Text(prompt.message);
-	return {
-		handleInput: (data) => field.handleInput(data),
-		render: (width) => [
-			...label.render(width),
-			...new Text(
-				field.getValue() ? "Secret entered. Press Enter to submit." : "Enter the secret and press Enter.",
-			).render(width),
-		],
-		invalidate: () => label.invalidate(),
-	};
+async function promptUser(host: AuthHost, dialog: LoginDialog, prompt: AuthPrompt, loginSignal: AbortSignal) {
+	const signal = prompt.signal ? AbortSignal.any([loginSignal, prompt.signal]) : loginSignal;
+	signal.throwIfAborted();
+	if (prompt.type === "manual_code") {
+		const input = await dialog.requestInput(prompt.message, {
+			hint: "After signing in, paste the code or the full address your browser was redirected to.",
+			signal,
+		});
+		return input.trim();
+	}
+	if (prompt.type !== "select") {
+		return dialog.requestInput(prompt.message, {
+			placeholder: prompt.placeholder,
+			secret: prompt.type === "secret",
+			signal,
+		});
+	}
+	const value = await host.choose<string>(
+		(done) =>
+			new ListSelector(host.context(), {
+				title: prompt.message,
+				items: prompt.options,
+				label: (item) => item.label,
+				detail: (item) => item.description,
+				onSelect: (item) => done(item.id),
+				onCancel: () => {
+					dialog.cancel();
+					done();
+				},
+			}),
+		signal,
+	);
+	signal.throwIfAborted();
+	if (value === undefined) {
+		dialog.cancel();
+		throw dialog.signal.reason;
+	}
+	return value;
+}
+
+async function runLogin(host: AuthHost, id: string, name: string, type: AuthType): Promise<void> {
+	let dialog: LoginDialog | undefined;
+	let flow: Promise<void> | undefined;
+	let settled = false;
+	try {
+		await host.choose<void>((done) => {
+			const login = new LoginDialog(host.context(), {
+				providerName: name,
+				hyperlinks: true,
+				onDismiss: () => done(),
+				openBrowser: host.openBrowser,
+				copyText: host.copyText,
+				onChange: host.changed,
+			});
+			dialog = login;
+			const signal = AbortSignal.any([host.signal, login.signal]);
+			flow = Promise.resolve().then(async () => {
+				try {
+					await host.runtime.modelRuntime.login(id, type, {
+						signal,
+						prompt: (prompt) => promptUser(host, login, prompt, signal),
+						notify: (event) => {
+							if (!settled && !signal.aborted) present(event, login);
+						},
+					});
+				} catch (error) {
+					settled = true;
+					if (signal.aborted) done();
+					else login.showError(errorText(error));
+					return;
+				}
+				settled = true;
+				done();
+				host.credentialsChanged();
+				host.notices.show(`Logged in to ${name}.`);
+			});
+			return login;
+		}, host.signal);
+	} finally {
+		if (!settled) dialog?.cancel();
+		await flow;
+	}
 }
 
 export function authCommands(host: AuthHost) {
@@ -62,39 +132,6 @@ export function authCommands(host: AuthHost) {
 		host.choose<LoginProvider>((done) =>
 			createLoginSelector(host.context(), { providers, onSelect: done, onCancel: () => done() }),
 		);
-	const promptUser = async (prompt: AuthPrompt): Promise<string> => {
-		const signal = prompt.signal ? AbortSignal.any([host.signal, prompt.signal]) : host.signal;
-		signal.throwIfAborted();
-		const context = host.context();
-		const value =
-			prompt.type === "select"
-				? await host.choose<string>(
-						(done) =>
-							new ListSelector(context, {
-								title: prompt.message,
-								items: prompt.options,
-								label: (item) => item.label,
-								detail: (item) => item.description,
-								onSelect: (item) => done(item.id),
-								onCancel: () => done(),
-							}),
-						signal,
-					)
-				: prompt.type === "secret"
-					? await host.choose<string>((done) => secretInput(prompt, done), signal)
-					: await host.choose<string>(
-							(done) =>
-								new InputDialog(context, {
-									title: prompt.message,
-									placeholder: prompt.placeholder,
-									signal,
-									onDone: done,
-								}),
-						);
-		signal.throwIfAborted();
-		if (value === undefined) throw new Error("Login cancelled");
-		return value;
-	};
 	return {
 		async login(args: string) {
 			const models = host.runtime.modelRuntime;
@@ -131,13 +168,7 @@ export function authCommands(host: AuthHost) {
 								}),
 						);
 			if (!type) return;
-			await models.login(id, type, {
-				signal: host.signal,
-				prompt: promptUser,
-				notify: (event) => present(event, host.notices),
-			});
-			host.credentialsChanged();
-			host.notices.show(`Logged in to ${provider.name}.`);
+			await runLogin(host, id, provider.name, type);
 		},
 		async logout(args: string) {
 			const models = host.runtime.modelRuntime;

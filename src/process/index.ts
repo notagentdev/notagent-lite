@@ -3,6 +3,7 @@ import { PassThrough } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { type ProcessHost, processHost, terminateTree } from "./terminate.ts";
 
+export { InvalidBrowserUrlError, openBrowser } from "./open-browser.ts";
 export { type ProcessHost, processHost, type SpawnProcess } from "./terminate.ts";
 
 export interface SpawnOwnedOptions {

@@ -1,5 +1,7 @@
+import { createInterface } from "node:readline/promises";
 import { type Readable, Writable } from "node:stream";
 import type { OutputWriter } from "../modes/index.ts";
+import { openBrowser } from "../process/index.ts";
 import { parseArgs } from "./args.ts";
 import type { MainOptions } from "./main.ts";
 
@@ -185,8 +187,7 @@ async function runAuth(
 				return 0;
 			}
 			if (action === "login") {
-				await loginProvider(provider, runtime, apiKeyLogin, options);
-				return 0;
+				return await loginProvider(provider, runtime, apiKeyLogin, flags.includes("--no-browser"), options);
 			}
 			const resolveAuth = () => (model ? runtime.getAuth(model, { signal }) : runtime.getAuth(provider, { signal }));
 			if (action === "print-api-key") {
@@ -219,38 +220,81 @@ async function runAuth(
 	}
 }
 
+async function readLoginInput(
+	stdin: Readable,
+	output: Writable,
+	message: string,
+	signal: AbortSignal,
+	interrupt: () => void,
+): Promise<string> {
+	signal.throwIfAborted();
+	const reader = createInterface({ input: stdin, output, terminal: true });
+	const closed = Promise.withResolvers<never>();
+	reader
+		.once("SIGINT", interrupt)
+		.once("close", () => closed.reject(new Error("Login input closed.")))
+		.once("error", closed.reject);
+	try {
+		return await Promise.race([reader.question(message, { signal }), closed.promise]);
+	} finally {
+		reader.close();
+	}
+}
+
 async function loginProvider(
 	provider: string,
 	runtime: import("../models/index.ts").ModelRuntime,
 	apiKey: boolean,
+	noBrowser: boolean,
 	options: SubcommandOptions,
-): Promise<void> {
-	const { stdin, stdinIsTTY, stderr, signal, report } = options;
-	if (!stdinIsTTY) throw new Error("Auth login requires an interactive terminal.");
-	const { ask } = await import("./session.ts");
+): Promise<number> {
+	const { stdin, stdinIsTTY, stderr, report, platform, env } = options;
+	const interrupt = new AbortController();
+	const signal = AbortSignal.any([options.signal, interrupt.signal]);
+	let active = true;
+	const launch = async (url: string) => {
+		if (noBrowser || signal.aborted) return;
+		const started = await openBrowser(url, { platform, env }).catch(() => false);
+		if (!started && active && !signal.aborted) report("Could not start a browser. Please open the URL yourself.");
+	};
 	const auth = runtime.getProvider(provider)?.auth;
-	await runtime.login(provider, apiKey || !auth?.oauth ? "api_key" : "oauth", {
-		signal,
-		async prompt(prompt) {
-			const promptSignal = prompt.signal ? AbortSignal.any([signal, prompt.signal]) : signal;
-			if (prompt.type === "secret") {
-				stderr.write(`${prompt.message} `);
-				const muted = new Writable({ write: (...[, , done]) => done() });
-				try {
-					return await ask({ stdin, stdout: muted }, " ", promptSignal);
-				} finally {
-					stderr.write("\n");
-					muted.end();
+	try {
+		await runtime.login(provider, apiKey || !auth?.oauth ? "api_key" : "oauth", {
+			signal,
+			async prompt(prompt) {
+				if (!stdinIsTTY) throw new Error("Auth login input requires an interactive terminal.");
+				const promptSignal = prompt.signal ? AbortSignal.any([signal, prompt.signal]) : signal;
+				const cancel = () => interrupt.abort(new Error("Received SIGINT."));
+				if (prompt.type === "secret") {
+					stderr.write(`${prompt.message} `);
+					const muted = new Writable({ write: (...[, , done]) => done() });
+					try {
+						return await readLoginInput(stdin, muted, " ", promptSignal, cancel);
+					} finally {
+						stderr.write("\n");
+						muted.end();
+					}
 				}
-			}
-			const choices =
-				prompt.type === "select" ? ` (${prompt.options.map(({ id, label }) => `${id}: ${label}`).join(", ")})` : "";
-			return ask({ stdin, stdout: stderr }, `${prompt.message}${choices} `, promptSignal);
-		},
-		notify(event) {
-			if (event.type === "auth_url") report(event.instructions ? `${event.instructions}\n${event.url}` : event.url);
-			else if (event.type === "device_code") report(`Open ${event.verificationUri} and enter ${event.userCode}.`);
-			else report(event.message);
-		},
-	});
+				const choices =
+					prompt.type === "select" ? ` (${prompt.options.map(({ id, label }) => `${id}: ${label}`).join(", ")})` : "";
+				return readLoginInput(stdin, stderr, `${prompt.message}${choices} `, promptSignal, cancel);
+			},
+			notify(event) {
+				if (signal.aborted) return;
+				if (event.type === "auth_url") {
+					report(event.instructions ? `${event.instructions}\n${event.url}` : event.url);
+					void launch(event.url);
+				} else if (event.type === "device_code") {
+					report(`Open ${event.verificationUri} and enter ${event.userCode}.`);
+					void launch(event.verificationUri);
+				} else report(event.message);
+			},
+		});
+		return 0;
+	} catch (error) {
+		if (interrupt.signal.aborted) return 130;
+		throw error;
+	} finally {
+		active = false;
+	}
 }

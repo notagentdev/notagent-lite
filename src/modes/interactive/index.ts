@@ -24,6 +24,7 @@ export interface InteractiveModeOptions {
 	startupEvents?: readonly RuntimeEvent[];
 	keybindingsPath?: string;
 	readKeybindings?: () => unknown;
+	openBrowser?: (url: string) => Promise<boolean>;
 	copyText?: (text: string) => Promise<void>;
 	pasteImage?: () => Promise<ImageContent | undefined>;
 	workspaceInFooter?: boolean;

@@ -34,7 +34,7 @@ export class RecordingTerminal extends TestTerminal {
 	}
 }
 
-export async function start(runtime: SessionRuntime, options: InteractiveModeOptions = {}) {
+export async function start(runtime: SessionRuntime, options: InteractiveModeOptions = {}, waitTimeoutMs?: number) {
 	const terminal = options.terminal instanceof RecordingTerminal ? options.terminal : new RecordingTerminal();
 	terminal.columns = 110;
 	const app = new InteractiveApp(runtime, { terminal, readKeybindings: () => undefined, ...options });
@@ -50,10 +50,12 @@ export async function start(runtime: SessionRuntime, options: InteractiveModeOpt
 				if (typeof text === "string") expect(screen()).toContain(text);
 				else expect(screen()).toMatch(text);
 			},
-			{ timeout: 3000 },
+			{ timeout: waitTimeoutMs ?? 3000 },
 		);
-	await vi.waitFor(() => expect(terminal.output).toContain("start"));
-	if (options.trust?.decision !== "undecided") await vi.waitFor(() => expect(app.isAcceptingInput).toBe(true));
+	const startupWait = waitTimeoutMs === undefined ? undefined : { timeout: waitTimeoutMs };
+	await vi.waitFor(() => expect(terminal.output).toContain("start"), startupWait);
+	if (options.trust?.decision !== "undecided")
+		await vi.waitFor(() => expect(app.isAcceptingInput).toBe(true), startupWait);
 	return {
 		terminal,
 		app,

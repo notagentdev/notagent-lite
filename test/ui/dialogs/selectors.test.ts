@@ -231,19 +231,17 @@ describe("login dialog", () => {
 			onCancel: () => undefined,
 		});
 		dialog.showAuth("https://example.com/auth", "Paste the code shown after login.");
-		const code = dialog.requestInput("Authorization code:", "abc123");
+		const code = dialog.requestInput("Authorization code:", { placeholder: "abc123" });
 		typeText(dialog, " xyz ");
 		dialog.handleInput(KEY.enter);
-		await expect(code).resolves.toBe("xyz");
+		await expect(code).resolves.toBe(" xyz ");
 		dialog.showProgress("Exchanging code…");
-		expect(frame(dialog.render(60)).slice(2, 11)).toEqual([
+		expect(frame(dialog.render(60)).slice(2, 9)).toEqual([
 			" Log in to Anthropic",
 			"",
 			" Open this URL in your browser:",
 			" https://example.com/auth",
 			" Paste the code shown after login.",
-			" Authorization code:",
-			" ✓ submitted",
 			" Exchanging code…",
 			"",
 		]);
