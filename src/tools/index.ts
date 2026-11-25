@@ -1,0 +1,155 @@
+import { createBashTool, createBashToolDefinition } from "./bash.ts";
+import { createEditTool, createEditToolDefinition } from "./edit.ts";
+import { createFindTool, createFindToolDefinition } from "./find.ts";
+import { createGrepTool, createGrepToolDefinition } from "./grep.ts";
+import { createLsTool, createLsToolDefinition } from "./ls.ts";
+import { createPowerShellTool, createPowerShellToolDefinition } from "./powershell.ts";
+import { createReadTool, createReadToolDefinition } from "./read.ts";
+import type { ShellBackend } from "./shell/index.ts";
+import type { ShellDefinition, ShellToolOptions } from "./shell/tool.ts";
+import type { Tool, ToolDef, ToolName, ToolsOptions } from "./types.ts";
+import { createWriteTool, createWriteToolDefinition } from "./write.ts";
+
+export * from "./bash.ts";
+export * from "./edit.ts";
+export * from "./find.ts";
+export { withFileMutationQueue } from "./fs/mutation.ts";
+export * from "./grep.ts";
+export * from "./ls.ts";
+export {
+	DEFAULT_MAX_BYTES,
+	DEFAULT_MAX_LINES,
+	formatSize,
+	type TruncationOptions,
+	type TruncationResult,
+	truncateHead,
+	truncateLine,
+	truncateTail,
+} from "./output/index.ts";
+export * from "./powershell.ts";
+export * from "./read.ts";
+export type { Tool, ToolDef, ToolName, ToolsOptions } from "./types.ts";
+export * from "./write.ts";
+
+type BackendSelection = Pick<ShellBackend, "dialect">;
+export const readOnlyToolNames = ["read", "grep", "find", "ls"] as const;
+export const allToolNames: ReadonlySet<ToolName> = new Set([
+	"read",
+	"bash",
+	"powershell",
+	"edit",
+	"write",
+	"grep",
+	"find",
+	"ls",
+]);
+
+export function getDefaultToolNames(backend?: BackendSelection): readonly ToolName[] {
+	const shell = backend
+		? backend.dialect === "bash"
+			? "bash"
+			: "powershell"
+		: process.platform === "win32"
+			? "powershell"
+			: "bash";
+	return ["read", shell, "edit", "write"];
+}
+
+export function getBuiltInToolNames(backend?: BackendSelection): readonly ToolName[] {
+	return [...getDefaultToolNames(backend), "grep", "find", "ls"];
+}
+
+export const defaultToolNames = getDefaultToolNames();
+export const builtInToolNames = getBuiltInToolNames();
+
+function shellDefinition(
+	cwd: string,
+	options: ShellToolOptions,
+	createDefinition: typeof createBashToolDefinition,
+	createWrapper: typeof createBashTool,
+): ToolDef {
+	const wrapper = createWrapper(cwd, options);
+	let pending: Promise<ShellDefinition> | undefined;
+	return {
+		...wrapper,
+		async execute(...args: Parameters<ShellDefinition["execute"]>) {
+			pending ??= Promise.resolve(createDefinition(cwd, options));
+			return (await pending).execute(...args);
+		},
+	};
+}
+
+type Factory<Result> = (cwd: string, options?: ToolsOptions, backend?: ShellBackend) => Result;
+const definitions: Record<ToolName, Factory<ToolDef>> = {
+	read: (cwd, options) => createReadToolDefinition(cwd, options?.read),
+	bash: (cwd, options, backend) =>
+		shellDefinition(cwd, { ...options?.bash, backend }, createBashToolDefinition, createBashTool),
+	powershell: (cwd, options, backend) =>
+		shellDefinition(cwd, { ...options?.powershell, backend }, createPowerShellToolDefinition, createPowerShellTool),
+	edit: (cwd, options) => createEditToolDefinition(cwd, options?.edit),
+	write: (cwd, options) => createWriteToolDefinition(cwd, options?.write),
+	grep: (cwd, options) => createGrepToolDefinition(cwd, options?.grep),
+	find: (cwd, options) => createFindToolDefinition(cwd, options?.find),
+	ls: (cwd, options) => createLsToolDefinition(cwd, options?.ls),
+};
+
+const tools: Record<ToolName, Factory<Tool>> = {
+	read: (cwd, options) => createReadTool(cwd, options?.read),
+	bash: (cwd, options, backend) => createBashTool(cwd, { ...options?.bash, backend }),
+	powershell: (cwd, options, backend) => createPowerShellTool(cwd, { ...options?.powershell, backend }),
+	edit: (cwd, options) => createEditTool(cwd, options?.edit),
+	write: (cwd, options) => createWriteTool(cwd, options?.write),
+	grep: (cwd, options) => createGrepTool(cwd, options?.grep),
+	find: (cwd, options) => createFindTool(cwd, options?.find),
+	ls: (cwd, options) => createLsTool(cwd, options?.ls),
+};
+
+export function createToolDefinition(name: ToolName, cwd: string, options?: ToolsOptions): ToolDef {
+	const create = Object.hasOwn(definitions, name) ? definitions[name] : undefined;
+	if (!create) throw new Error(`Unknown tool name: ${name}`);
+	return create(cwd, options);
+}
+
+export function createTool(name: ToolName, cwd: string, options?: ToolsOptions): Tool {
+	const create = Object.hasOwn(tools, name) ? tools[name] : undefined;
+	if (!create) throw new Error(`Unknown tool name: ${name}`);
+	return create(cwd, options);
+}
+
+export function createCodingToolDefinitions(cwd: string, options?: ToolsOptions, backend?: ShellBackend): ToolDef[] {
+	return getDefaultToolNames(backend).map((name) => definitions[name](cwd, options, backend));
+}
+
+export function createCodingTools(cwd: string, options?: ToolsOptions, backend?: ShellBackend): Tool[] {
+	return getDefaultToolNames(backend).map((name) => tools[name](cwd, options, backend));
+}
+
+export function createReadOnlyToolDefinitions(cwd: string, options?: ToolsOptions): ToolDef[] {
+	return readOnlyToolNames.map((name) => definitions[name](cwd, options));
+}
+
+export function createReadOnlyTools(cwd: string, options?: ToolsOptions): Tool[] {
+	return readOnlyToolNames.map((name) => tools[name](cwd, options));
+}
+
+function createAll<Result>(factories: Record<ToolName, Factory<Result>>, cwd: string, options?: ToolsOptions) {
+	const create = (name: ToolName) => factories[name](cwd, options);
+	return {
+		read: create("read"),
+		bash: create("bash"),
+		powershell: create("powershell"),
+		edit: create("edit"),
+		write: create("write"),
+		grep: create("grep"),
+		find: create("find"),
+		ls: create("ls"),
+	};
+}
+
+export function createAllToolDefinitions(cwd: string, options?: ToolsOptions): Record<ToolName, ToolDef> {
+	return createAll(definitions, cwd, options);
+}
+
+export function createAllTools(cwd: string, options?: ToolsOptions): Record<ToolName, Tool> {
+	return createAll(tools, cwd, options);
+}
