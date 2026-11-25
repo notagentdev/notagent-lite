@@ -335,7 +335,7 @@ function messageRenderer(BoxComponent: typeof Box, TextComponent: typeof Text) {
 		// Command to send status messages
 		pi.registerCommand("status", {
 			description: "Send a status message (usage: /status [warn|error] message)",
-			handler: async (args, _ctx) => {
+			handler: async (args, ctx) => {
 				const parts = args.trim().split(/\s+/);
 				let level = "info";
 				let content = args.trim();

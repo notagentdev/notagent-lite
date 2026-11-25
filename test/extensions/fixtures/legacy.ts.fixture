@@ -1,0 +1,34 @@
+import { defineTool } from "@mariozechner/pi-coding-agent";
+import { StringEnum, Type as AiType } from "@mariozechner/pi-ai";
+import { Type } from "@sinclair/typebox";
+import { Compile } from "@sinclair/typebox/compile";
+import { Value } from "@sinclair/typebox/value";
+import { Type as CurrentType } from "typebox";
+import * as oldModels from "@mariozechner/pi-ai/models";
+import * as newModels from "@earendil-works/pi-ai/models";
+import * as oldOauth from "@mariozechner/pi-ai/oauth";
+import * as newOauth from "@earendil-works/pi-ai/oauth";
+import * as oldProviders from "@mariozechner/pi-ai/providers/all";
+import * as newProviders from "@earendil-works/pi-ai/providers/all";
+import * as oldAgentCore from "@mariozechner/pi-agent-core";
+import * as newAgentCore from "@earendil-works/pi-agent-core";
+
+export default function (pi) {
+	const parameters = Type.Object({ choice: StringEnum(["a", "b"]) });
+	pi.registerTool(defineTool({
+		name: "legacy",
+		label: "Legacy aliases",
+		description: "Checks compatibility module identity",
+		parameters,
+		async execute() {
+			return {
+				content: [{ type: "text", text: "legacy" }],
+				details: {
+					Type, Compile, Value,
+					shared: Type === AiType && Type === CurrentType && oldModels === newModels &&
+						oldOauth === newOauth && oldProviders === newProviders && oldAgentCore === newAgentCore,
+				},
+			};
+		},
+	}));
+}

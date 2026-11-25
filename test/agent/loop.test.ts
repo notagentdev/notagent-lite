@@ -456,6 +456,27 @@ describe("runLoop", () => {
 		expect(executionEnd?.result.structuredContent).toBeUndefined();
 	});
 
+	it("lets an after-tool override clear a field by naming it, and keeps every field it does not name", async () => {
+		const usage = fauxAssistantMessage("usage source").usage;
+		const execute = vi.fn<ExecutableTool["execute"]>(async () => ({
+			...result("original"),
+			details: { original: true },
+			structuredContent: { original: true },
+			usage,
+		}));
+		const { run, events } = setup([toolTurn(call("echo"))], [tool("echo", execute)]);
+		const outcome = await run({
+			afterToolCall: () => ({ details: undefined, usage: undefined, structuredContent: null, terminate: true }),
+		});
+		expect(outcome.status).toBe("completed");
+		const message = toolMessages(outcome.messages)[0];
+		expect(message?.content).toEqual(result("original").content);
+		expect(message?.details).toBeUndefined();
+		expect(message?.usage).toBeUndefined();
+		const executionEnd = events.find((event) => event.type === "tool_execution_end");
+		expect(executionEnd?.result.structuredContent).toBeNull();
+	});
+
 	it("records policy exceptions as error results and only applies after-tool policy to executed calls", async () => {
 		const execute = vi.fn<ExecutableTool["execute"]>(async () => result("executed"));
 		const { run } = setup([toolTurn(call("echo", "before"), call("echo", "after")), stop()], [tool("echo", execute)]);

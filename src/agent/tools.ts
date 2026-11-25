@@ -43,16 +43,10 @@ function aborted(): ToolResult {
 }
 
 function applyOverrides(result: ToolResult, overrides: AfterToolCallResult): ToolResult {
-	const updated = {
-		...result,
-		content: overrides.content ?? result.content,
-		details: overrides.details === undefined ? result.details : overrides.details,
-		isError: overrides.isError ?? result.isError,
-		usage: overrides.usage ?? result.usage,
-		terminate: overrides.terminate ?? result.terminate,
-	};
-	if (overrides.structuredContent !== undefined) updated.structuredContent = overrides.structuredContent;
-	else if (overrides.content !== undefined) delete updated.structuredContent;
+	// A key that is present replaces the value, also with undefined or null: that is how a hook clears a field.
+	const updated = { ...result, ...overrides, content: overrides.content ?? result.content };
+	// Structured content describes the content it came with; replaced content without its own invalidates it.
+	if (overrides.content !== undefined && !("structuredContent" in overrides)) delete updated.structuredContent;
 	return updated;
 }
 

@@ -68,12 +68,12 @@ import type {
 	ExecResult,
 } from "../core/types.ts";
 import type {
-	ModelRegistry,
+	ModelRegistryContract as ModelRegistry,
 	ModelRoute,
 	ModelRouteRequest,
 	ScopedModel,
 	VirtualModelDefinition,
-} from "../models/types.ts";
+} from "../models/index.ts";
 import type {
 	BuildSystemPromptOptions,
 	NormalizedBuildSystemPromptOptions,
@@ -1536,7 +1536,6 @@ export interface ResolvedCommand extends RegisteredCommand {
 // ============================================================================
 
 /** Handler function type for events */
-// biome-ignore lint/suspicious/noConfusingVoidType: void allows bare return statements
 export type ExtensionHandler<E, R = undefined> = (event: E, ctx: ExtensionContext) => Promise<R | void> | R | void;
 
 /**
@@ -2221,7 +2220,7 @@ export interface ExtensionCommandContextActions {
 
 /**
  * Full runtime = state + actions.
- * Created by loader with throwing action stubs, completed by runner.initialize().
+ * Created by the loader; its actions throw until runner.initialize() binds them.
  */
 export interface ExtensionRuntime extends ExtensionRuntimeState, ExtensionActions {}
 
@@ -2249,7 +2248,7 @@ export interface LoadExtensionsResult {
 	extensions: Extension[];
 	errors: Array<{ path: string; error: string }>;
 	warnings?: Array<{ path: string; warning: string }>;
-	/** Shared runtime - actions are throwing stubs until runner.initialize() */
+	/** Shared runtime - its actions throw until runner.initialize() binds them. */
 	runtime: ExtensionRuntime;
 }
 
