@@ -2,7 +2,59 @@ export { CustomEditor, PROMPT_GLYPH, scrollBorder } from "./chrome/custom-editor
 export { Footer, type FooterPrompt, type FooterState, type FooterUsage } from "./chrome/footer.ts";
 export { PendingMessages, type PendingMessagesState } from "./chrome/pending-messages.ts";
 export { StartupHeader, type StartupInfo } from "./chrome/startup-header.ts";
+export {
+	type ChatCommand,
+	CombinedProvider,
+	type CommandSource,
+	FileReferenceProvider,
+	type FileSearch,
+	SlashCommandProvider,
+} from "./dialogs/autocomplete.ts";
+export { type DialogContext, keyHint, rawKeyHint, typedText } from "./dialogs/dialog-kit.ts";
+export { DialogOutcome, type DialogOutcomeOptions, type DialogTimeout } from "./dialogs/dialog-outcome.ts";
+export { EditorDialog, type EditorDialogOptions, type ExternalEditResult } from "./dialogs/editor-dialog.ts";
+export { InputDialog, type InputDialogOptions } from "./dialogs/input-dialog.ts";
+export { ListSelector, type ListSelectorOptions } from "./dialogs/list-selector.ts";
+export { LoginDialog, type LoginDialogOptions } from "./dialogs/login-dialog.ts";
+export { type ModelOption, ModelSelector, type ModelSelectorOptions } from "./dialogs/model-selector.ts";
+export { ScrollList, type ScrollListStats } from "./dialogs/scroll-list.ts";
+export {
+	type ConfirmDialogOptions,
+	createConfirmDialog,
+	SelectDialog,
+	type SelectDialogOptions,
+} from "./dialogs/select-dialog.ts";
+export { formatAge, SessionSelector, type SessionSelectorOptions } from "./dialogs/session-selector.ts";
+export { type SettingDefinition, SettingsSelector, type SettingsSelectorOptions } from "./dialogs/settings-selector.ts";
+export {
+	createLoginSelector,
+	createThemeSelector,
+	createThinkingSelector,
+	createTrustPrompt,
+	createUserMessageSelector,
+	type ForkCandidate,
+	type LoginProvider,
+	type LoginSelectorOptions,
+	type ThemeSelectorOptions,
+	type ThinkingSelectorOptions,
+	type TrustChoice,
+	type TrustPromptOptions,
+	type UserMessageSelectorOptions,
+} from "./dialogs/simple-selectors.ts";
+export { layoutTree, TREE_FILTERS, type TreeFilter, type TreeRow } from "./dialogs/tree-model.ts";
+export { TreeSelector, type TreeSelectorOptions } from "./dialogs/tree-selector.ts";
 export { diffInfoLine, renderDiffRows, washedAddedRow } from "./diff/diff.ts";
+export {
+	AppKeybindingsManager,
+	type AppKeybindingsOptions,
+	appKeybindingDefinitions,
+	isKeyId,
+	type KeybindingPlatform,
+	keybindingDefinitions,
+	type ParsedKeybindings,
+	parseKeybindingsConfig,
+	usesWindowsKeybindings,
+} from "./keybindings.ts";
 export { ChatMarkdown, type MarkdownStats, type MarkdownStyle } from "./markdown/chat-markdown.ts";
 export { formatJsonAnswer, normalizeHeadings } from "./markdown/transform.ts";
 export { BorderedLoader } from "./shared/bordered-loader.ts";
