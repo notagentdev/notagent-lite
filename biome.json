@@ -1,23 +1,47 @@
 {
 	"$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
+	"vcs": {
+		"enabled": true,
+		"clientKind": "git",
+		"useIgnoreFile": true
+	},
 	"linter": {
 		"enabled": true,
 		"rules": {
-			"recommended": true,
+			"preset": "recommended",
+			"correctness": {
+				"noUnusedImports": "error",
+				"noUnusedVariables": "error",
+				"noUnusedFunctionParameters": "off"
+			},
 			"style": {
-				"useConst": "error"
+				"useConst": "error",
+				"noNonNullAssertion": "error"
 			},
 			"suspicious": {
+				"noExplicitAny": "error",
 				"noControlCharactersInRegex": "off"
 			}
 		}
 	},
+	"overrides": [
+		{
+			"includes": ["src/**/types.ts"],
+			"linter": {
+				"rules": {
+					"suspicious": {
+						"noExplicitAny": "off"
+					}
+				}
+			}
+		}
+	],
 	"formatter": {
 		"enabled": true,
 		"indentStyle": "tab",
 		"lineWidth": 120
 	},
 	"files": {
-		"includes": ["src/**/*.ts", "test/**/*.ts", "*.json", "*.ts"]
+		"includes": ["src/**/*.ts", "test/**/*.ts", "*.json", "*.ts", "!!referenz"]
 	}
 }

@@ -1,0 +1,35 @@
+{
+	"name": "@better-pi/tui",
+	"version": "1.6.0",
+	"description": "Terminal UI library with differential rendering. A patched fork of @earendil-works/pi-tui 1.6.0 (MIT, Mario Zechner); the fixes are listed in PATCHES.md.",
+	"license": "MIT",
+	"type": "module",
+	"main": "dist/index.js",
+	"types": "dist/index.d.ts",
+	"files": [
+		"dist/**/*",
+		"native/win32/prebuilds/**/*.node",
+		"native/darwin/prebuilds/**/*.node",
+		"native/linux/prebuilds/**/*.node",
+		"README.md",
+		"PATCHES.md",
+		"LICENSE"
+	],
+	"engines": {
+		"node": ">=22.19.0"
+	},
+	"scripts": {
+		"build": "tsc -p tsconfig.build.json",
+		"typecheck": "tsc -p tsconfig.json",
+		"test": "node --test --test-reporter=dot --test-reporter-destination=stdout test/*.test.ts"
+	},
+	"dependencies": {
+		"get-east-asian-width": "1.6.0",
+		"marked": "18.0.11",
+		"marked-cjk-friendly": "0.1.2"
+	},
+	"devDependencies": {
+		"@xterm/headless": "5.5.0",
+		"chalk": "6.0.0"
+	}
+}
