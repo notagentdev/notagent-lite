@@ -108,7 +108,7 @@ export function createOutputChannel(
 		try {
 			await Promise.race([
 				drained(),
-				new Promise<never>((_, reject) => {
+				new Promise<never>((resolve, reject) => {
 					timer = setTimeout(
 						() => reject(new Error(`Timed out draining output after ${drainTimeoutMs} ms.`)),
 						drainTimeoutMs,
