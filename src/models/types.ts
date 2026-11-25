@@ -393,20 +393,21 @@ export interface InitialModelResult {
 }
 
 export interface CreateModelRuntimeOptions {
-	/** Credential storage. Defaults to the file at authPath. */
+	/** Injected credential store. Defaults to an in-memory store. */
 	credentials?: CredentialStore;
-	authPath?: string;
+	/** Directory containing models.json when modelsPath is omitted. */
+	agentDir?: string;
+	/** Explicit models.json path. Null disables loading user models. */
 	modelsPath?: string | null;
+	/** Injected catalog store. */
 	modelsStore?: ModelsStore;
-	modelsStorePath?: string;
 	/** Allow create() to refresh model catalogs over the network. Defaults to false. */
 	allowModelNetwork?: boolean;
-	/** Timeout for the create-time network model refresh. */
+	/** Timeout for the create-time model refresh. */
 	modelRefreshTimeoutMs?: number;
-	catalogBaseUrl?: string;
 	/** Optional caller cancellation for initial cache restoration and availability checks. */
 	signal?: AbortSignal;
-	/** Skip initial catalog and availability refresh. Static models remain available. */
+	/** Refresh catalogs and availability at startup. Defaults to the value of allowModelNetwork. */
 	refreshOnCreate?: boolean;
 }
 
