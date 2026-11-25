@@ -55,11 +55,17 @@ export async function resolveToolPath(
 		return literal;
 	}
 	checkAbort(signal);
-	const seen = new Set([literal]);
-	let destination = literal;
+	const destination = literalPath(expand(input.startsWith("@") ? input.slice(1) : input), cwd);
+	if (create) return destination;
+	if (destination !== literal) {
+		const found = await exists(destination);
+		checkAbort(signal);
+		if (found) return destination;
+	}
+	const seen = new Set([literal, destination]);
+	const matches: string[] = [];
 	for (const spelling of [input, input.replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, " ")]) {
 		const expanded = expand(spelling.startsWith("@") ? spelling.slice(1) : spelling);
-		if (spelling === input && expanded !== input) destination = literalPath(expanded, cwd);
 		const curly = expanded.replaceAll("'", "\u2019");
 		for (const candidate of [
 			expanded,
@@ -74,10 +80,13 @@ export async function resolveToolPath(
 			seen.add(absolute);
 			const found = await exists(absolute);
 			checkAbort(signal);
-			if (found) return absolute;
+			if (found) {
+				matches.push(absolute);
+				if (matches.length > 1) throw new Error(`Ambiguous path ${input}. Use an exact filename.`);
+			}
 		}
 	}
-	return create ? destination : literal;
+	return matches[0] ?? literal;
 }
 
 export function slashPath(path: string): string {

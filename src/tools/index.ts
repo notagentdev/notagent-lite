@@ -13,7 +13,8 @@ import { createWriteTool, createWriteToolDefinition } from "./write.ts";
 export * from "./bash.ts";
 export * from "./edit.ts";
 export * from "./find.ts";
-export { withFileMutationQueue } from "./fs/mutation.ts";
+export { createMutationCoordinator, type MutationCoordinator, withFileMutationQueue } from "./fs/mutation.ts";
+export { resolveSearchBackend, type SearchBackend, type SearchDiscoveryOptions } from "./fs/ripgrep.ts";
 export * from "./grep.ts";
 export * from "./ls.ts";
 export {
@@ -28,7 +29,9 @@ export {
 } from "./output/index.ts";
 export * from "./powershell.ts";
 export * from "./read.ts";
-export type { Tool, ToolDef, ToolName, ToolsOptions } from "./types.ts";
+export * from "./shell/index.ts";
+export type { ShellDefinition, ShellOperationsOptions, ShellToolOptions } from "./shell/tool.ts";
+export type { BashExecutionResult, Tool, ToolDef, ToolName, ToolsOptions } from "./types.ts";
 export * from "./write.ts";
 
 type BackendSelection = Pick<ShellBackend, "dialect">;
@@ -83,23 +86,34 @@ type Factory<Result> = (cwd: string, options?: ToolsOptions, backend?: ShellBack
 const definitions: Record<ToolName, Factory<ToolDef>> = {
 	read: (cwd, options) => createReadToolDefinition(cwd, options?.read),
 	bash: (cwd, options, backend) =>
-		shellDefinition(cwd, { ...options?.bash, backend }, createBashToolDefinition, createBashTool),
+		shellDefinition(
+			cwd,
+			{ agentDir: options?.agentDir, ...options?.bash, backend },
+			createBashToolDefinition,
+			createBashTool,
+		),
 	powershell: (cwd, options, backend) =>
-		shellDefinition(cwd, { ...options?.powershell, backend }, createPowerShellToolDefinition, createPowerShellTool),
-	edit: (cwd, options) => createEditToolDefinition(cwd, options?.edit),
-	write: (cwd, options) => createWriteToolDefinition(cwd, options?.write),
-	grep: (cwd, options) => createGrepToolDefinition(cwd, options?.grep),
+		shellDefinition(
+			cwd,
+			{ agentDir: options?.agentDir, ...options?.powershell, backend },
+			createPowerShellToolDefinition,
+			createPowerShellTool,
+		),
+	edit: (cwd, options) => createEditToolDefinition(cwd, { mutations: options?.mutations, ...options?.edit }),
+	write: (cwd, options) => createWriteToolDefinition(cwd, { mutations: options?.mutations, ...options?.write }),
+	grep: (cwd, options) => createGrepToolDefinition(cwd, { searchBackend: options?.searchBackend, ...options?.grep }),
 	find: (cwd, options) => createFindToolDefinition(cwd, options?.find),
 	ls: (cwd, options) => createLsToolDefinition(cwd, options?.ls),
 };
 
 const tools: Record<ToolName, Factory<Tool>> = {
 	read: (cwd, options) => createReadTool(cwd, options?.read),
-	bash: (cwd, options, backend) => createBashTool(cwd, { ...options?.bash, backend }),
-	powershell: (cwd, options, backend) => createPowerShellTool(cwd, { ...options?.powershell, backend }),
-	edit: (cwd, options) => createEditTool(cwd, options?.edit),
-	write: (cwd, options) => createWriteTool(cwd, options?.write),
-	grep: (cwd, options) => createGrepTool(cwd, options?.grep),
+	bash: (cwd, options, backend) => createBashTool(cwd, { agentDir: options?.agentDir, ...options?.bash, backend }),
+	powershell: (cwd, options, backend) =>
+		createPowerShellTool(cwd, { agentDir: options?.agentDir, ...options?.powershell, backend }),
+	edit: (cwd, options) => createEditTool(cwd, { mutations: options?.mutations, ...options?.edit }),
+	write: (cwd, options) => createWriteTool(cwd, { mutations: options?.mutations, ...options?.write }),
+	grep: (cwd, options) => createGrepTool(cwd, { searchBackend: options?.searchBackend, ...options?.grep }),
 	find: (cwd, options) => createFindTool(cwd, options?.find),
 	ls: (cwd, options) => createLsTool(cwd, options?.ls),
 };

@@ -61,6 +61,7 @@ interface WalkEntry {
 	entry: Dirent;
 }
 
+/** Depth-first traversal in the filesystem’s directory enumeration order. */
 export async function* walkFiles(root: string, signal?: AbortSignal): AsyncGenerator<WalkEntry> {
 	checkAbort(signal);
 	const canonical = await realpath(root);
@@ -70,16 +71,9 @@ export async function* walkFiles(root: string, signal?: AbortSignal): AsyncGener
 	async function* visit(directory: string, scopes: IgnoreScope[]): AsyncGenerator<WalkEntry> {
 		const rules = await rulesAt(directory, signal);
 		const active = rules ? [...scopes, rules] : scopes;
-		const entries: { key: Buffer; entry: Dirent }[] = [];
 		for await (const entry of directoryEntries(directory, signal)) {
 			if (++visited > MAX_WALK_ENTRIES) throw new Error(`Directory walk limit reached (${MAX_WALK_ENTRIES} entries)`);
-			if (entry.name !== ".git") {
-				entries.push({ key: Buffer.from(entry.name), entry });
-			}
-		}
-		entries.sort((a, b) => Buffer.compare(a.key, b.key));
-		for (const { entry } of entries) {
-			checkAbort(signal);
+			if (entry.name === ".git") continue;
 			const path = join(directory, entry.name);
 			let ignored = false;
 			for (const { root: scopeRoot, rules } of active) {

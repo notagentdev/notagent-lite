@@ -1,6 +1,8 @@
 import { readFile, unlink } from "node:fs/promises";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { createBashTool, createBashToolDefinition, createLocalBashOperations } from "../../src/tools/bash.ts";
+import { resolveShellBackend } from "../../src/tools/shell/index.ts";
 
 const cwd = process.cwd();
 
@@ -88,4 +90,48 @@ test("delegates to extension operations with a spawn hook, prefix and streamed c
 		output: "remote output",
 		exit_code: 0,
 	});
+});
+
+test.skipIf(process.platform === "win32")(
+	"The shell tool reports incomplete output when a descendant outlives pipe drain",
+	async () => {
+		const shell = await resolveShellBackend({ shell: "bash" });
+		const tool = await createBashToolDefinition(cwd, {
+			backend: {
+				...shell,
+				run: (script, options) => shell.run(script, { ...options, drainMs: 40 }),
+			},
+		});
+		const result = await tool.execute("1", { command: "printf ready; (sleep 1; printf late) &" });
+		expect(result.structuredContent).toMatchObject({
+			exit_code: 0,
+			output: "ready",
+			truncated: false,
+			output_incomplete: true,
+		});
+		expect(result.details).toMatchObject({ outputIncomplete: true });
+		expect(result.content).toEqual([
+			{ type: "text", text: expect.stringMatching(/descendant kept a pipe open.*may still be running/) },
+		]);
+	},
+);
+
+test("prepends the injected agent bin directory to the shell environment", async () => {
+	const agentDir = join(cwd, "custom-agent");
+	let first: string | undefined;
+	const tool = await createBashToolDefinition(cwd, {
+		agentDir,
+		operations: {
+			async exec() {
+				return { exitCode: 0 };
+			},
+		},
+		spawnHook: (spawn) => {
+			const path = Object.entries(spawn.env).find(([key]) => key.toLowerCase() === "path")?.[1];
+			first = path?.split(process.platform === "win32" ? ";" : ":")[0];
+			return spawn;
+		},
+	});
+	await tool.execute("1", { command: "unused" });
+	expect(first).toBe(join(agentDir, "bin"));
 });

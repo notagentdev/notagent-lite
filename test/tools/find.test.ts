@@ -1,11 +1,52 @@
-import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { mkdir, opendir, symlink, writeFile } from "node:fs/promises";
 import { join, win32 } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFindTool, createFindToolDefinition, relativizeFindResultPath } from "../../src/tools/find.ts";
 import { filesystem } from "./fs/fixtures.ts";
 
+const filesystemCalls = vi.hoisted(() => ({ opendir: vi.fn<typeof opendir>() }));
+vi.mock(import("node:fs/promises"), async (original) => {
+	const actual = await original();
+	return { ...actual, opendir: filesystemCalls.opendir.mockImplementation(actual.opendir) };
+});
+afterEach(() => vi.restoreAllMocks());
+
 describe("find", () => {
 	const root = filesystem();
+
+	it("A one-result find avoids retaining all entries of a wide directory", async () => {
+		for (let i = 0; i < 128; i++) await writeFile(join(root(), `item-${i}.txt`), "");
+		const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+		let reads = 0;
+		filesystemCalls.opendir.mockImplementationOnce(async (path, options) => {
+			const directory = await actual.opendir(path, options);
+			const read = directory.read.bind(directory);
+			vi.spyOn(directory, "read").mockImplementation(() => {
+				reads++;
+				return read();
+			});
+			return directory;
+		});
+		const result = await createFindTool(root()).execute("1", { pattern: "*.txt", limit: 1 });
+		expect(result.structuredContent).toEqual({ paths: [expect.any(String)] });
+		expect(result.details?.resultLimitReached).toBe(1);
+		expect(reads).toBe(2);
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"Find distinguishes one newline-bearing name from two separate rows",
+		async () => {
+			await writeFile(join(root(), "part\nother"), "");
+			const tool = createFindTool(root());
+			const one = await tool.execute("1", { pattern: "*" });
+			expect(one.content).toEqual([{ type: "text", text: "part\\nother" }]);
+			expect(one.structuredContent).toEqual({ paths: ["part\nother"] });
+			await writeFile(join(root(), "part"), "");
+			await writeFile(join(root(), "other"), "");
+			const all = await tool.execute("2", { pattern: "*" });
+			expect(all.structuredContent).toMatchObject({ paths: expect.arrayContaining(["part\nother", "part", "other"]) });
+		},
+	);
 
 	it("keeps pi's schema, count notices and empty result text", async () => {
 		const tool = createFindToolDefinition(root());
@@ -15,13 +56,20 @@ describe("find", () => {
 			parameters: { required: ["pattern"], properties: { limit: { type: "number" } } },
 		});
 		for (const name of ["a.ts", "b.ts"]) await writeFile(join(root(), name), "");
+		const directory = await opendir(root());
+		const first = (await directory.read())?.name;
+		await directory.close();
 		await expect(tool.execute("1", { pattern: "*.ts", limit: 1.9 })).resolves.toEqual({
-			content: [{ type: "text", text: "a.ts\n\n[1 results limit reached. Use limit=2 for more, or refine pattern]" }],
+			content: [
+				{ type: "text", text: `${first}\n\n[1 results limit reached. Use limit=2 for more, or refine pattern]` },
+			],
 			details: { resultLimitReached: 1 },
+			structuredContent: { paths: [first] },
 		});
 		await expect(tool.execute("2", { pattern: "*.js" })).resolves.toEqual({
 			content: [{ type: "text", text: "No files found matching pattern" }],
 			details: undefined,
+			structuredContent: { paths: [] },
 		});
 		await expect(createFindTool(root()).execute("3", { path: "missing", pattern: "*" })).rejects.toThrow(
 			"Path not found",
@@ -33,9 +81,9 @@ describe("find", () => {
 		async () => {
 			const names = [" a file.txt", "b\nline.txt", "c.txt "];
 			for (const name of names) await writeFile(join(root(), name), "");
-			await expect(createFindTool(root()).execute("1", { pattern: "*" })).resolves.toEqual({
-				content: [{ type: "text", text: names.join("\n") }],
-				details: undefined,
+			await expect(createFindTool(root()).execute("1", { pattern: "*" })).resolves.toMatchObject({
+				structuredContent: { paths: expect.arrayContaining(names) },
+				content: [{ type: "text", text: expect.stringContaining("b\\nline.txt") }],
 			});
 			expect(relativizeFindResultPath("C:\\root\\dir\\", "C:\\root", win32)).toBe("dir/");
 		},
@@ -54,9 +102,9 @@ describe("find", () => {
 			await writeFile(join(base, name), "");
 		}
 		const tool = createFindTool(base);
-		await expect(tool.execute("1", { pattern: "src/**/*.txt" })).resolves.toMatchObject({
-			content: [{ type: "text", text: "src/deep/keep.txt\nsrc/keep.txt" }],
-		});
+		const result = await tool.execute("1", { pattern: "src/**/*.txt" });
+		expect(result.structuredContent).toEqual({ paths: expect.arrayContaining(["src/deep/keep.txt", "src/keep.txt"]) });
+		expect(result.structuredContent).toMatchObject({ paths: [expect.any(String), expect.any(String)] });
 		await writeFile(join(base, ".gitignore"), "src/*.bak\n*.txt\n");
 		await writeFile(join(base, "src", "test.bak"), "");
 		await expect(tool.execute("2", { pattern: "*.bak", path: "src" })).resolves.toMatchObject({
@@ -89,6 +137,6 @@ describe("find", () => {
 		await Promise.all(names.map((name) => writeFile(join(root(), name), "")));
 		const result = await createFindTool(root()).execute("1", { pattern: "*" });
 		expect(result.content[0]).toMatchObject({ text: expect.stringMatching(/\[50\.0KB limit reached\]$/) });
-		expect(result.details?.truncation).toMatchObject({ truncatedBy: "bytes", totalLines: 215 });
+		expect(result.details?.truncation).toMatchObject({ truncatedBy: "bytes", totalLines: Math.floor(51200 / 245) + 1 });
 	});
 });

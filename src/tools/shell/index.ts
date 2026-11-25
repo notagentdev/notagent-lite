@@ -6,10 +6,10 @@ import {
 	execFileCaptured,
 	type OwnedProcess,
 	type ProcessHost,
+	processHost,
 	type SpawnOwnedOptions,
 	spawnOwned,
 } from "../../process/index.ts";
-import { processHost } from "../../process/terminate.ts";
 import { powerShellArgs, runPowerShell } from "./powershell.ts";
 
 export type ShellDialect = "bash" | "pwsh" | "powershell";
@@ -34,8 +34,18 @@ export interface ShellDiscovery extends Omit<ProcessHost, "platform"> {
 	cwd: string;
 }
 
-const defaultDiscovery: ShellDiscovery = { ...processHost, access, arch: process.arch, cwd: process.cwd() };
-const probes = new WeakMap<ShellSettings, WeakMap<ShellDiscovery, Map<NodeJS.Platform, Promise<ShellBackend>>>>();
+function defaultDiscovery(): ShellDiscovery {
+	return { ...processHost, access, arch: process.arch, cwd: process.cwd() };
+}
+
+function shellEnv(source: NodeJS.ProcessEnv, windows: boolean) {
+	const env = { ...source };
+	for (const key of Object.keys(env)) {
+		const name = windows ? key.toUpperCase() : key;
+		if (name === "BASH_ENV" || name === "ENV" || name === "BASH_VERSION") delete env[key];
+	}
+	return env;
+}
 
 function envValue(env: NodeJS.ProcessEnv, name: string) {
 	return Object.entries(env).find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1];
@@ -62,9 +72,7 @@ function createBackend(
 		run(command, options) {
 			const script = prefix ? `${prefix}\n${command}` : command;
 			if (dialect !== "bash") return runPowerShell(executable, script, options, host);
-			const env = { ...(options.env ?? host.env) };
-			delete env.BASH_ENV;
-			delete env.ENV;
+			const env = shellEnv(options.env ?? host.env, host.platform === "win32");
 			if (!wsl) return spawnOwned(executable, ["-c", script], { ...options, env }, host);
 
 			// The legacy WSL launcher takes the script over stdin, so route optional caller input within it.
@@ -96,9 +104,7 @@ async function discover(settings: ShellSettings, platform: NodeJS.Platform, io: 
 			.map((directory) => directory.replace(/^"(.*)"$/, "$1"))
 			.filter((directory) => path.isAbsolute(directory))
 			.map((directory) => path.join(directory, name)) ?? [];
-	const probeEnv = { ...io.env };
-	delete probeEnv.BASH_ENV;
-	delete probeEnv.ENV;
+	const probeEnv = shellEnv(io.env, windows);
 	const errors: string[] = [];
 	const tried = new Set<string>();
 
@@ -108,7 +114,7 @@ async function discover(settings: ShellSettings, platform: NodeJS.Platform, io: 
 			args,
 			{
 				cwd: io.cwd,
-				env: io.env,
+				env: probeEnv,
 				stdin,
 				timeoutMs: 5000,
 				maxBytes: 16 * 1024,
@@ -116,43 +122,42 @@ async function discover(settings: ShellSettings, platform: NodeJS.Platform, io: 
 			host,
 		);
 
-	async function probe(executable: string, dialect: ShellDialect, allowUnknown = false) {
+	async function probe(executable: string, dialect: ShellDialect, allowSh = false) {
 		const key = windows ? executable.toLowerCase() : executable;
 		if (tried.has(key)) return;
 		tried.add(key);
 		try {
 			await io.access(executable, windows ? constants.F_OK : constants.X_OK);
 			const wsl = windows && dialect === "bash" && isLegacyWsl(executable, io.env);
+			const script = 'printf "bpi-%s:%s\\n" shell "$BASH_VERSION"';
 			const result =
 				dialect !== "bash"
 					? await capture(
 							executable,
 							powerShellArgs(
-								'[Console]::WriteLine(("{0}.{1}" -f $PSVersionTable.PSVersion.Major, $PSVersionTable.PSVersion.Minor))',
+								"[Console]::WriteLine(('bpi-{0}:{1}.{2}' -f $PSVersionTable.PSEdition, $PSVersionTable.PSVersion.Major, $PSVersionTable.PSVersion.Minor))",
 							),
 						)
 					: wsl
-						? await capture(executable, ["-s"], 'printf "%s\\n" "$BASH_VERSION"\n')
-						: await capture(executable, ["--version"]);
-			const match = /\b(\d+)\.(\d+)\b/.exec(result.stdout);
-			if (
-				result.outcome.kind === "exited" &&
-				result.outcome.code === 0 &&
-				match &&
-				(dialect !== "pwsh" || Number(match[1]) >= 7) &&
-				(dialect !== "powershell" || match[0] === "5.1")
-			) {
-				return createBackend(dialect, executable, match[0], settings.shellCommandPrefix, host);
-			}
-			if (allowUnknown) {
-				const fallback = await capture(executable, ["-c", `printf "%s\\n" "\${BASH_VERSION:-\${KSH_VERSION:-}}"`]);
-				if (fallback.outcome.kind === "exited" && fallback.outcome.code === 0) {
-					const version = /\b\d+\.\d+\b/.exec(fallback.stdout)?.[0] ?? "unknown";
-					return createBackend(dialect, executable, version, settings.shellCommandPrefix, host);
+						? await capture(executable, ["-s"], `${script}\n`)
+						: await capture(executable, ["-c", script]);
+			if (result.outcome.kind === "exited" && result.outcome.code === 0 && result.outcome.drained) {
+				const identity = result.stdout.trim();
+				const edition = dialect === "bash" ? "shell" : dialect === "pwsh" ? "Core" : "Desktop";
+				const match = new RegExp(`^bpi-${edition}:(\\d+)\\.(\\d+)(?:[.(-].*)?$`).exec(identity);
+				if (
+					match &&
+					(dialect !== "pwsh" || Number(match[1]) >= 7) &&
+					(dialect !== "powershell" || (match[1] === "5" && match[2] === "1"))
+				) {
+					return createBackend(dialect, executable, `${match[1]}.${match[2]}`, settings.shellCommandPrefix, host);
+				}
+				if (allowSh && identity === "bpi-shell:") {
+					return createBackend(dialect, executable, "unknown", settings.shellCommandPrefix, host);
 				}
 			}
 			errors.push(
-				`${executable}: ${result.outcome.kind === "spawn-error" ? result.outcome.error.message : result.stderr.trim() || "could not verify shell version"}`,
+				`${executable}: ${result.outcome.kind === "spawn-error" ? result.outcome.error.message : result.stderr.trim() || "could not verify shell identity"}`,
 			);
 		} catch (error) {
 			if (!(error instanceof Error && "code" in error && ["ENOENT", "ENOTDIR"].includes(String(error.code)))) {
@@ -161,9 +166,9 @@ async function discover(settings: ShellSettings, platform: NodeJS.Platform, io: 
 		}
 	}
 
-	async function first(candidates: string[], dialect: ShellDialect, allowUnknown?: boolean) {
+	async function first(candidates: string[], dialect: ShellDialect, allowSh?: boolean) {
 		for (const candidate of candidates) {
-			const backend = await probe(candidate, dialect, allowUnknown);
+			const backend = await probe(candidate, dialect, allowSh);
 			if (backend) return backend;
 		}
 	}
@@ -193,7 +198,7 @@ async function discover(settings: ShellSettings, platform: NodeJS.Platform, io: 
 			return hasDirectory ? [path.resolve(io.cwd, name)] : search(name);
 		});
 		const dialect = selectedDialect ?? shellDialect(expanded);
-		backend = await first(candidates, dialect, dialect === "bash");
+		backend = await first(candidates, dialect, dialect === "bash" && /(?:^|[/\\])sh(?:\.exe)?$/i.test(expanded));
 	} else if (selectedDialect === "bash" || (!selectedDialect && !windows)) {
 		if (windows) {
 			backend = await first(
@@ -246,26 +251,21 @@ async function discover(settings: ShellSettings, platform: NodeJS.Platform, io: 
 	throw new Error(`Could not resolve shell ${wanted}${errors.length ? `:\n${errors.join("\n")}` : ""}`);
 }
 
-/** Pass the same settings object for each lookup within a session. Concurrent lookups share the probe. */
 export function resolveShellBackend(
 	settings: ShellSettings,
 	platform: NodeJS.Platform = process.platform,
-	io: ShellDiscovery = defaultDiscovery,
+	io: ShellDiscovery = defaultDiscovery(),
 ): Promise<ShellBackend> {
-	let byHost = probes.get(settings);
-	if (!byHost) {
-		byHost = new WeakMap();
-		probes.set(settings, byHost);
-	}
-	let byPlatform = byHost.get(io);
-	if (!byPlatform) {
-		byPlatform = new Map();
-		byHost.set(io, byPlatform);
-	}
-	let pending = byPlatform.get(platform);
-	if (!pending) {
-		pending = discover({ ...settings }, platform, io);
-		byPlatform.set(platform, pending);
-	}
-	return pending;
+	return discover({ ...settings }, platform, io);
+}
+
+/** Own one discovery result for the lifetime of a session or shell adapter. */
+export function createShellResolver(
+	settings: ShellSettings,
+	platform?: NodeJS.Platform,
+	io?: ShellDiscovery,
+): () => Promise<ShellBackend> {
+	const selection = { ...settings };
+	let pending: Promise<ShellBackend> | undefined;
+	return () => (pending ??= resolveShellBackend(selection, platform, io));
 }

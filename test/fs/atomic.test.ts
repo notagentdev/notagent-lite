@@ -5,12 +5,20 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createFileAtomic, writeFileAtomic } from "../../src/fs/index.ts";
 
 const filesystem = vi.hoisted(() => ({
+	link: vi.fn<typeof import("node:fs/promises").link>(),
+	rm: vi.fn<typeof import("node:fs/promises").rm>(),
 	open: vi.fn<typeof import("node:fs/promises").open>(),
 	rename: vi.fn<typeof import("node:fs/promises").rename>(),
 }));
 vi.mock(import("node:fs/promises"), async (original) => {
 	const actual = await original();
-	return { ...actual, open: filesystem.open.mockImplementation(actual.open), rename: filesystem.rename };
+	return {
+		...actual,
+		link: filesystem.link.mockImplementation(actual.link),
+		rm: filesystem.rm.mockImplementation(actual.rm),
+		open: filesystem.open.mockImplementation(actual.open),
+		rename: filesystem.rename,
+	};
 });
 
 afterEach(() => filesystem.rename.mockReset());
@@ -118,6 +126,34 @@ it("reports success when cancellation arrives after rename commits", async () =>
 		expect(controller.signal.aborted).toBe(true);
 		expect(await readFile(path, "utf8")).toBe("replacement");
 		expect(await readdir(dir)).toEqual(["note"]);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+it("A successful exclusive publication stays committed when temporary-name cleanup fails", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "bpi-exclusive-cleanup-"));
+	try {
+		const path = join(dir, "auth.json");
+		const cleanupError = new Error("temp cleanup denied");
+		filesystem.rm.mockRejectedValueOnce(cleanupError);
+		await expect(createFileAtomic(path, "published", {})).resolves.toEqual({ created: true, cleanupError });
+		expect(await readFile(path, "utf8")).toBe("published");
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+it("falls back to exclusive open when the filesystem cannot create hard links", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "bpi-exclusive-fallback-"));
+	try {
+		const path = join(dir, "auth.json");
+		const unsupported = Object.assign(new Error("no hard links"), { code: "ENOTSUP" });
+		filesystem.link.mockRejectedValueOnce(unsupported).mockRejectedValueOnce(unsupported);
+		await expect(createFileAtomic(path, "published", { mode: 0o600 })).resolves.toEqual({ created: true });
+		await expect(createFileAtomic(path, "must not overwrite", {})).resolves.toEqual({ created: false });
+		expect(await readFile(path, "utf8")).toBe("published");
+		expect(await readdir(dir)).toEqual(["auth.json"]);
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}

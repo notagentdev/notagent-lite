@@ -1,40 +1,74 @@
-import { basename } from "node:path";
+import { basename, posix, win32 } from "node:path";
 import { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
-import { execFileCaptured, type ProcessOutcome, spawnOwned } from "../../process/index.ts";
+import {
+	execFileCaptured,
+	type ProcessHost,
+	type ProcessOutcome,
+	processHost,
+	spawnOwned,
+} from "../../process/index.ts";
 import { GREP_MAX_LINE_LENGTH } from "../output/index.ts";
 import type { GrepToolInput } from "../types.ts";
 import type { GrepLine } from "./grep-lines.ts";
-import { checkAbort, slashPath } from "./paths.ts";
+import { checkAbort, hasCode, slashPath } from "./paths.ts";
 import { pathGlob } from "./walk.ts";
 
 const MAX_STDERR_BYTES = 8192;
 const MAX_PATH_BYTES = 64 * 1024;
 const MAX_ROW_BYTES = GREP_MAX_LINE_LENGTH * 4 + 32;
-let cachedProbe: { path: string | undefined; result: Promise<boolean> } | undefined;
+const PROBE_TIMEOUT_MS = 3000;
+const PROBE_DRAIN_MS = 250;
+const PROBE_MAX_BYTES = 4096;
 
-export async function hasRipgrep(signal?: AbortSignal): Promise<boolean> {
-	checkAbort(signal);
-	const path = process.env.PATH;
-	if (!cachedProbe || cachedProbe.path !== path) {
-		const result = execFileCaptured("rg", ["--version"], {
-			cwd: process.cwd(),
-			timeoutMs: 3000,
-			drainMs: 250,
-			maxBytes: 4096,
-		}).then(({ outcome, stdout }) => outcome.kind === "exited" && outcome.code === 0 && stdout.startsWith("ripgrep "));
-		cachedProbe = { path, result };
+/** An absolute ripgrep executable path, or the sentinel `"none"`. */
+export type SearchBackend = string;
+
+export interface SearchDiscoveryOptions {
+	cwd?: string;
+	signal?: AbortSignal;
+	host?: ProcessHost;
+}
+
+/** Resolve once during session startup and pass the selection to the tool factories. */
+export async function resolveSearchBackend({
+	cwd = process.cwd(),
+	signal,
+	host = processHost,
+}: SearchDiscoveryOptions = {}): Promise<SearchBackend> {
+	signal?.throwIfAborted();
+	const windows = host.platform === "win32";
+	const paths = windows ? win32 : posix;
+	const env = { ...host.env };
+	const path = windows ? Object.entries(env).find(([key]) => key.toUpperCase() === "PATH")?.[1] : env.PATH;
+	const name = windows ? "rg.exe" : "rg";
+	const deadline = performance.now() + PROBE_TIMEOUT_MS;
+	for (const directory of (path ?? (windows ? "" : "/usr/bin:/bin")).split(paths.delimiter)) {
+		if (windows && !directory) continue;
+		const timeoutMs = deadline - performance.now();
+		if (timeoutMs <= 0) break;
+		const executable = paths.resolve(cwd, directory.replace(/^"(.*)"$/, "$1"), name);
+		const { outcome, stdout, truncated } = await execFileCaptured(
+			executable,
+			["--version"],
+			{ cwd, env, signal, timeoutMs, drainMs: PROBE_DRAIN_MS, afterDrain: "terminate", maxBytes: PROBE_MAX_BYTES },
+			host,
+		);
+		signal?.throwIfAborted();
+		if (
+			outcome.kind === "exited" &&
+			outcome.code === 0 &&
+			outcome.drained &&
+			!truncated &&
+			stdout.startsWith("ripgrep ")
+		) {
+			return executable;
+		}
+		if (outcome.kind !== "spawn-error" || !["ENOENT", "ENOTDIR", "EACCES"].some((code) => hasCode(outcome.error, code)))
+			break;
 	}
-	if (!signal) return cachedProbe.result;
-	const cancelled = Promise.withResolvers<never>();
-	const abort = () => cancelled.reject(new Error("Operation aborted"));
-	signal.addEventListener("abort", abort, { once: true });
-	try {
-		return await Promise.race([cachedProbe.result, cancelled.promise]);
-	} finally {
-		signal.removeEventListener("abort", abort);
-	}
+	return "none";
 }
 
 async function stderrText(stream: NodeJS.ReadableStream) {
@@ -93,7 +127,12 @@ function checkOutcome(outcome: ProcessOutcome, stderr: string): void {
 	if (outcome.kind === "spawn-error")
 		throw new Error(`Failed to run ripgrep: ${outcome.error.message}`, { cause: outcome.error });
 	if (outcome.kind === "aborted") throw new Error("Operation aborted");
-	if (stderr) throw new Error(stderr);
+	if (stderr) {
+		if (/regex parse error:|error parsing regex|compiled regex exceeds size limit/i.test(stderr)) {
+			throw new Error(`Invalid Rust regular expression (ripgrep): ${stderr}`);
+		}
+		throw new Error(stderr);
+	}
 	const reason =
 		outcome.kind === "exited"
 			? `exited with code ${outcome.code}`
@@ -104,13 +143,18 @@ function checkOutcome(outcome: ProcessOutcome, stderr: string): void {
 }
 
 export async function* grepWithRipgrep(
+	executable: string,
 	root: string,
 	cwd: string,
 	directory: boolean,
 	input: GrepToolInput,
 	context: number,
+	env: NodeJS.ProcessEnv,
 	signal?: AbortSignal,
 ): AsyncGenerator<GrepLine> {
+	if (input.pattern.includes("\0")) {
+		throw new Error("Invalid ripgrep pattern (Rust regex engine): NUL bytes cannot be passed in a search pattern.");
+	}
 	const args = [
 		"--no-config",
 		"--null",
@@ -120,7 +164,7 @@ export async function* grepWithRipgrep(
 		"--no-heading",
 		"--no-context-separator",
 		"--hidden",
-		"--sort=path",
+		"--threads=1",
 		"--no-require-git",
 		"--no-ignore-global",
 		"--no-ignore-exclude",
@@ -135,7 +179,7 @@ export async function* grepWithRipgrep(
 	args.push("--", input.pattern, directory ? "." : root);
 	const matcher = input.glob && directory ? pathGlob(input.glob, false, true) : undefined;
 	checkAbort(signal);
-	const child = spawnOwned("rg", args, { cwd: directory ? root : cwd, signal, timeoutMs: 60_000 });
+	const child = spawnOwned(executable, args, { cwd: directory ? root : cwd, env, signal, timeoutMs: 60_000 });
 	const stderr = stderrText(child.stderr);
 	// The pipe may fail before stdout completes. Observe its rejection immediately.
 	void stderr.catch(() => child.done);

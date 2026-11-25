@@ -31,3 +31,11 @@ describe("file paths", () => {
 		},
 	);
 });
+
+it("refuses a missing literal path with more than one normalization candidate", async () => {
+	const base = process.cwd();
+	const candidates = new Set([join(base, "report a ’"), join(base, "report a '")]);
+	await expect(resolveToolPath("report\u00a0a ’", base, (path) => candidates.has(path))).rejects.toThrow(
+		"Ambiguous path",
+	);
+});

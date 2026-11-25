@@ -50,16 +50,17 @@ function fuzzyView(text: string) {
 			const column = index - offset.normalizedStart;
 			const after = end ? 1 : 0;
 			if (column === line.normalized.length) return offset.start + line.original.length + after;
-			if (line.original.startsWith(line.normalized)) return offset.start + column + after;
+
 			let position = 0;
 			for (const { segment, index: originalColumn } of segmenter.segment(line.original)) {
-				position += fold(segment).length;
-				if (column < position) {
-					return offset.start + originalColumn + (end ? segment.length : 0);
-				}
+				const next = position + fold(segment).length;
+				if (!end && column === position) return offset.start + originalColumn;
+				if (end && column + 1 === next) return offset.start + originalColumn + segment.length;
+				if (column < next) break;
+				position = next;
 			}
 		}
-		throw new Error("Could not map the fuzzy match to the original file.");
+		throw new Error("Fuzzy match does not align with whole characters in the original file.");
 	}
 
 	return { text: lines.map(({ normalized }) => normalized).join("\n"), originalOffset };

@@ -83,11 +83,12 @@ export async function* grepLocal(
 ): AsyncGenerator<GrepLine> {
 	checkAbort(signal);
 	const source = input.literal ? input.pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : input.pattern;
-	const insensitive = input.ignoreCase || (!input.literal && source.startsWith("(?i)"));
-	const pattern = new RegExp(
-		!input.literal && source.startsWith("(?i)") ? source.slice(4) : source,
-		insensitive ? "iu" : "u",
-	);
+	let pattern: RegExp;
+	try {
+		pattern = new RegExp(source, input.ignoreCase ? "iu" : "u");
+	} catch (error) {
+		throw new Error(`Invalid JavaScript regular expression: ${String(error)}`, { cause: error });
+	}
 	const test = (line: string) => pattern.test(line);
 	if (!directory) {
 		if ((await stat(root)).isFile()) yield* searchFile(root, basename(root), test, context, signal);

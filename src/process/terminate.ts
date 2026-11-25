@@ -38,10 +38,23 @@ export async function terminateTree(pid: number, host: ProcessHost): Promise<voi
 		const child = host.spawn(taskkill, ["/T", "/F", "/PID", String(pid)], {
 			windowsHide: true,
 			stdio: "ignore",
-			timeout: 5000,
 		});
-		child.once("error", reject);
+		const deadline = setTimeout(() => {
+			const message = `taskkill did not settle for PID ${pid}`;
+			try {
+				child.unref();
+				child.kill();
+				reject(new Error(message));
+			} catch (error) {
+				reject(new Error(message, { cause: error }));
+			}
+		}, 5000);
+		child.once("error", (error) => {
+			clearTimeout(deadline);
+			reject(error);
+		});
 		child.once("exit", (code, signal) => {
+			clearTimeout(deadline);
 			if (code === 0) resolve();
 			else reject(new Error(`taskkill failed for PID ${pid} (exit ${code ?? signal})`));
 		});

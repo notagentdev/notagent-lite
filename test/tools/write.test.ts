@@ -1,11 +1,78 @@
 import { chmod, mkdir, readdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 import { createWriteTool, createWriteToolDefinition } from "../../src/tools/write.ts";
 import { filesystem } from "./fs/fixtures.ts";
 
 describe("write", () => {
 	const root = filesystem();
+
+	it("Writing a new NBSP filename preserves an existing ASCII twin", async () => {
+		const dir = root();
+		await writeFile(join(dir, "report a"), "original");
+		await createWriteTool(dir).execute("1", { path: "report\u00a0a", content: "new" });
+		expect(await readFile(join(dir, "report a"), "utf8")).toBe("original");
+		expect(await readFile(join(dir, "report\u00a0a"), "utf8")).toBe("new");
+	});
+
+	it("Cancelling a queued write settles before the active write finishes", async () => {
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const tool = createWriteTool(root(), {
+			operations: {
+				mkdir: async () => undefined,
+				async writeFile(path, content) {
+					expect(content).toBe("first");
+					started.resolve();
+					await release.promise;
+				},
+			},
+		});
+		const first = tool.execute("1", { path: "note", content: "first" });
+		await started.promise;
+		const controller = new AbortController();
+		const second = tool.execute("2", { path: "note", content: "cancelled" }, controller.signal);
+		const settled = second.catch((error: unknown) => error);
+		await delay(0);
+		controller.abort();
+		try {
+			await expect(Promise.race([settled, delay(300, "blocked", { ref: false })])).resolves.toEqual(
+				new Error("Operation aborted"),
+			);
+		} finally {
+			release.resolve();
+			await Promise.all([first, settled]);
+		}
+	});
+
+	it("Independent remote adapters can write the same pathname concurrently", async () => {
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const slow = createWriteTool(root(), {
+			operations: {
+				mkdir: async () => undefined,
+				async writeFile() {
+					started.resolve();
+					await release.promise;
+				},
+			},
+		});
+		const fast = createWriteTool(root(), {
+			operations: { mkdir: async () => undefined, writeFile: async () => undefined },
+		});
+		const first = slow.execute("1", { path: "note", content: "first" });
+		await started.promise;
+		const second = fast.execute("2", { path: "note", content: "second" });
+		try {
+			await expect(Promise.race([second.then(() => "finished"), delay(300, "blocked", { ref: false })])).resolves.toBe(
+				"finished",
+			);
+		} finally {
+			release.resolve();
+			await Promise.all([first, second]);
+		}
+	});
 
 	it("keeps pi's schema, prompt and success format while creating parents", async () => {
 		const def = createWriteToolDefinition(root());

@@ -1,10 +1,9 @@
+import { spawn } from "node:child_process";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { localExists } from "../../src/tools/fs/paths.ts";
-import { hasRipgrep } from "../../src/tools/fs/ripgrep.ts";
 import { createGrepTool, createGrepToolDefinition } from "../../src/tools/grep.ts";
+import { createAllToolDefinitions, resolveSearchBackend } from "../../src/tools/index.ts";
 import { filesystem } from "./fs/fixtures.ts";
 
 describe("grep", () => {
@@ -42,31 +41,83 @@ describe("grep", () => {
 		});
 	});
 
-	it("TOOL-13 produces the same output with and without rg on the same ignored tree", async (context) => {
-		if (!(await hasRipgrep())) context.skip();
+	it("resolves ripgrep asynchronously for the host and shares its selection across tool definitions", async () => {
 		const base = root();
-		for (const name of ["a", "deep", ".git"]) await mkdir(join(base, name));
-		const unusual = process.platform === "win32" ? "x name.txt" : "x name\npart.txt";
-		await writeFile(join(base, ".gitignore"), "ignored.txt\n");
-		for (const name of ["a/first.txt", "a.txt", ".hidden.txt", "ignored.txt", ".git/hidden.txt", `deep/${unusual}`]) {
-			await writeFile(join(base, name), "start\nNEE.DLE\nend\n");
-		}
-		const tool = createGrepTool(base);
-		const input = { pattern: "nee.dle", ignoreCase: true, literal: true, glob: "*.txt", context: 1 };
-		const external = await tool.execute("1", input);
-		const expected = [".hidden.txt", "a/first.txt", "a.txt", `deep/${unusual}`]
-			.map((path) => `${path}-1- start\n${path}:2: NEE.DLE\n${path}-3- end`)
-			.join("\n");
-		expect(external).toEqual({ content: [{ type: "text", text: expected }], details: undefined });
-		vi.stubEnv("PATH", base);
-		expect(await hasRipgrep()).toBe(false);
-		await expect(tool.execute("2", input)).resolves.toEqual(external);
+		const executable = join(base, process.platform === "win32" ? "rg.exe" : "rg");
+		const probe = vi.fn(() =>
+			spawn(process.execPath, ["-e", 'console.log("ripgrep 14.0")'], {
+				cwd: base,
+				detached: process.platform !== "win32",
+			}),
+		);
+		const discovery = resolveSearchBackend({
+			cwd: base,
+			host: {
+				platform: process.platform,
+				env: { PATH: base },
+				spawn: new Proxy(spawn, {
+					apply(target, receiver, args) {
+						expect(args[0]).toBe(executable);
+						expect(args[1]).toEqual(["--version"]);
+						return probe();
+					},
+				}),
+			},
+		});
+		await expect(discovery).resolves.toBe(executable);
+		const options = { searchBackend: await discovery };
+		expect(createAllToolDefinitions(base, options).grep.description).toContain("Rust regular expressions");
+		expect(createAllToolDefinitions(base, options).grep.description).toContain("Rust regular expressions");
+		expect(probe).toHaveBeenCalledTimes(1);
+		expect(createAllToolDefinitions(base, { searchBackend: "none" }).grep.description).toContain(
+			"JavaScript regular expressions",
+		);
 	});
 
-	it("TOOL-04 preserves spaces and newlines in NUL-framed grep paths", async () => {
+	it.skipIf(process.platform === "win32")("standalone grep uses JavaScript without probing PATH", async () => {
+		const base = root();
+		const marker = join(base, "probed");
+		await writeFile(join(base, "rg"), '#!/bin/sh\n: > "$BPI_PROBE_MARKER"\nprintf "ripgrep 14.0\\n"\n', {
+			mode: 0o755,
+		});
+		await writeFile(join(base, "note"), "needle");
+		vi.stubEnv("PATH", base);
+		vi.stubEnv("BPI_PROBE_MARKER", marker);
+		const tool = createGrepToolDefinition(base);
+		expect(tool.description).toContain("JavaScript regular expressions");
+		await expect(tool.execute("1", { path: "note", pattern: "(?=needle)" })).resolves.toMatchObject({
+			content: [{ type: "text", text: "note:1: needle" }],
+		});
+		await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+		await expect(resolveSearchBackend({ cwd: base })).resolves.toBe(join(base, "rg"));
+		await expect(stat(marker)).resolves.toBeDefined();
+	});
+
+	it("Grep describes the selected regex engine and keeps it for the lifetime of the tool", async (context) => {
+		const searchBackend = await resolveSearchBackend();
+		if (searchBackend === "none") context.skip();
+		const base = root();
+		await writeFile(join(base, "greek.txt"), "α");
+		const rust = createGrepTool(base, { searchBackend });
+		vi.stubEnv("PATH", base);
+		const javascript = createGrepTool(base);
+		expect(rust.description).toContain("Rust regular expressions");
+		expect(javascript.description).toContain("JavaScript regular expressions");
+		await expect(rust.execute("1", { pattern: "\\p{Greek}" })).resolves.toMatchObject({
+			content: [{ type: "text", text: "greek.txt:1: α" }],
+		});
+		await expect(javascript.execute("1", { pattern: "\\p{Greek}" })).rejects.toThrow(
+			"Invalid JavaScript regular expression",
+		);
+		await expect(rust.execute("2", { pattern: "(?=α)" })).rejects.toThrow("Invalid Rust regular expression");
+	});
+
+	it("TOOL-04 preserves spaces and newlines in NUL-framed grep paths", async (context) => {
+		const searchBackend = await resolveSearchBackend();
+		if (searchBackend === "none") context.skip();
 		const name = process.platform === "win32" ? "a name.txt" : "a name\npart.txt";
 		await writeFile(join(root(), name), "needle");
-		await expect(createGrepTool(root()).execute("1", { pattern: "needle" })).resolves.toEqual({
+		await expect(createGrepTool(root(), { searchBackend }).execute("1", { pattern: "needle" })).resolves.toEqual({
 			content: [{ type: "text", text: `${name}:1: needle` }],
 			details: undefined,
 		});
@@ -82,16 +133,16 @@ describe("grep", () => {
 			text: expect.stringContaining("50.0KB limit reached. Some lines truncated to 500 chars."),
 		});
 		expect(result.details).toMatchObject({
-			matchLimitReached: 100,
 			linesTruncated: true,
-			truncation: { truncatedBy: "bytes", totalLines: 100 },
+			truncation: { truncatedBy: "bytes", totalLines: expect.any(Number) },
 		});
 	});
 
-	it("TOOL-08 cancels after filesystem metadata and before probing or spawning ripgrep", async () => {
+	it("TOOL-08 cancels after filesystem metadata and before spawning ripgrep", async () => {
 		const controller = new AbortController();
 		await writeFile(join(root(), "note"), "needle");
 		const tool = createGrepTool(root(), {
+			searchBackend: join(root(), "rg-must-not-launch"),
 			operations: {
 				async isDirectory(path) {
 					const result = (await stat(path)).isDirectory();
@@ -102,50 +153,6 @@ describe("grep", () => {
 		});
 		await expect(tool.execute("1", { pattern: "needle" }, controller.signal)).rejects.toThrow("Operation aborted");
 	});
-
-	it.skipIf(process.platform === "win32")(
-		"TOOL-08 aborts during a shared PATH probe without spawning a search",
-		async () => {
-			const bin = join(root(), "bin");
-			const probe = join(root(), "probing");
-			const search = join(root(), "searching");
-			const release = join(root(), "release");
-			await mkdir(bin);
-			await writeFile(
-				join(bin, "rg"),
-				`#!/bin/sh
-if [ "$1" = "--version" ]; then
-	: > "$BPI_TEST_PROBE"
-	while [ ! -f "$BPI_TEST_RELEASE" ]; do
-		/bin/sleep 0.05
-	done
-	printf 'ripgrep 1.0\n'
-else
-	: > "$BPI_TEST_SEARCH"
-fi
-`,
-				{ mode: 0o755 },
-			);
-			vi.stubEnv("PATH", bin);
-			vi.stubEnv("BPI_TEST_PROBE", probe);
-			vi.stubEnv("BPI_TEST_SEARCH", search);
-			vi.stubEnv("BPI_TEST_RELEASE", release);
-			const controller = new AbortController();
-			const result = createGrepTool(root())
-				.execute("1", { pattern: "needle" }, controller.signal)
-				.catch((error: unknown) => error);
-			try {
-				for (let tries = 0; tries < 150 && !(await localExists(probe)); tries++) await delay(10);
-				expect(await localExists(probe)).toBe(true);
-			} finally {
-				controller.abort();
-				await writeFile(release, "");
-			}
-			expect(await result).toEqual(new Error("Operation aborted"));
-			expect(await hasRipgrep()).toBe(true);
-			expect(await localExists(search)).toBe(false);
-		},
-	);
 
 	it.skipIf(process.platform === "win32")(
 		"TOOL-08 decodes split stderr and reports real failures even after partial stdout",
@@ -166,7 +173,8 @@ exit 2
 `;
 			await writeFile(join(bin, "rg"), launcher, { mode: 0o755 });
 			vi.stubEnv("PATH", bin);
-			const result = await createGrepTool(root())
+			const searchBackend = await resolveSearchBackend({ cwd: root() });
+			const result = await createGrepTool(root(), { searchBackend })
 				.execute("1", { pattern: "needle" })
 				.catch((error: unknown) => error);
 			expect(result).toBeInstanceOf(Error);

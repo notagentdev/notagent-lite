@@ -11,6 +11,7 @@ import type { FindToolDetails, FindToolOptions, TypeBoxAgentTool } from "./types
 export type { FindOperations, FindToolDetails, FindToolInput, FindToolOptions } from "./types.ts";
 
 const DEFAULT_LIMIT = 1000;
+const findOutputSchema = Type.Object({ paths: Type.Array(Type.String()) });
 const findSchema = Type.Object({
 	pattern: Type.String({
 		description:
@@ -52,9 +53,10 @@ export function createFindToolDefinition(
 	return {
 		name: "find",
 		label: "find",
-		description: `Search for files by glob pattern. Returns matching file paths relative to the search directory. Respects .gitignore. Output is truncated to ${DEFAULT_LIMIT} results or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first).`,
+		description: `Search for files by glob pattern. Returns matching file paths relative to the search directory. Respects .gitignore. Local results follow depth-first filesystem enumeration order. Backslashes and line breaks in paths are escaped in text. Output is truncated to ${DEFAULT_LIMIT} results or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first).`,
 		promptSnippet: findToolSystemPromptContribution.snippet,
 		parameters: findSchema,
+		outputSchema: findOutputSchema,
 		async execute(toolCallId, { pattern, path: searchPath, limit }, signal, onUpdate, ctx) {
 			const root = await resolveToolPath(searchPath || ".", ctx?.cwd || cwd, exists, signal);
 			const found = await exists(root);
@@ -71,26 +73,29 @@ export function createFindToolDefinition(
 				: findLocal(root, pattern, signal);
 			checkAbort(signal);
 			const output = searchOutput();
-			let count = 0;
+			const paths: string[] = [];
 			let countReached = false;
 			for await (const row of rows) {
 				checkAbort(signal);
-				if (count === countLimit) {
+				if (paths.length === countLimit) {
 					countReached = true;
 					break;
 				}
-				output.add(relativizeFindResultPath(row, root));
-				count++;
+				const name = relativizeFindResultPath(row, root);
+				output.add(name.replaceAll("\\", "\\\\").replaceAll("\r", "\\r").replaceAll("\n", "\\n"));
+				if (output.exceeded) break;
+				paths.push(name);
 			}
 			checkAbort(signal);
 			const limitNotice = ops
 				? `${countLimit} results limit reached`
 				: `${countLimit} results limit reached. Use limit=${countLimit * 2} for more, or refine pattern`;
-			return output.finish<FindToolDetails>(
+			const result = output.finish<FindToolDetails>(
 				"No files found matching pattern",
 				countReached ? [limitNotice] : [],
 				countReached ? { resultLimitReached: countLimit } : {},
 			);
+			return { ...result, structuredContent: { paths } };
 		},
 	};
 }

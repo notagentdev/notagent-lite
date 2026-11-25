@@ -10,25 +10,22 @@ export function validateReadRange(offset = 1, limit?: number): void {
 	if (!Number.isSafeInteger(offset) || offset < 1 || (offset > MAX_LINE_OFFSET && offset < BYTE_OFFSET)) {
 		throw new RangeError("offset must be a positive integer in the supported line range or a byte continuation offset");
 	}
-	if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0 || limit > MAX_LINE_OFFSET)) {
-		throw new RangeError("limit must be an integer between 0 and 4294967295");
+	if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_LINE_OFFSET)) {
+		throw new RangeError("limit must be an integer between 1 and 4294967295");
 	}
 }
 
-function textDecoder() {
-	const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-	return (chunk?: Uint8Array): string => {
-		let text: string;
-		try {
-			text = decoder.decode(chunk, { stream: chunk !== undefined });
-		} catch (error) {
-			throw new Error("Cannot read binary file as text. The file is not valid UTF-8.", { cause: error });
-		}
-		if (/[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f]/.test(text)) {
-			throw new Error("Cannot read binary file as text. The file contains binary control bytes.");
-		}
-		return text;
-	};
+function decodeText(bytes: Uint8Array, decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })): string {
+	let text: string;
+	try {
+		text = decoder.decode(bytes);
+	} catch (error) {
+		throw new Error("Cannot read binary file as text. The file is not valid UTF-8.", { cause: error });
+	}
+	if (/[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f]/.test(text)) {
+		throw new Error("Cannot read binary file as text. The file contains binary control bytes.");
+	}
+	return text;
 }
 
 interface TextPage {
@@ -37,10 +34,18 @@ interface TextPage {
 }
 
 function byteResult(bytes: Buffer, start: number, line?: number, lineEnd?: number): TextPage {
-	if (lineEnd === undefined && bytes.length <= DEFAULT_MAX_BYTES) return { text: textDecoder()(bytes) };
+	if (lineEnd === undefined && bytes.length <= DEFAULT_MAX_BYTES) return { text: decodeText(bytes) };
 	let end = Math.min(DEFAULT_MAX_BYTES, lineEnd ?? DEFAULT_MAX_BYTES);
-	while (((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
-	const text = textDecoder()(bytes.subarray(0, end));
+	if (end < bytes.length && end !== lineEnd) {
+		// Preserve a complete final code point without validating bytes past the page.
+		let lead = end - 1;
+		while (lead > 0 && lead > end - 4 && ((bytes[lead] ?? 0) & 0xc0) === 0x80) lead--;
+		const byte = bytes[lead] ?? 0;
+		const width =
+			byte >= 0xc2 && byte <= 0xdf ? 2 : byte >= 0xe0 && byte <= 0xef ? 3 : byte >= 0xf0 && byte <= 0xf4 ? 4 : 1;
+		if (end - lead < width) end = lead;
+	}
+	const text = decodeText(bytes.subarray(0, end));
 	const truncation = truncateHead(text);
 	truncation.truncated = true;
 	truncation.truncatedBy = end === lineEnd ? "lines" : "bytes";
@@ -64,8 +69,7 @@ export async function readBytePage(
 	let length = 0;
 	const maxLines = Math.min(limit ?? DEFAULT_MAX_LINES, DEFAULT_MAX_LINES);
 	let lines = 0;
-	let lineEnd = maxLines === 0 ? 0 : undefined;
-	const decode = textDecoder();
+	let lineEnd: number | undefined;
 	for await (const chunk of chunks) {
 		checkAbort(signal);
 		const accepted = Buffer.from(
@@ -73,7 +77,6 @@ export async function readBytePage(
 			chunk.byteOffset,
 			Math.min(chunk.length, DEFAULT_MAX_BYTES + 4 - length),
 		);
-		decode(accepted);
 		parts.push(accepted);
 		if (lineEnd === undefined) {
 			for (let next = accepted.indexOf(10); next >= 0; next = accepted.indexOf(10, next + 1)) {
@@ -89,7 +92,6 @@ export async function readBytePage(
 		}
 	}
 	checkAbort(signal);
-	decode();
 	if (!length && start) throw new Error(`Byte offset ${start} is beyond end of file`);
 	return byteResult(Buffer.concat(parts, length), start);
 }
@@ -103,7 +105,7 @@ export async function readLinePage(
 ): Promise<TextPage> {
 	const cap = Math.min(limit ?? DEFAULT_MAX_LINES, DEFAULT_MAX_LINES);
 	const rows: string[] = [];
-	const decode = textDecoder();
+	const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 	let line = 1;
 	let position = 0;
 	let lineStart = 0;
@@ -146,7 +148,6 @@ export async function readLinePage(
 	for await (const chunk of chunks) {
 		checkAbort(signal);
 		if (!chunk.length) continue;
-		decode(chunk);
 		const buffer = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
 		const eofInChunk = size === position + buffer.length;
 		function totalFrom(index: number): Totals | undefined {
@@ -183,7 +184,7 @@ export async function readLinePage(
 					return byteResult(Buffer.concat(lineParts, rowBytes), lineStart, line);
 				}
 				if (newline >= 0) {
-					rows.push(Buffer.concat(lineParts, rowBytes).toString("utf8"));
+					rows.push(decodeText(Buffer.concat(lineParts, rowBytes), decoder));
 					selectedBytes += rowBytes + separator;
 					lineParts = [];
 					rowBytes = 0;
@@ -197,7 +198,6 @@ export async function readLinePage(
 		position += chunk.length;
 	}
 	checkAbort(signal);
-	decode();
 	if (line < offset) throw new Error(`Offset ${offset} is beyond end of file (${line} lines total)`);
 	if (rows.length === cap) {
 		// A final newline is a valid empty line for offset, but is outside the selected preview.
@@ -207,7 +207,7 @@ export async function readLinePage(
 		rows.push("");
 		return finish(false, false, { fileLines: line, bytes: position - selectedStart, lines: line - offset });
 	}
-	rows.push(Buffer.concat(lineParts, rowBytes).toString("utf8"));
+	rows.push(decodeText(Buffer.concat(lineParts, rowBytes), decoder));
 	return finish(false, false, {
 		fileLines: line,
 		bytes: position - selectedStart,

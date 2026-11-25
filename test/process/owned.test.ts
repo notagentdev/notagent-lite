@@ -90,7 +90,7 @@ describe.skipIf(process.platform === "win32")("POSIX process groups", () => {
 		const result = await execFileCaptured(node, ["-e", root], { cwd, drainMs: 175, timeoutMs: 1500, maxBytes: 300 });
 		const pid = Number(result.stdout.split("\n")[0]);
 		try {
-			expect(result.outcome).toEqual({ kind: "exited", code: 0, drained: false });
+			expect(result.outcome).toEqual({ kind: "exited", code: 0, drained: false, descendantsMayBeRunning: true });
 			expect(result.stdout).toMatch(/\d+\ntick/);
 			expect(performance.now() - start).toBeLessThan(1200);
 		} finally {
@@ -109,7 +109,7 @@ describe.skipIf(process.platform === "win32")("POSIX process groups", () => {
 		});
 		const pid = Number(result.stdout.trim());
 		try {
-			expect(result.outcome).toEqual({ kind: "exited", code: 7, drained: false });
+			expect(result.outcome).toEqual({ kind: "exited", code: 7, drained: false, descendantsMayBeRunning: true });
 			expect(pid).toBeGreaterThan(0);
 			expect(() => process.kill(pid, 0)).not.toThrow();
 		} finally {
@@ -183,15 +183,73 @@ test.each([0, 3])("awaits the hidden Windows taskkill helper and reports status 
 			value:
 				taskkillCode === 0
 					? { kind: "aborted" }
-					: { kind: "spawn-error", error: { message: expect.stringContaining("taskkill failed") } },
+					: { kind: "aborted", terminationError: { message: expect.stringContaining("taskkill failed") } },
 		});
 	} finally {
 		launchedRoot?.kill();
 	}
 });
 
-test("does not issue taskkill against a root that already exited during pipe drain", async () => {
-	const exited = Promise.withResolvers<void>();
+test.each(["cutoff", "abort"])(
+	"A Windows pipe-holding descendant is reported as potentially live after the root exits (%s)",
+	async (mode) => {
+		const exited = Promise.withResolvers<void>();
+		const launches: string[] = [];
+		const host: ProcessHost = {
+			platform: "win32",
+			env: {},
+			spawn: new Proxy(spawn, {
+				apply(target, receiver, args) {
+					launches.push(args[0]);
+					const child: ReturnType<typeof spawn> = Reflect.apply(target, receiver, args);
+					child.once("exit", () => exited.resolve());
+					return child;
+				},
+			}),
+		};
+		const script = `require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 300)'],
+		{ stdio: ['ignore', 'inherit', 'inherit'] }).unref();`;
+		const child = spawnOwned(node, ["-e", script], { cwd, drainMs: 30, afterDrain: "terminate" }, host);
+		await exited.promise;
+		if (mode === "abort") await child.kill();
+		expect(await child.done).toEqual({
+			...(mode === "abort" ? { kind: "aborted" } : { kind: "exited", code: 0 }),
+			drained: false,
+			descendantsMayBeRunning: true,
+		});
+		expect(launches).toEqual([node]);
+	},
+);
+
+test("A timed-out process preserves its timeout even when tree cleanup fails", async () => {
+	const host: ProcessHost = {
+		platform: "win32",
+		env: {},
+		spawn: new Proxy(spawn, {
+			apply(target, receiver, args) {
+				if (args[0] === node) return Reflect.apply(target, receiver, args);
+				return spawn(node, ["-e", "process.exit(128)"], args[2]);
+			},
+		}),
+	};
+	const result = await execFileCaptured(
+		node,
+		["-e", "setTimeout(() => {}, 400)"],
+		{
+			cwd,
+			timeoutMs: 20,
+			maxBytes: 100,
+		},
+		host,
+	);
+	expect(result.outcome).toMatchObject({
+		kind: "timeout",
+		terminationError: { message: expect.stringContaining("exit 128") },
+		descendantsMayBeRunning: true,
+	});
+});
+
+test("Ordinary Windows exit preserves a descendant with redirected pipes", async () => {
 	const launches: string[] = [];
 	const host: ProcessHost = {
 		platform: "win32",
@@ -199,17 +257,54 @@ test("does not issue taskkill against a root that already exited during pipe dra
 		spawn: new Proxy(spawn, {
 			apply(target, receiver, args) {
 				launches.push(args[0]);
-				const child: ReturnType<typeof spawn> = Reflect.apply(target, receiver, args);
-				child.once("exit", () => exited.resolve());
+				return Reflect.apply(target, receiver, args);
+			},
+		}),
+	};
+	const script = `const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'],
+		{ stdio: 'ignore' });
+		console.log(child.pid);
+		child.unref();`;
+	const result = await execFileCaptured(
+		node,
+		["-e", script],
+		{ cwd, drainMs: 30, afterDrain: "terminate", maxBytes: 50 },
+		host,
+	);
+	const descendant = Number(result.stdout.trim());
+	try {
+		expect(result.outcome).toEqual({ kind: "exited", code: 0, drained: true });
+		expect(launches).toEqual([node]);
+		expect(descendant).toBeGreaterThan(0);
+		expect(() => process.kill(descendant, 0)).not.toThrow();
+	} finally {
+		killIfAlive(descendant);
+	}
+});
+
+test("A Windows timeout settles even if taskkill never replies", { timeout: 8000 }, async () => {
+	const pids: number[] = [];
+	const host: ProcessHost = {
+		platform: "win32",
+		env: {},
+		spawn: new Proxy(spawn, {
+			apply(target, receiver, args) {
+				const child =
+					args[0] === node
+						? Reflect.apply(target, receiver, args)
+						: spawn(node, ["-e", "setTimeout(() => {}, 20000)"], { stdio: "ignore" });
+				if (typeof child.pid === "number") pids.push(child.pid);
 				return child;
 			},
 		}),
 	};
-	const script = `require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 300)'],
-		{ stdio: ['ignore', 'inherit', 'inherit'] }).unref();`;
-	const child = spawnOwned(node, ["-e", script], { cwd }, host);
-	await exited.promise;
-	await child.kill();
-	expect(await child.done).toEqual({ kind: "aborted" });
-	expect(launches).toEqual([node]);
+	const child = spawnOwned(node, ["-e", "setTimeout(() => {}, 20000)"], { cwd, timeoutMs: 25 }, host);
+	try {
+		await expect(Promise.race([child.done, delay(6500, "still pending", { ref: false })])).resolves.toMatchObject({
+			kind: "timeout",
+			terminationError: { message: expect.stringContaining("taskkill did not settle") },
+		});
+	} finally {
+		for (const pid of pids) killIfAlive(pid);
+	}
 });

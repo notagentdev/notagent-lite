@@ -2,12 +2,34 @@ import { access, open, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { describe, expect, it } from "vitest";
+import { BYTE_OFFSET } from "../../src/tools/fs/read-text.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "../../src/tools/output/index.ts";
 import { createReadTool, createReadToolDefinition } from "../../src/tools/read.ts";
 import { filesystem } from "./fs/fixtures.ts";
 
 describe("read", () => {
 	const root = filesystem();
+
+	it("A zero-limit byte read never returns its input continuation", async () => {
+		const path = join(root(), "note");
+		await writeFile(path, "abc");
+		await expect(createReadTool(root()).execute("1", { path, offset: BYTE_OFFSET + 1, limit: 0 })).rejects.toThrow(
+			"limit must be an integer between 1 and",
+		);
+	});
+
+	it("A valid page still reads when out-of-page bytes are invalid", async () => {
+		const path = join(root(), "note");
+		await writeFile(path, Buffer.concat([Buffer.from("abc\nvalid\n"), Buffer.from([0xff])]));
+		const tool = createReadTool(root());
+		await expect(tool.execute("1", { path, offset: 2, limit: 1 })).resolves.toMatchObject({
+			structuredContent: expect.stringMatching(/^valid\n/),
+		});
+		await expect(tool.execute("2", { path, offset: BYTE_OFFSET + 4, limit: 1 })).resolves.toMatchObject({
+			structuredContent: expect.stringMatching(/^valid\n/),
+		});
+		await expect(tool.execute("3", { path, offset: 3, limit: 1 })).rejects.toThrow("not valid UTF-8");
+	});
 
 	it("keeps pi's parameter and output schemas and returns structured text", async () => {
 		const tool = createReadToolDefinition(root());

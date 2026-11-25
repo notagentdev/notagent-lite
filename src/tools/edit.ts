@@ -5,7 +5,7 @@ import { writeFileAtomic } from "../fs/index.ts";
 import { type FileToolDefinition, wrapFileTool } from "./fs/definition.ts";
 import { editDiff } from "./fs/diff.ts";
 import { matchEdits } from "./fs/edit-match.ts";
-import { mutationTarget, withFileMutationQueue, withRemoteMutation } from "./fs/mutation.ts";
+import { defaultMutationCoordinator, mutationTarget } from "./fs/mutation.ts";
 import { checkAbort, hasCode, resolveToolPath } from "./fs/paths.ts";
 import type { EditToolDetails, EditToolInput, EditToolOptions, TypeBoxAgentTool } from "./types.ts";
 
@@ -68,6 +68,7 @@ export function createEditToolDefinition(
 	options?: EditToolOptions,
 ): FileToolDefinition<typeof editSchema, EditToolDetails | undefined> {
 	const ops = options?.operations;
+	const mutations = options?.mutations ?? defaultMutationCoordinator;
 	const canEdit = ops?.access ?? ((path: string) => access(path, constants.R_OK | constants.W_OK));
 	return {
 		name: "edit",
@@ -96,8 +97,7 @@ export function createEditToolDefinition(
 					}
 				});
 			const absolute = await resolveToolPath(path, ctx?.cwd || cwd, exists, signal);
-			const queue = ops ? withRemoteMutation : withFileMutationQueue;
-			return queue(absolute, async () => {
+			const edit = async () => {
 				checkAbort(signal);
 				try {
 					await canEdit(absolute);
@@ -126,10 +126,11 @@ export function createEditToolDefinition(
 				if (ops) await ops.writeFile(destination, bom + content);
 				else await writeFileAtomic(destination, bom + content, { preserveMode: true, signal });
 				return {
-					content: [{ type: "text", text: `Successfully replaced ${edits.length} block(s) in ${path}.` }],
+					content: [{ type: "text" as const, text: `Successfully replaced ${edits.length} block(s) in ${path}.` }],
 					details,
 				};
-			});
+			};
+			return ops ? mutations.remote(ops, absolute, edit, signal) : mutations.local(absolute, edit, signal);
 		},
 	};
 }

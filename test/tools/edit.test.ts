@@ -8,6 +8,18 @@ import { filesystem } from "./fs/fixtures.ts";
 describe("edit", () => {
 	const root = filesystem();
 
+	it("A fuzzy anchor inside a ligature expansion is refused without changing the file", async () => {
+		const path = join(root(), "note");
+		await writeFile(path, "pre ﬃ post");
+		const tool = createEditTool(root());
+		await expect(tool.execute("1", { path, edits: [{ oldText: "fi", newText: "X" }] })).rejects.toThrow(
+			"whole characters",
+		);
+		expect(await readFile(path, "utf8")).toBe("pre ﬃ post");
+		await expect(tool.execute("2", { path, edits: [{ oldText: "ffi", newText: "X" }] })).resolves.toBeDefined();
+		expect(await readFile(path, "utf8")).toBe("pre X post");
+	});
+
 	it("keeps pi's edit schema, legacy argument normalization, display diff and unified patch", async () => {
 		const tool = createEditToolDefinition(root());
 		expect(tool).toMatchObject({

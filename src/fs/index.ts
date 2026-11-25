@@ -1,1 +1,1 @@
-export { type AtomicWriteOptions, createFileAtomic, writeFileAtomic } from "./atomic.ts";
+export { type AtomicCreateResult, type AtomicWriteOptions, createFileAtomic, writeFileAtomic } from "./atomic.ts";

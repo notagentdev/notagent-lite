@@ -1,7 +1,10 @@
 import type { AgentTool, AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
 import type { ImageContent, ModelImageResizeOptions, TextContent } from "@earendil-works/pi-ai";
 import type { Static, TSchema } from "typebox";
-import type { ExtensionToolContext, ToolDefinition } from "../extensions/types.ts";
+import type { ExtensionToolContext, ToolDefinition } from "../extensions/index.ts";
+
+import type { MutationCoordinator } from "./fs/mutation.ts";
+import type { SearchBackend } from "./fs/ripgrep.ts";
 
 export type BashToolInput = {
 	/** Shell command to execute */
@@ -18,6 +21,9 @@ export type BashToolOutput = {
 	/** Combined stdout and stderr, possibly truncated */
 	output: string;
 	truncated: boolean;
+	output_incomplete?: boolean;
+	descendants_may_be_running?: boolean;
+	termination_error?: string;
 	/** Full output, when truncated */
 	full_output_path?: string;
 	/** Why the full output could not be saved, when truncated and saving failed */
@@ -27,6 +33,9 @@ export type BashToolOutput = {
 };
 
 export interface BashToolDetails {
+	outputIncomplete?: boolean;
+	descendantsMayBeRunning?: boolean;
+	terminationError?: string;
 	truncation?: TruncationResult;
 	fullOutputPath?: string;
 	/** Why the full output could not be saved to a temp file, when it could not. */
@@ -37,6 +46,13 @@ export interface BashToolDetails {
  * Pluggable operations for the bash tool.
  * Override these to delegate command execution to remote systems (for example SSH).
  */
+export interface BashExecutionResult {
+	exitCode: number | null;
+	outputIncomplete?: boolean;
+	descendantsMayBeRunning?: boolean;
+	terminationError?: string;
+}
+
 export interface BashOperations {
 	/**
 	 * Execute a command and stream output.
@@ -55,7 +71,7 @@ export interface BashOperations {
 			timeout?: number;
 			env?: NodeJS.ProcessEnv;
 		},
-	) => Promise<{ exitCode: number | null }>;
+	) => Promise<BashExecutionResult>;
 }
 
 export interface BashSpawnContext {
@@ -67,6 +83,8 @@ export interface BashSpawnContext {
 export type BashSpawnHook = (context: BashSpawnContext) => BashSpawnContext;
 
 export interface BashToolOptions {
+	/** Resolved agent directory whose bin child is prepended to PATH. */
+	agentDir?: string;
 	/** Custom operations for command execution. Default: local shell */
 	operations?: BashOperations;
 	/** Command prefix prepended to every command (for example shell setup commands) */
@@ -175,6 +193,7 @@ export interface WriteOperations {
 }
 
 export interface WriteToolOptions {
+	mutations?: MutationCoordinator;
 	/** Custom operations for file writing. Default: local filesystem */
 	operations?: WriteOperations;
 }
@@ -214,6 +233,7 @@ export interface EditOperations {
 }
 
 export interface EditToolOptions {
+	mutations?: MutationCoordinator;
 	/** Custom operations for file editing. Default: local filesystem */
 	operations?: EditOperations;
 }
@@ -243,19 +263,21 @@ export interface GrepToolDetails {
 
 /**
  * Pluggable operations for the grep tool.
- * The search itself always runs the local ripgrep; to search a remote system, override the tool's execute().
+ * The search uses the local filesystem. To search a remote system, override the tool's execute().
  */
 export interface GrepOperations {
 	/** Check if path is a directory. Throws if path does not exist. */
 	isDirectory: (absolutePath: string) => Promise<boolean> | boolean;
 	/**
-	 * @deprecated Ignored. Context lines come directly from ripgrep. Override the tool's execute() for remote search.
+	 * @deprecated Ignored. Override the tool's execute() for remote search.
 	 */
 	readFile?: (absolutePath: string) => Promise<string> | string;
 }
 
 export interface GrepToolOptions {
-	/** Custom operations for grep. Default: local filesystem plus ripgrep */
+	/** Session-selected executable path or "none". Omission uses the built-in JavaScript engine. */
+	searchBackend?: SearchBackend;
+	/** Custom filesystem metadata operations for grep. */
 	operations?: GrepOperations;
 }
 
@@ -330,7 +352,7 @@ export type PowerShellToolDetails = BashToolDetails;
 export type PowerShellToolInput = BashToolInput;
 
 export interface PowerShellToolOptions
-	extends Pick<BashToolOptions, "operations" | "exposeSessionEnvironment" | "spawnHook"> {}
+	extends Pick<BashToolOptions, "operations" | "exposeSessionEnvironment" | "spawnHook" | "agentDir"> {}
 
 export interface TruncationResult {
 	/** The truncated content */
@@ -371,6 +393,9 @@ export type ToolDef = ToolDefinition<any, any>;
 export type ToolName = "read" | "bash" | "powershell" | "edit" | "write" | "grep" | "find" | "ls";
 
 export interface ToolsOptions {
+	searchBackend?: SearchBackend;
+	agentDir?: string;
+	mutations?: MutationCoordinator;
 	read?: ReadToolOptions;
 	bash?: BashToolOptions;
 	powershell?: PowerShellToolOptions;

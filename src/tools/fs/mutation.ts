@@ -1,8 +1,6 @@
 import { lstat, readlink, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { hasCode, literalPath } from "./paths.ts";
-
-const lanes = new Map<string, Promise<void>>();
+import { checkAbort, hasCode, literalPath } from "./paths.ts";
 
 export async function mutationTarget(path: string, links = 0): Promise<string> {
 	try {
@@ -36,26 +34,62 @@ async function fileKeys(path: string): Promise<string[]> {
 	return keys;
 }
 
-export async function withFileMutationQueue<T>(absolutePath: string, operation: () => Promise<T>): Promise<T> {
-	return withMutationKeys(await fileKeys(absolutePath), operation);
+type Lanes = Map<string, Promise<void>>;
+
+export function createMutationCoordinator() {
+	const local: Lanes = new Map();
+	const remote = new WeakMap<object, Lanes>();
+	return {
+		async local<T>(path: string, operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+			checkAbort(signal);
+			return withMutationKeys(local, await fileKeys(path), operation, signal);
+		},
+		remote<T>(adapter: object, path: string, operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+			let lanes = remote.get(adapter);
+			if (!lanes) {
+				lanes = new Map();
+				remote.set(adapter, lanes);
+			}
+			return withMutationKeys(lanes, [path], operation, signal);
+		},
+	};
 }
 
-/** Remote operations have no filesystem identity API. Use the supplied absolute spelling. */
-export function withRemoteMutation<T>(absolutePath: string, operation: () => Promise<T>): Promise<T> {
-	return withMutationKeys([`remote:${absolutePath}`], operation);
+export type MutationCoordinator = ReturnType<typeof createMutationCoordinator>;
+
+/** The process-wide mutation coordinator for callers that do not provide their own. */
+export const defaultMutationCoordinator = createMutationCoordinator();
+
+/** Serialize a file mutation on the same lane as the default tools and other extension callers. */
+export async function withFileMutationQueue<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
+	return defaultMutationCoordinator.local(filePath, fn);
 }
 
-async function withMutationKeys<T>(keys: string[], operation: () => Promise<T>): Promise<T> {
-	const pending = keys.map((key) => lanes.get(key));
+async function withMutationKeys<T>(
+	lanes: Lanes,
+	keys: string[],
+	operation: () => Promise<T>,
+	signal?: AbortSignal,
+): Promise<T> {
+	checkAbort(signal);
+	const predecessors = Promise.all(keys.map((key) => lanes.get(key)));
 	const release = Promise.withResolvers<void>();
 	for (const key of keys) lanes.set(key, release.promise);
+	const cancelled = Promise.withResolvers<never>();
+	const abort = () => cancelled.reject(new Error("Operation aborted"));
+	signal?.addEventListener("abort", abort, { once: true });
 	try {
-		await Promise.all(pending);
+		await Promise.race([predecessors, cancelled.promise]);
+		checkAbort(signal);
 		return await operation();
 	} finally {
-		for (const key of keys) {
-			if (lanes.get(key) === release.promise) lanes.delete(key);
-		}
-		release.resolve();
+		signal?.removeEventListener("abort", abort);
+		// A cancelled reservation must still stand behind its predecessors for later callers.
+		void predecessors.then(() => {
+			for (const key of keys) {
+				if (lanes.get(key) === release.promise) lanes.delete(key);
+			}
+			release.resolve();
+		});
 	}
 }

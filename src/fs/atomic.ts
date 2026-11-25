@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { link, open, rename, rm, stat } from "node:fs/promises";
+import { type FileHandle, link, open, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 export interface AtomicWriteOptions {
@@ -11,35 +11,66 @@ export interface AtomicWriteOptions {
 
 type PublishOptions = Pick<AtomicWriteOptions, "mode" | "signal"> & { existingMode?: number };
 
-async function publishFile(
-	path: string,
-	data: string | Uint8Array,
-	{ mode, signal, existingMode }: PublishOptions,
-	publish: (temporary: string, destination: string) => Promise<void>,
-	keepTempAfterPublish: boolean,
-): Promise<void> {
-	signal?.throwIfAborted();
-	const temporary = join(dirname(path), `.bpi-${randomUUID()}.tmp`);
-	const file = await open(temporary, "wx", existingMode === undefined ? mode : 0o600);
-	let published = false;
+export interface AtomicCreateResult {
+	created: boolean;
+	cleanupError?: unknown;
+}
+
+async function writeAndClose(file: FileHandle, data: string | Uint8Array, { signal, existingMode }: PublishOptions) {
 	try {
-		try {
-			signal?.throwIfAborted();
-			await file.writeFile(data, { signal });
-			signal?.throwIfAborted();
-			// chmod applies the old mode even when the current umask would mask it at open.
-			if (existingMode !== undefined) await file.chmod(existingMode);
-			signal?.throwIfAborted();
-			await file.sync();
-		} finally {
-			await file.close();
-		}
 		signal?.throwIfAborted();
-		// Once publication starts, report its actual result even if cancellation arrives.
-		await publish(temporary, path);
-		published = true;
+		await file.writeFile(data, { signal });
+		signal?.throwIfAborted();
+		// chmod applies the old mode even when the current umask would mask it at open.
+		if (existingMode !== undefined) await file.chmod(existingMode);
+		signal?.throwIfAborted();
+		await file.sync();
 	} finally {
-		if (!published || keepTempAfterPublish) await rm(temporary, { force: true });
+		await file.close();
+	}
+}
+
+async function removeAfterFailure(path: string, error: unknown): Promise<never> {
+	try {
+		await rm(path, { force: true });
+	} catch (cleanupError) {
+		throw new AggregateError([error, cleanupError], `Operation and cleanup failed for ${path}`);
+	}
+	throw error;
+}
+
+async function writeTemporary(path: string, data: string | Uint8Array, options: PublishOptions): Promise<string> {
+	options.signal?.throwIfAborted();
+	const temporary = join(dirname(path), `.bpi-${randomUUID()}.tmp`);
+	const file = await open(temporary, "wx", options.existingMode === undefined ? options.mode : 0o600);
+	try {
+		await writeAndClose(file, data, options);
+		options.signal?.throwIfAborted();
+		return temporary;
+	} catch (error) {
+		return removeAfterFailure(temporary, error);
+	}
+}
+
+function errorCode(error: unknown) {
+	return error instanceof Error && "code" in error ? error.code : undefined;
+}
+
+async function writeExclusive(path: string, data: string, { mode, signal }: PublishOptions): Promise<boolean> {
+	signal?.throwIfAborted();
+	let file: FileHandle;
+	try {
+		file = await open(path, "wx", mode);
+	} catch (error) {
+		if (errorCode(error) === "EEXIST") return false;
+		throw error;
+	}
+	try {
+		// The name is published by open, so cancellation can no longer interrupt the write.
+		await writeAndClose(file, data, {});
+		return true;
+	} catch (error) {
+		return removeAfterFailure(path, error);
 	}
 }
 
@@ -62,26 +93,42 @@ export async function writeFileAtomic(
 	const { mode, signal, preserveMode } = options;
 	signal?.throwIfAborted();
 	const existingMode = preserveMode && mode === undefined ? await existingFileMode(path) : undefined;
-	return publishFile(path, data, { mode, signal, existingMode }, rename, false);
+	const temporary = await writeTemporary(path, data, { mode, signal, existingMode });
+	try {
+		signal?.throwIfAborted();
+		await rename(temporary, path);
+	} catch (error) {
+		await removeAfterFailure(temporary, error);
+	}
 }
 
-/** Publish a complete file only if the destination is absent. */
+/** Create an absent file exclusively. On filesystems without hard links, readers may see it during the write. */
 export async function createFileAtomic(
 	path: string,
 	data: string,
 	options: Pick<AtomicWriteOptions, "mode" | "signal">,
-): Promise<void> {
-	await publishFile(
-		path,
-		data,
-		options,
-		async (temporary, destination) => {
-			try {
-				await link(temporary, destination);
-			} catch (error) {
-				if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
-			}
-		},
-		true,
-	);
+): Promise<AtomicCreateResult> {
+	const temporary = await writeTemporary(path, data, options);
+	let created: boolean;
+	try {
+		options.signal?.throwIfAborted();
+		try {
+			await link(temporary, path);
+			created = true;
+		} catch (error) {
+			const code = errorCode(error);
+			if (code === "EEXIST") created = false;
+			else if (["ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EPERM", "EXDEV"].includes(String(code))) {
+				created = await writeExclusive(path, data, options);
+			} else throw error;
+		}
+	} catch (error) {
+		return removeAfterFailure(temporary, error);
+	}
+	try {
+		await rm(temporary, { force: true });
+		return { created };
+	} catch (cleanupError) {
+		return { created, cleanupError };
+	}
 }

@@ -27,6 +27,7 @@ export function searchOutput() {
 			if (!lines) return textOutput<Details>(empty);
 			const truncation = truncateHead(rows.join("\n"), { maxLines: Number.MAX_SAFE_INTEGER });
 			if (truncation.truncated) {
+				// The caller stops at the first omitted row; these totals describe the observed prefix.
 				truncation.totalLines = lines;
 				truncation.totalBytes = bytes;
 				details.truncation = truncation;

@@ -17,8 +17,11 @@ export function powerShellArgs(bootstrap: string): string[] {
 		"-NoLogo",
 		"-NoProfile",
 		"-NonInteractive",
-		"-EncodedCommand",
-		Buffer.from(bootstrap, "utf16le").toString("base64"),
+		"-OutputFormat",
+		"Text",
+		"-Command",
+		// Keep the fixed launcher free of quotes that require Windows argv escaping.
+		`Invoke-Expression ([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${Buffer.from(bootstrap, "utf16le").toString("base64")}')))`,
 	];
 }
 
@@ -32,16 +35,37 @@ try {
 	Remove-Item Env:${SCRIPT_ENV}
 	$block = [scriptblock]::Create($source)
 
-	# Capture $? within the script block. Invoking the block itself can reset it.
-	$status = @'
-if ($?) { exit 0 }
-if ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-if ($LASTEXITCODE -eq 0 -and $Error[0].FullyQualifiedErrorId -like 'NativeCommandError*') { exit 0 }
-exit 1
-'@
+	# A native status has meaning only for an identifiable final native command.
+	$status = 'if ($?) { exit 0 }' + [char]10
 	$end = $block.Ast.EndBlock
 	if ($null -ne $end -and $end.Statements.Count -gt 0) {
-		$offset = $end.Statements[$end.Statements.Count - 1].Extent.EndOffset
+		$last = $end.Statements[$end.Statements.Count - 1]
+		if ($last -is [System.Management.Automation.Language.PipelineAst] -and $last.PipelineElements.Count -eq 1) {
+			$command = $last.PipelineElements[0]
+			if ($command -is [System.Management.Automation.Language.CommandAst] -and
+				$command.InvocationOperator -ne [System.Management.Automation.Language.TokenKind]::Dot) {
+				$name = $command.GetCommandName()
+				if ($null -ne $name) {
+					$nameExpression = "'" + $name.Replace("'", "''") + "'"
+				} elseif ($command.CommandElements[0] -is [System.Management.Automation.Language.VariableExpressionAst]) {
+					$nameExpression = $command.CommandElements[0].Extent.Text
+				} else {
+					$nameExpression = '$null'
+				}
+				$status += @'
+$bpiCommand = __COMMAND__
+if ($bpiCommand -is [string] -and $bpiCommand) {
+	$bpiCommand = $ExecutionContext.SessionState.InvokeCommand.GetCommand($bpiCommand, [System.Management.Automation.CommandTypes]::All)
+}
+if ($bpiCommand -is [System.Management.Automation.AliasInfo]) { $bpiCommand = $bpiCommand.ResolvedCommand }
+if ($bpiCommand -is [System.Management.Automation.ApplicationInfo] -and $LASTEXITCODE -is [int]) { exit $LASTEXITCODE }
+'@.Replace('__COMMAND__', $nameExpression) + [char]10
+			}
+		}
+	}
+	$status += 'exit 1'
+	if ($null -ne $end -and $end.Statements.Count -gt 0) {
+		$offset = $last.Extent.EndOffset
 		$source = $source.Insert($offset, [string][char]10 + $status + [char]10)
 	} elseif ($null -ne $end -and -not $end.Unnamed) {
 		$source = $source.Insert($end.Extent.EndOffset - 1, [string][char]10 + $status + [char]10)

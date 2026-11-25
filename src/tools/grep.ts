@@ -3,7 +3,7 @@ import Type from "typebox";
 import { type FileToolDefinition, wrapFileTool } from "./fs/definition.ts";
 import { grepLocal } from "./fs/grep-lines.ts";
 import { checkAbort, hasCode, numericLimit, resolveToolPath } from "./fs/paths.ts";
-import { grepWithRipgrep, hasRipgrep } from "./fs/ripgrep.ts";
+import { grepWithRipgrep } from "./fs/ripgrep.ts";
 import { searchOutput } from "./fs/search-output.ts";
 import { DEFAULT_MAX_BYTES, GREP_MAX_LINE_LENGTH, truncateLine } from "./output/index.ts";
 import type { GrepToolDetails, GrepToolOptions, TypeBoxAgentTool } from "./types.ts";
@@ -39,6 +39,8 @@ export function createGrepToolDefinition(
 	cwd: string,
 	options?: GrepToolOptions,
 ): FileToolDefinition<typeof grepSchema, GrepToolDetails | undefined> {
+	const env = { ...process.env };
+	const ripgrep = options?.searchBackend === "none" ? undefined : options?.searchBackend;
 	const isDirectory = options?.operations?.isDirectory ?? (async (path: string) => (await stat(path)).isDirectory());
 	const exists =
 		options?.operations &&
@@ -54,7 +56,7 @@ export function createGrepToolDefinition(
 	return {
 		name: "grep",
 		label: "grep",
-		description: `Search file contents for a pattern. Returns matching lines with file paths and line numbers. Respects .gitignore. Output is truncated to ${DEFAULT_LIMIT} matches or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Long lines are truncated to ${GREP_MAX_LINE_LENGTH} chars.`,
+		description: `Search file contents for a pattern. Returns matching lines with file paths and line numbers. Respects .gitignore. Uses ${ripgrep ? "Rust regular expressions (ripgrep) in ripgrep traversal order" : "JavaScript regular expressions in depth-first filesystem enumeration order"}. Output is truncated to ${DEFAULT_LIMIT} matches or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first). Long lines are truncated to ${GREP_MAX_LINE_LENGTH} chars.`,
 		promptSnippet: grepToolSystemPromptContribution.snippet,
 		parameters: grepSchema,
 		async execute(toolCallId, input, signal, onUpdate, ctx) {
@@ -69,12 +71,10 @@ export function createGrepToolDefinition(
 				throw new Error(`Path not found: ${root}`, { cause: error });
 			}
 			checkAbort(signal);
-			const useRipgrep = await hasRipgrep(signal);
-			checkAbort(signal);
 			const context = Math.min(numericLimit(input.context, 0, 0), DEFAULT_MAX_BYTES);
 			const limit = numericLimit(input.limit, DEFAULT_LIMIT);
-			const matches = useRipgrep
-				? grepWithRipgrep(root, base, directory, input, context, signal)
+			const matches = ripgrep
+				? grepWithRipgrep(ripgrep, root, base, directory, input, context, env, signal)
 				: grepLocal(root, directory, input, context, signal);
 			const output = searchOutput();
 			const details: GrepToolDetails = {};
@@ -98,7 +98,7 @@ export function createGrepToolDefinition(
 				} else if (row.match) {
 					details.matchLimitReached = limit;
 				}
-				if (details.matchLimitReached && (!trailing || row.number === trailingEnd)) break;
+				if (output.exceeded || (details.matchLimitReached && (!trailing || row.number === trailingEnd))) break;
 			}
 			checkAbort(signal);
 			const notices = details.matchLimitReached

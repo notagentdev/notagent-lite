@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import Type from "typebox";
 import { writeFileAtomic } from "../fs/index.ts";
 import { type FileToolDefinition, wrapFileTool } from "./fs/definition.ts";
-import { mutationTarget, withFileMutationQueue, withRemoteMutation } from "./fs/mutation.ts";
+import { defaultMutationCoordinator, mutationTarget } from "./fs/mutation.ts";
 import { checkAbort, literalPath, resolveToolPath } from "./fs/paths.ts";
 import type { TypeBoxAgentTool, WriteToolOptions } from "./types.ts";
 
@@ -24,6 +24,7 @@ export function createWriteToolDefinition(
 	options?: WriteToolOptions,
 ): FileToolDefinition<typeof writeSchema, undefined> {
 	const ops = options?.operations;
+	const mutations = options?.mutations ?? defaultMutationCoordinator;
 	return {
 		name: "write",
 		label: "write",
@@ -38,21 +39,30 @@ export function createWriteToolDefinition(
 			const base = ctx?.cwd || cwd;
 			if (ops) {
 				const absolute = literalPath(path, base);
-				await withRemoteMutation(absolute, async () => {
-					checkAbort(signal);
-					await ops.mkdir(dirname(absolute));
-					checkAbort(signal);
-					await ops.writeFile(absolute, content);
-				});
+				await mutations.remote(
+					ops,
+					absolute,
+					async () => {
+						checkAbort(signal);
+						await ops.mkdir(dirname(absolute));
+						checkAbort(signal);
+						await ops.writeFile(absolute, content);
+					},
+					signal,
+				);
 			} else {
 				const absolute = await resolveToolPath(path, base, undefined, signal, true);
-				await withFileMutationQueue(absolute, async () => {
-					checkAbort(signal);
-					const destination = await mutationTarget(absolute);
-					checkAbort(signal);
-					await mkdir(dirname(destination), { recursive: true });
-					await writeFileAtomic(destination, content, { preserveMode: true, signal });
-				});
+				await mutations.local(
+					absolute,
+					async () => {
+						checkAbort(signal);
+						const destination = await mutationTarget(absolute);
+						checkAbort(signal);
+						await mkdir(dirname(destination), { recursive: true });
+						await writeFileAtomic(destination, content, { preserveMode: true, signal });
+					},
+					signal,
+				);
 			}
 			return { content: [{ type: "text", text: `Successfully wrote to ${path}` }], details: undefined };
 		},

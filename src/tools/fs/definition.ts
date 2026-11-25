@@ -1,6 +1,6 @@
 import type { AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
 import type { Static, TSchema } from "typebox";
-import type { ExtensionToolContext, ToolDefinition } from "../../extensions/types.ts";
+import type { ExtensionToolContext, ToolDefinition } from "../../extensions/index.ts";
 import type { TypeBoxAgentTool } from "../types.ts";
 
 export interface FileToolDefinition<Schema extends TSchema, Details>

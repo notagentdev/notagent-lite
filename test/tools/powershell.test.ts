@@ -61,6 +61,22 @@ suite(available ? "PowerShell on local pwsh" : "PowerShell skipped because pwsh 
 		expect(result.outcome, name).toEqual({ kind: "exited", code, drained: true });
 	});
 
+	test("An earlier native status is not reused for a final PowerShell cmdlet error", async () => {
+		const result = await captureOwned(backend.run(`${nativeFailure}; Write-Error 'unrelated'`, { cwd }), 1000);
+		expect(result.outcome).toMatchObject({ kind: "exited", code: 1 });
+	});
+
+	test("A PowerShell cmdlet error is captured as readable stderr", async () => {
+		const result = await captureOwned(
+			backend.run("Write-Error 'directory missing'; Write-Output 'continued'", { cwd }),
+			1000,
+		);
+		expect(result.stderr).toContain("directory missing");
+		expect(result.stderr).not.toMatch(/CLIXML|<Objs/);
+		expect(result.stdout.trim()).toBe("continued");
+		expect(result.outcome).toMatchObject({ kind: "exited", code: 0 });
+	});
+
 	test("sets the three UTF-8 encodings without a BOM and passes stdin through", async () => {
 		const script = `
 			[Console]::WriteLine([Console]::InputEncoding.WebName)
@@ -103,7 +119,14 @@ suite(available ? "PowerShell on local pwsh" : "PowerShell skipped because pwsh 
 		expect(created).toHaveLength(2);
 		expect(created[0]?.path).not.toBe(created[1]?.path);
 		for (const { path, args } of created) {
-			expect(args.slice(0, 4)).toEqual(["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand"]);
+			expect(args.slice(0, 6)).toEqual([
+				"-NoLogo",
+				"-NoProfile",
+				"-NonInteractive",
+				"-OutputFormat",
+				"Text",
+				"-Command",
+			]);
 			expect(args).not.toContain("-ExecutionPolicy");
 			expect(args).toEqual(created[0]?.args);
 			await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
