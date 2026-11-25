@@ -247,12 +247,21 @@ export type SessionListProgress = (
  * Branching moves the leaf to an earlier entry, allowing new branches without
  * modifying history.
  *
+ * Persistent writes resolve after the bytes have been written to the session file.
+ * A new session buffers entries in memory until its first user or assistant message,
+ * which writes the header and buffered entries together. In-memory sessions resolve
+ * when the entry is committed to the in-memory journal.
+ *
  * Use buildSessionContext() to get the resolved message list for the LLM, which
  * handles compaction summaries and follows the path from root to current leaf.
  */
 export interface SessionManager {
-	/** Switch to a different session file (used for resume and branching) */
-	setSessionFile(sessionFile: string): void;
+	/**
+	 * Switch to a different session file (used for resume and branching).
+	 * Resolves after queued writes finish, the new session is loaded, and any initialization
+	 * or migration bytes have been written to disk.
+	 */
+	setSessionFile(sessionFile: string): Promise<void>;
 
 	newSession(options?: NewSessionOptions): string | undefined;
 
@@ -268,26 +277,24 @@ export interface SessionManager {
 
 	getSessionFile(): string | undefined;
 
-	_persist(entry: SessionEntry): void;
-
-	/** Append a message as child of current leaf, then advance leaf. Returns entry id.
+	/** Append a message as child of current leaf, then advance leaf. Resolves to the entry ID.
 	 * Does not allow writing CompactionSummaryMessage and BranchSummaryMessage directly.
 	 * Reason: we want these to be top-level entries in the session, not message session entries,
 	 * so it is easier to find them.
 	 * These need to be appended via appendCompaction() and appendBranchSummary() methods.
 	 */
-	appendMessage(message: Message | CustomMessage | BashExecutionMessage): string;
+	appendMessage(message: Message | CustomMessage | BashExecutionMessage): Promise<string>;
 
-	/** Append a thinking level change as child of current leaf, then advance leaf. Returns entry id. */
-	appendThinkingLevelChange(thinkingLevel: string): string;
+	/** Append a thinking level change as child of current leaf, then advance leaf. Resolves to the entry ID. */
+	appendThinkingLevelChange(thinkingLevel: string): Promise<string>;
 
-	/** Append a model change as child of current leaf, then advance leaf. Returns entry id. */
-	appendModelChange(provider: string, modelId: string): string;
+	/** Append a model change as child of current leaf, then advance leaf. Resolves to the entry ID. */
+	appendModelChange(provider: string, modelId: string): Promise<string>;
 
-	/** Append model-attributed usage that does not participate in LLM context. Returns the appended entry. */
-	appendUsage(kind: string, provider: string, model: string, usage: Usage, note?: string): UsageEntry;
+	/** Append model-attributed usage that does not participate in LLM context. Resolves to the appended entry. */
+	appendUsage(kind: string, provider: string, model: string, usage: Usage, note?: string): Promise<UsageEntry>;
 
-	/** Append a compaction summary as child of current leaf, then advance leaf. Returns entry id. */
+	/** Append a compaction summary as child of current leaf, then advance leaf. Resolves to the entry ID. */
 	appendCompaction<T = unknown>(
 		summary: string,
 		firstKeptEntryId: string | null,
@@ -295,13 +302,13 @@ export interface SessionManager {
 		details?: T,
 		fromHook?: boolean,
 		usage?: Usage,
-	): string;
+	): Promise<string>;
 
-	/** Append a custom entry (for extensions) as child of current leaf, then advance leaf. Returns entry id. */
-	appendCustomEntry(customType: string, data?: unknown): string;
+	/** Append a custom entry (for extensions) as child of current leaf, then advance leaf. Resolves to the entry ID. */
+	appendCustomEntry(customType: string, data?: unknown): Promise<string>;
 
-	/** Append a session info entry (e.g., display name). Returns entry id. */
-	appendSessionInfo(name: string): string;
+	/** Append a session info entry (e.g., display name). Resolves to the entry ID. */
+	appendSessionInfo(name: string): Promise<string>;
 
 	/** Get the current session name from the latest session_info entry, if any. */
 	getSessionName(): string | undefined;
@@ -312,17 +319,17 @@ export interface SessionManager {
 	 * @param content Message content (string or TextContent/ImageContent array)
 	 * @param display Whether to show in TUI (true = styled display, false = hidden)
 	 * @param details Optional extension-specific metadata (not sent to LLM)
-	 * @returns Entry id
+	 * @returns Promise that resolves to the entry ID
 	 */
 	appendCustomMessageEntry<T = unknown>(
 		customType: string,
 		content: string | (TextContent | ImageContent)[],
 		display: boolean,
 		details?: T,
-	): string;
+	): Promise<string>;
 
 	/** Append a branch-local edit to an earlier model-visible entry. */
-	appendContextEdit(targetId: string, replacement: ContextEditEntry["replacement"]): string;
+	appendContextEdit(targetId: string, replacement: ContextEditEntry["replacement"]): Promise<string>;
 
 	getLeafId(): string | null;
 
@@ -345,7 +352,7 @@ export interface SessionManager {
 	 * Labels are user-defined markers for bookmarking/navigation.
 	 * Pass undefined or empty string to clear the label.
 	 */
-	appendLabelChange(targetId: string, label: string | undefined): string;
+	appendLabelChange(targetId: string, label: string | undefined): Promise<string>;
 
 	/**
 	 * Walk from entry to root, returning all entries in path order.
@@ -408,7 +415,8 @@ export interface SessionManager {
 	/**
 	 * Start a new branch with a summary of the abandoned path.
 	 * Same as branch(), but also appends a branch_summary entry that captures
-	 * context from the abandoned conversation path.
+	 * context from the abandoned conversation path. Resolves to the entry ID
+	 * with the same write timing as appendMessage().
 	 */
 	branchWithSummary(
 		branchFromId: string | null,
@@ -416,14 +424,16 @@ export interface SessionManager {
 		details?: unknown,
 		fromHook?: boolean,
 		usage?: Usage,
-	): string;
+	): Promise<string>;
 
 	/**
 	 * Create a new session file containing only the path from root to the specified leaf.
 	 * Useful for extracting a single conversation path from a branched session.
-	 * Returns the new session file path, or undefined if not persisting.
+	 * Resolves to the new session file path after the bytes are on disk when the
+	 * branch contains a user or assistant message. A branch with setup entries
+	 * alone defers file creation. In-memory sessions resolve to undefined.
 	 */
-	createBranchedSession(leafId: string): string | undefined;
+	createBranchedSession(leafId: string): Promise<string | undefined>;
 }
 
 export interface SessionManagerStatic {
@@ -435,19 +445,20 @@ export interface SessionManagerStatic {
 	create(cwd: string, sessionDir?: string, options?: NewSessionOptions): SessionManager;
 
 	/**
-	 * Open a specific session file.
+	 * Open a specific session file. Any initialization or migration bytes are on disk
+	 * when the promise resolves.
 	 * @param path Path to session file
 	 * @param sessionDir Optional session directory for /new or /branch. If omitted, derives from file's parent.
 	 * @param cwdOverride Optional cwd override instead of the session header cwd.
 	 */
-	open(path: string, sessionDir?: string, cwdOverride?: string): SessionManager;
+	open(path: string, sessionDir?: string, cwdOverride?: string): Promise<SessionManager>;
 
 	/**
 	 * Continue the most recent session, or create new if none.
 	 * @param cwd Working directory
 	 * @param sessionDir Optional session directory. If omitted, uses default (~/.pi/agent/sessions/<encoded-cwd>/).
 	 */
-	continueRecent(cwd: string, sessionDir?: string): SessionManager;
+	continueRecent(cwd: string, sessionDir?: string): Promise<SessionManager>;
 
 	/** Create an in-memory session (no file persistence), optionally from entries held outside the filesystem. */
 	inMemory(cwd?: string, options?: NewSessionOptions, entries?: FileEntry[]): SessionManager;
@@ -455,11 +466,17 @@ export interface SessionManagerStatic {
 	/**
 	 * Fork a session from another project directory into the current project.
 	 * Creates a new session in the target cwd with the full history from the source session.
+	 * Resolves when the forked session bytes have been written to disk.
 	 * @param sourcePath Path to the source session file
 	 * @param targetCwd Target working directory (where the new session will be stored)
 	 * @param sessionDir Optional session directory. If omitted, uses default for targetCwd.
 	 */
-	forkFrom(sourcePath: string, targetCwd: string, sessionDir?: string, options?: NewSessionOptions): SessionManager;
+	forkFrom(
+		sourcePath: string,
+		targetCwd: string,
+		sessionDir?: string,
+		options?: NewSessionOptions,
+	): Promise<SessionManager>;
 
 	/**
 	 * Find an exact session ID without loading transcript bodies.
@@ -467,7 +484,7 @@ export interface SessionManagerStatic {
 	 * @param id Exact session ID
 	 * @param sessionDir Optional session directory. If omitted, uses default (~/.pi/agent/sessions/<encoded-cwd>/).
 	 */
-	findById(cwd: string, id: string, sessionDir?: string): string | undefined;
+	findById(cwd: string, id: string, sessionDir?: string): Promise<string | undefined>;
 
 	/**
 	 * List all sessions for a directory.
