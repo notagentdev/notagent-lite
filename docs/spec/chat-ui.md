@@ -1014,9 +1014,14 @@ With a draft (pinned by `input_text_keeps_its_marker_and_spacing_when_padding_ch
 ### 7.1 Rows
 
 1. **Stats row** (always).
-2. **Location row** (only if non-empty): `cwd` (home → `~`) + ` (branch)` when
-   `showWorkspaceInFooter` is on (default **off**), and the session name when set, joined by
-   ` • `. Whole row `fg(dim)`, truncated to the content width with `fg(dim,"...")`.
+2. **Location and session name row** (shown when either side has text). The left side shows
+   `cwd` (home → `~`) and ` (branch)` when `showWorkspaceInFooter` is on (default **off**).
+   The right side shows the session name in `success`, with the first-prompt fallback visible
+   while automatic naming runs. It shares the stats row's right edge and gap. The name keeps its
+   room: a location that does not fit beside it is truncated with `fg(dim,"...")`, and only a name
+   wider than the row is truncated itself.
+   The notagent-lite owner chose this layout. The source product joins both values on the left
+   with ` • `.
 3. **Goal row** (notagent goal mode; optional): `fg(dim,"[goal ")` + `fg(c, "● <status> · <turns> · <tokens>")` + `fg(dim,"]")`.
 
 Each row starts with 2 spaces; content width `W - 4` (padding `min(2, floor(W/2))` on each side);

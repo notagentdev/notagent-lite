@@ -70,6 +70,7 @@ export interface PrefixBlock {
 
 /** A billed request: when it arrived, its blocks, where the cache read ended, and the usage it reported. */
 export interface BilledRequest {
+	rawBody: Buffer;
 	index: number;
 	at: number;
 	body: JsonObject;
@@ -415,12 +416,13 @@ function streamReply(
 	response.end();
 }
 
-async function readBody(request: IncomingMessage): Promise<JsonObject> {
+async function readBody(request: IncomingMessage) {
 	const chunks: Buffer[] = [];
 	for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
-	const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+	const rawBody = Buffer.concat(chunks);
+	const parsed: unknown = JSON.parse(rawBody.toString("utf8"));
 	if (!isObject(parsed)) throw new RequestError(400, "request body must be a JSON object");
-	return parsed;
+	return { body: parsed, rawBody };
 }
 
 function sendError(response: ServerResponse, status: number, message: string): void {
@@ -441,7 +443,7 @@ export async function startAnthropicSimulator(options: SimulatorOptions): Promis
 		if (request.method !== "POST" || path !== "/v1/messages") {
 			throw new RequestError(404, `${request.method} ${path} is not simulated`);
 		}
-		const body = await readBody(request);
+		const { body, rawBody } = await readBody(request);
 		if (body.stream !== true) throw new RequestError(400, "the simulation only answers stream: true");
 		const blocks = prefixBlocks(body);
 		const at = clock;
@@ -450,7 +452,7 @@ export async function startAnthropicSimulator(options: SimulatorOptions): Promis
 		const reply = options.script({ index, body });
 		const toolUseIds = (reply.toolCalls ?? []).map(() => `toolu_sim_${++toolUses}`);
 		const billed = { ...usage, output_tokens: outputTokens(reply) };
-		requests.push({ index, at, body, blocks, readEnd, usage: billed, toolUseIds });
+		requests.push({ index, at, body, rawBody, blocks, readEnd, usage: billed, toolUseIds });
 		clock += options.stepMs;
 		streamReply(response, `msg_sim_${index}`, String(body.model), reply, billed, toolUseIds);
 	};

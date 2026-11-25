@@ -705,6 +705,14 @@ export class SettingsManager implements SettingsManagerContract {
 		this.update("global", { sessionShareDestination: destination });
 	}
 
+	getAutoSessionName(): boolean {
+		return this.settings.autoSessionName ?? true;
+	}
+
+	setAutoSessionName(enabled: boolean): void {
+		this.update("global", { autoSessionName: enabled });
+	}
+
 	getContextFolding(): boolean {
 		return this.settings.contextFolding ?? true;
 	}

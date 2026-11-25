@@ -115,7 +115,9 @@ export function streamRequest(
 	model: Model<string>,
 	context: Context,
 	options: StreamOptions = {},
+	scope: "session" | "isolated" = "session",
 ) {
+	if (scope === "isolated") return generation.models.streamSimple(model, context, options);
 	const runner = generation.extensions;
 	return generation.models.streamSimple(model, context, {
 		...options,

@@ -226,3 +226,22 @@ it("defaults context folding on and validates and saves the global boolean", asy
 	const invalid = await SettingsManager.create(cwd, agent);
 	expect(invalid.drainErrors()[0]?.error.message).toContain("contextFolding");
 });
+
+it("defaults automatic session naming on and validates and persists the boolean", async () => {
+	const settings = await SettingsManager.create(cwd, agent);
+	expect(settings.getAutoSessionName()).toBe(true);
+	settings.setAutoSessionName(false);
+	await settings.flush();
+	expect(JSON.parse(await readFile(global, "utf8"))).toMatchObject({ autoSessionName: false });
+	expect((await SettingsManager.create(cwd, agent)).getAutoSessionName()).toBe(false);
+	await writeFile(global, '{"autoSessionName":"false"}');
+	const invalid = await SettingsManager.create(cwd, agent);
+	expect(invalid.drainErrors()[0]?.error.message).toContain("autoSessionName");
+});
+
+it("honors a trusted project override for automatic session naming", async () => {
+	await writeFile(project, '{"autoSessionName":false}');
+	expect((await SettingsManager.create(cwd, agent)).getAutoSessionName()).toBe(true);
+	const trusted = await SettingsManager.create(cwd, agent, { projectTrusted: true });
+	expect(trusted.getAutoSessionName()).toBe(false);
+});

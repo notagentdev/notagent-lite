@@ -12,7 +12,13 @@ import type { SettingsManagerContract } from "../config/index.ts";
 import { createExtensionRuntime, ExtensionRunner } from "../extensions/index.ts";
 import { createContextFoldToolDefinition } from "../fold/index.ts";
 import { HookDispatcher, type HookEvent, type HookInvocation } from "../hooks/index.ts";
-import { effectiveThinkingLevel, isThinkingLevel, keepsSystemMessagesInPlace, ModelRegistry } from "../models/index.ts";
+import {
+	effectiveThinkingLevel,
+	isThinkingLevel,
+	keepsSystemMessagesInPlace,
+	ModelRegistry,
+	VIRTUAL_MODEL_API,
+} from "../models/index.ts";
 import {
 	type BuildSystemPromptOptions,
 	buildSystemPromptSections,
@@ -28,6 +34,7 @@ import { SessionFoldIndex } from "./fold-index.ts";
 import { awaitPolicy } from "./policy.ts";
 import { forcedSystemHead, projectSystemMessage } from "./request.ts";
 import { RequestProjection } from "./request-projection.ts";
+import { fallbackThreadTitle, requestSessionTitle } from "./session-title.ts";
 import type { RuntimeState } from "./state.ts";
 import { ToolCatalog } from "./tool-catalog.ts";
 import { ToolWork } from "./tool-execution.ts";
@@ -51,6 +58,13 @@ export class Generation {
 	readonly settings: SettingsManagerContract;
 	readonly resources: ResourceLoader;
 	readonly writes = new SessionWrites();
+	private pendingManualSessionNames = 0;
+	private sessionTitle?: {
+		controller: AbortController;
+		fallback?: string;
+		changed: () => void;
+		model: PromiseWithResolvers<Model<string> | undefined>;
+	};
 	readonly toolWork = new ToolWork();
 	readonly events: SessionEvents;
 	private readonly inventory: ToolCatalog;
@@ -280,13 +294,98 @@ export class Generation {
 		return this.session.getCwd();
 	}
 
-	setSessionName(name: string): Promise<void> {
-		return this.writes.run(async () => {
+	get sessionTitlePreview(): string | undefined {
+		return this.sessionTitle?.fallback;
+	}
+
+	startSessionTitle(message: string, changed: () => void): void {
+		const { model } = this;
+		const text = message.trim();
+		if (
+			!model ||
+			!text ||
+			text.startsWith("/") ||
+			text.startsWith("!") ||
+			this.sessionTitle ||
+			this.pendingManualSessionNames > 0 ||
+			this.session.getSessionName() ||
+			!this.settings.getAutoSessionName()
+		)
+			return;
+
+		const controller = new AbortController();
+		const request = {
+			controller,
+			fallback: fallbackThreadTitle(text),
+			changed,
+			model: Promise.withResolvers<Model<string> | undefined>(),
+		};
+		const physical = model.api === VIRTUAL_MODEL_API ? this.dispatchedModel : model;
+		if (physical) request.model.resolve(physical);
+		this.sessionTitle = request;
+		this.titlePreviewChanged(request.changed);
+		const { signal } = controller;
+		const complete = async () => {
+			let title: string | undefined;
+			try {
+				const selected = await request.model.promise;
+				if (selected && !signal.aborted) title = await requestSessionTitle(this, selected, text, signal);
+			} catch {
+				// The first user message is the title when the hidden request fails.
+				title = request.fallback;
+			}
+			const name = title ?? request.fallback;
+			if (name && !signal.aborted) await this.setSessionName(name, signal);
+		};
+		this.detach(
+			complete().finally(() => {
+				if (this.sessionTitle !== request) return;
+				this.sessionTitle = undefined;
+				this.titlePreviewChanged(request.changed);
+			}),
+		);
+	}
+
+	cancelSessionTitle(): void {
+		const request = this.sessionTitle;
+		if (!request) return;
+		this.sessionTitle = undefined;
+		request.controller.abort();
+		request.model.resolve(undefined);
+		this.titlePreviewChanged(request.changed);
+	}
+
+	setDispatchedModel(model: Model<string> | undefined): void {
+		this.dispatchedModel = model;
+		// A virtual model's router may update shared state. Reuse the route chosen by the conversation.
+		this.sessionTitle?.model.resolve(model);
+	}
+
+	private titlePreviewChanged(changed: () => void): void {
+		try {
+			changed();
+		} catch (error) {
+			this.events.emit({ type: "observer_error", error });
+		}
+	}
+
+	setSessionName(name: string, automatic?: AbortSignal): Promise<void> {
+		if (!automatic) {
+			this.pendingManualSessionNames++;
+			this.cancelSessionTitle();
+		}
+		const write = this.writes.run(async () => {
 			const previous = this.session.getSessionName();
+			if (automatic && (automatic.aborted || previous || !this.settings.getAutoSessionName())) return;
 			await this.session.appendSessionInfo(name.trim());
 			const nameAfter = this.session.getSessionName();
 			if (previous !== nameAfter) this.notify({ type: "session_info_changed", name: nameAfter });
 		});
+		return automatic
+			? write
+			: write.finally(() => {
+					this.pendingManualSessionNames--;
+				});
 	}
 
 	restoreTools(): void {

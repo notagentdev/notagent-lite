@@ -22,6 +22,9 @@ receive their first declaration before the next pending input, at the current en
 The provider adapter handles the resulting transcript without a leading system message. Legacy pi
 entries with omitted or null system content are read as empty text.
 
+notagent-lite names interactive sessions automatically. Pi requires manual naming.
+Both write names in pi's `session_info` journal entry format.
+
 Plain print emits the assistant response. JSON and RPC carry system messages in the normal message
 lifecycle events, and RPC includes them in `get_messages`. The interactive transcript omits system
 rows and the tree shows them under its all-entries filter.

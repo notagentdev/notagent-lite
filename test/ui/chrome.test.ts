@@ -134,7 +134,7 @@ describe("footer", () => {
 		expect(stripTerminalSequences(row ?? "")).toBe("  ↑12k ↓1.4k R45k W3.1k CHR92.1% $0.042 6.1%/200k  ");
 	});
 
-	it("adds the location row with home shortened, branch and session name", () => {
+	it("aligns the title under the model and keeps the shortened location and branch on the left", () => {
 		const rows = frame(
 			new Footer(theme, {
 				...state,
@@ -142,7 +142,42 @@ describe("footer", () => {
 				sessionName: "fix tests",
 			}).render(80),
 		);
-		expect(rows[1]).toBe("  ~/demo (main) • fix tests");
+		expect(rows[1]).toBe(`  ~/demo (main)${" ".repeat(54)}fix tests`);
+		expect(rows[1]?.length).toBe(rows[0]?.length);
+	});
+
+	it("keeps the whole title and truncates a location that does not fit beside it", () => {
+		const cwd = `/srv/${"deep/".repeat(30)}project`;
+		const [stats, row] = frame(
+			new Footer(theme, { ...state, workspace: { cwd }, sessionName: "fix tests" }).render(80),
+		);
+		expect(row?.endsWith("...  fix tests")).toBe(true);
+		expect(row?.startsWith("  /srv/deep/")).toBe(true);
+		expect(row?.length).toBe(stats?.length);
+	});
+
+	it("truncates a title that is wider than the row and drops the location", () => {
+		const rows = frame(
+			new Footer(theme, { ...state, workspace: { cwd: "/srv/project" }, sessionName: "x".repeat(300) }).render(40),
+		);
+		expect(rows[1]).not.toContain("/srv");
+		expect(rows[1]?.trimEnd().endsWith("...")).toBe(true);
+		expectWithinWidth(rows, 40);
+	});
+
+	it("right-aligns a title without a workspace and omits the row when both sides are empty", () => {
+		const model = { id: "model", provider: "anthropic", reasoning: false };
+		const [stats, name] = frame(new Footer(theme, { ...state, model, sessionName: "Title" }).render(80));
+		expect(name).toBe(`${" ".repeat(73)}Title`);
+		expect(name?.length).toBe(stats?.length);
+		expect(new Footer(theme, { ...state, workspace: { cwd: "" }, sessionName: "\x1b[31m" }).render(80)).toHaveLength(1);
+	});
+
+	it("neutralizes terminal sequences and line breaks in a session title", () => {
+		const [, name] = new Footer(theme, { ...state, sessionName: "\x1b]52;c;PAYLOAD\x07First\nsecond" }).render(80);
+		expect(name).not.toContain("PAYLOAD");
+		expect(name).not.toContain("\x1b]52;");
+		expect(name).toContain(theme.fg("success", "First second"));
 	});
 
 	it("stays within every width", () => {
@@ -191,7 +226,7 @@ describe("footer", () => {
 					dim(" (") +
 					muted("main") +
 					dim(")") +
-					dim(" • ") +
+					dim(" ".repeat(94)) +
 					palette.fg("success", "fix tests"),
 			);
 		});
@@ -242,8 +277,13 @@ describe("footer", () => {
 			const [leftClipped] = footer.render(20);
 			expect(leftClipped).toContain(`${palette.getFgAnsi("muted")}R4\x1b[0m${dim("...")}`);
 			const [, locationClipped] = footer.render(26);
-			expect(locationClipped).toContain(`${palette.getFgAnsi("success")}fix\x1b[0m${dim("...")}`);
-			expect(frame([locationClipped ?? ""])[0]).toBe("  ~/demo (main) • fix...");
+			expect(locationClipped).toContain(palette.fg("success", "fix tests"));
+			expect(locationClipped).toContain(dim("..."));
+			expect(frame([locationClipped ?? ""])[0]).toBe("  ~/demo (...  fix tests");
+			const [, locationDropped] = footer.render(18);
+			expect(frame([locationDropped ?? ""])[0]).toBe("       fix tests");
+			const [, titleClipped] = footer.render(12);
+			expect(frame([titleClipped ?? ""])[0]).toBe("    fix...");
 		});
 	});
 });

@@ -47,6 +47,9 @@ The built-in ClinePass provider (`cline-pass`) uses `CLINE_API_KEY` or a Cline A
   JSON Lines RPC protocol (`--mode rpc`). RPC replies to `export_html` with an unsupported error.
 - **Sessions**: an append-only JSONL tree in pi's format under `~/.notagent-lite/agent/sessions/`; `-c` continues,
   `-r` / `/resume` picks one, `/tree` and `/fork` branch.
+  Interactive sessions get a name from their first prompt and show it under the model.
+  Automatic naming costs one small extra model request per new session. Turn it off with
+  `autoSessionName: false` or the **Automatic session names** row in `/settings`.
 - **Context folding**: `context_fold` with a summary covers the oldest unfolded step through the newest
   finished step. A reminder names the range, and the model can fold alongside its next tool calls.
   The original work can be restored. Setting `contextFolding` (default on). See `docs/spec/context-folding.md`.

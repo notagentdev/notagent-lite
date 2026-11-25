@@ -234,13 +234,15 @@ export function createCommands(host: CommandHost) {
 	};
 
 	const name = async (args: string) => {
+		const currentName = runtime.sessionName ?? runtime.sessionTitlePreview;
+		runtime.cancelSessionTitle();
 		const value =
 			args ||
 			(await choose<string>(
 				(done) =>
 					new InputDialog(host.context(), {
 						title: "Session name",
-						initialValue: runtime.sessionName,
+						initialValue: currentName,
 						onDone: done,
 					}),
 			));
@@ -281,6 +283,12 @@ export function createCommands(host: CommandHost) {
 						{ kind: "boolean", id: "compaction", label: "Automatic compaction", value: runtime.autoCompactionEnabled },
 						{ kind: "boolean", id: "contextFolding", label: "Context folding", value: runtime.contextFoldingEnabled },
 						{ kind: "boolean", id: "retry", label: "Automatic retry", value: runtime.autoRetryEnabled },
+						{
+							kind: "boolean",
+							id: "autoSessionName",
+							label: "Automatic session names",
+							value: manager.getAutoSessionName(),
+						},
 						{ kind: "boolean", id: "thinking", label: "Hide thinking blocks", value: manager.getHideThinkingBlock() },
 						{
 							kind: "boolean",
@@ -321,6 +329,10 @@ export function createCommands(host: CommandHost) {
 								break;
 							case "retry":
 								runtime.setAutoRetryEnabled(value === true);
+								break;
+							case "autoSessionName":
+								manager.setAutoSessionName(value === true);
+								if (value !== true) runtime.cancelSessionTitle();
 								break;
 							case "thinking":
 								host.toggleThinking(value === true);

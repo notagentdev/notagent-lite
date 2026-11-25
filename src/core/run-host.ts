@@ -161,7 +161,7 @@ export class SessionRunHost implements RunHost {
 			beforeDispatch: async ({ model, thinkingLevel }, request) => {
 				signal.throwIfAborted();
 				this.lastModel = model;
-				generation.dispatchedModel = model;
+				generation.setDispatchedModel(model);
 				this.physicalThinkingLevel = thinkingLevel;
 				let sending = request;
 				const customContext =

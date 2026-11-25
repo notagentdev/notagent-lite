@@ -73,10 +73,22 @@ export class Footer implements Component {
 		const indent = this.theme.fg("dim", blankRow(padding));
 		const rows = [indent + this.statsRow(contentWidth)];
 		const location = this.locationText();
-		if (location !== "") {
-			rows.push(indent + truncateToWidth(location, contentWidth, this.theme.fg("dim", "...")));
-		}
+		const name = sanitizeLine(this.state.sessionName ?? "");
+		if (location || name) rows.push(indent + this.nameRow(location, name, contentWidth));
 		return rows;
+	}
+
+	/** The location on the left and the session name on the right, under the model. The name keeps its room; a long path is cut. */
+	private nameRow(location: string, name: string, contentWidth: number): string {
+		const { theme } = this;
+		if (name === "") return this.composeRow(location, () => "", contentWidth);
+		const ellipsis = theme.fg("dim", "...");
+		const right = truncateToWidth(theme.fg("success", name), Math.max(0, contentWidth - MIN_GAP), ellipsis);
+		const room = Math.max(0, contentWidth - MIN_GAP - visibleWidth(right));
+		// A location without room for more than its ellipsis is dropped.
+		const fits = visibleWidth(location) <= room;
+		const left = fits ? location : room > visibleWidth(ellipsis) ? truncateToWidth(location, room, ellipsis) : "";
+		return this.composeRow(left, () => right, contentWidth);
 	}
 
 	invalidate(): void {
@@ -84,8 +96,12 @@ export class Footer implements Component {
 	}
 
 	private statsRow(contentWidth: number): string {
+		const left = this.leftParts().join(this.theme.fg("dim", " "));
+		return this.composeRow(left, (leftWidth) => this.rightText(leftWidth, contentWidth), contentWidth);
+	}
+
+	private composeRow(left: string, makeRight: (leftWidth: number) => string, contentWidth: number): string {
 		const { theme } = this;
-		let left = this.leftParts().join(theme.fg("dim", " "));
 		let leftWidth = visibleWidth(left);
 		if (leftWidth > contentWidth) {
 			left = truncateToWidth(left, contentWidth, theme.fg("dim", "..."));
@@ -93,7 +109,7 @@ export class Footer implements Component {
 		}
 		const available = contentWidth - leftWidth - MIN_GAP;
 		if (available < 0) return left;
-		const right = this.rightText(leftWidth, contentWidth);
+		const right = makeRight(leftWidth);
 		const rightWidth = visibleWidth(right);
 		if (available === 0 && rightWidth > 0) return left;
 		const cut = rightWidth <= available ? right : truncateToWidth(right, available, "");
@@ -145,21 +161,15 @@ export class Footer implements Component {
 
 	private locationText(): string {
 		const { theme, state } = this;
-		const { workspace, sessionName } = state;
-		const parts: string[] = [];
-		if (workspace) {
-			const cwd = shortenHome(sanitizeLine(workspace.cwd), workspace.homeDir);
-			let location = cwd === "" ? "" : theme.fg("border", cwd);
-			if (workspace.branch) {
-				location += theme.fg("dim", " (") + theme.fg("muted", sanitizeLine(workspace.branch)) + theme.fg("dim", ")");
-			}
-			parts.push(location);
+		const { workspace } = state;
+		if (!workspace) return "";
+		const cwd = shortenHome(sanitizeLine(workspace.cwd), workspace.homeDir);
+		let location = cwd === "" ? "" : theme.fg("border", cwd);
+		const branch = sanitizeLine(workspace.branch ?? "");
+		if (branch) {
+			location += theme.fg("dim", " (") + theme.fg("muted", branch) + theme.fg("dim", ")");
 		}
-		if (sessionName) {
-			const name = sanitizeLine(sessionName);
-			parts.push(name === "" ? "" : theme.fg("success", name));
-		}
-		return parts.join(theme.fg("dim", " • "));
+		return location;
 	}
 }
 

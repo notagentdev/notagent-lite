@@ -396,7 +396,7 @@ export class SessionRuntime {
 					}
 				} finally {
 					generation.runSystemOptions = undefined;
-					generation.dispatchedModel = undefined;
+					generation.setDispatchedModel(undefined);
 					await this.flushBash(generation);
 					shellFlushed = true;
 				}
@@ -469,6 +469,20 @@ export class SessionRuntime {
 			await generation.commit(message, { signal, announce: true });
 			generation.pendingBash.shift();
 		}
+	}
+
+	get sessionTitlePreview(): string | undefined {
+		return this.generation.sessionTitlePreview;
+	}
+
+	startSessionTitle(message: string, changed: () => void): void {
+		if (this.bindings?.mode === "tui" && !this.disposed && !this.replacement) {
+			this.generation.startSessionTitle(message, changed);
+		}
+	}
+
+	cancelSessionTitle(): void {
+		this.generation.cancelSessionTitle();
 	}
 
 	async setSessionName(name: string): Promise<void> {
@@ -630,6 +644,7 @@ export class SessionRuntime {
 		stage: (old: Generation, signal: AbortSignal) => Promise<SessionManager | undefined>,
 	): Promise<boolean> {
 		this.checkActive();
+		this.cancelSessionTitle();
 		return this.exclusive((exclusiveSignal) =>
 			this.machine.run(async (operationSignal) => {
 				const signal = AbortSignal.any([exclusiveSignal, operationSignal]);
@@ -787,6 +802,7 @@ export class SessionRuntime {
 	dispose(): Promise<void> {
 		if (!this.disposal) {
 			this.disposed = true;
+			this.cancelSessionTitle();
 			this.disposal = Promise.resolve().then(() => this.disposeGeneration());
 		}
 		return this.disposal;

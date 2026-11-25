@@ -31,6 +31,7 @@ afterEach(async () => {
 
 export interface SimulatedSessionOptions {
 	script: Script;
+	cwd?: string;
 	folding: boolean;
 	/** Files the scripted model reads, written into the session's working directory. */
 	files: Record<string, string>;
@@ -49,9 +50,10 @@ export interface SimulatedSessionOptions {
  * API key, read by the real model runtime; pi-ai's own adapter builds and sends every request.
  */
 export async function simulatedSession(options: SimulatedSessionOptions) {
-	const cwd = await mkdtemp(join(tmpdir(), "nal-cache-"));
+	const cwd = options.cwd ?? (await mkdtemp(join(tmpdir(), "nal-cache-")));
 	const simulator: AnthropicSimulator = await startAnthropicSimulator({ script: options.script, stepMs: STEP_MS });
-	cleanups.push(() => rm(cwd, { recursive: true, force: true }), simulator.close);
+	if (!options.cwd) cleanups.push(() => rm(cwd, { recursive: true, force: true }));
+	cleanups.push(simulator.close);
 	await Promise.all(Object.entries(options.files).map(([name, content]) => writeFile(join(cwd, name), content)));
 	const modelsPath = join(cwd, "models.json");
 	await writeFile(

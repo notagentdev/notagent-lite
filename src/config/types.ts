@@ -100,6 +100,9 @@ export interface CodemodeSettings {
 export interface Settings {
 	codemode?: CodemodeSettings;
 
+	/** Name a new session from its first prompt with one small model request. Default: true. */
+	autoSessionName?: boolean;
+
 	/** JSON Schema reference. */
 	$schema?: string;
 	defaultProvider?: string;
@@ -592,6 +595,10 @@ export interface SettingsManager {
 	getAnthropicExtraUsageWarning(): boolean;
 
 	setAnthropicExtraUsageWarning(enabled: boolean): void;
+
+	getAutoSessionName(): boolean;
+
+	setAutoSessionName(enabled: boolean): void;
 }
 
 /**

@@ -1,5 +1,6 @@
 import { type ProgramStatus, stripTerminalSequences, TuiAltScreen } from "@notagent-lite/tui";
 import { expect, vi } from "vitest";
+import { SettingsManager } from "../../../src/config/index.ts";
 import type { SessionRuntime } from "../../../src/core/index.ts";
 import { InteractiveApp, type InteractiveModeOptions } from "../../../src/modes/interactive/index.ts";
 import { TestTerminal } from "../../ui/helpers.ts";
@@ -42,10 +43,20 @@ export function wrappedText(text: string): RegExp {
 	return new RegExp(words.join(`(?: |${wrap})`));
 }
 
-export async function start(runtime: SessionRuntime, options: InteractiveModeOptions = {}, waitTimeoutMs?: number) {
+export async function start(
+	runtime: SessionRuntime,
+	options: InteractiveModeOptions & { testSessionNaming?: boolean } = {},
+	waitTimeoutMs?: number,
+) {
+	const { testSessionNaming, ...appOptions } = options;
+	if (!testSessionNaming) {
+		const manager = runtime.settingsManager;
+		if (!(manager instanceof SettingsManager)) throw new Error("Interactive test requires a SettingsManager");
+		manager.applyOverrides({ autoSessionName: false });
+	}
 	const terminal = options.terminal instanceof RecordingTerminal ? options.terminal : new RecordingTerminal();
 	terminal.columns = 110;
-	const app = new InteractiveApp(runtime, { terminal, readKeybindings: () => undefined, ...options });
+	const app = new InteractiveApp(runtime, { terminal, readKeybindings: () => undefined, ...appOptions });
 	const closed = app.run();
 	const screen = () => {
 		app.tui.renderNow();

@@ -11,6 +11,7 @@ interface InputHost {
 	keys: AppKeybindingsManager;
 	editor(): EditorComponent;
 	command(text: string): Promise<void> | undefined;
+	nameSession(text: string): void;
 	shell(text: string): Promise<void>;
 	edit(text: string): Promise<ExternalEditResult>;
 	quit(): void;
@@ -91,8 +92,9 @@ export function createInput(host: InputHost) {
 					.prompt(resolved.text, {
 						streamingBehavior: mode,
 						images: [...images, ...resolved.images],
-						preflightResult: () => {
+						preflightResult: (disposition) => {
 							accepted = true;
+							if (disposition !== "handled" && !signal.aborted) host.nameSession(text);
 						},
 					})
 					.catch((error: unknown) => {

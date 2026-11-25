@@ -1,10 +1,12 @@
 import { Type } from "typebox";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createToolSearchExtension } from "../../src/codemode/tool-search/index.ts";
 import { createNoopUI, type ExtensionAPI, type InlineExtension } from "../../src/extensions/index.ts";
 import { createMcpExtension } from "../../src/mcp/index.ts";
 import { SessionManager } from "../../src/session/index.ts";
 import { mcpPeer, tool } from "../mcp/peer.ts";
+import { start } from "../modes/interactive/harness.ts";
+import { turnOf } from "./agent.ts";
 import { formatRow, tokensThrough, totals } from "./metrics.ts";
 import { simulatedSession } from "./session.ts";
 
@@ -172,3 +174,59 @@ it.each(scenarios)(
 	},
 	20_000,
 );
+
+it("keeps the serialized session requests and their cache numbers identical with automatic titles enabled", async () => {
+	const run = async (enabled: boolean, cwd?: string) => {
+		const { runtime, simulator, session } = await simulatedSession({
+			cwd,
+			files: {},
+			folding: false,
+			activeTools: ["read"],
+			appendSystemPrompt: [fixtureText],
+			script: (request) =>
+				turnOf(request).prompt?.startsWith("Generate a concise, single-line task title")
+					? { text: "Investigate cache reuse" }
+					: { text: responseText },
+		});
+		const stop = new AbortController();
+		const ui = await start(runtime, { signal: stop.signal, testSessionNaming: enabled });
+		try {
+			ui.terminal.enter("Analyze cache reuse");
+			await vi.waitFor(() => {
+				expect(runtime.isIdle).toBe(true);
+				expect(runtime.getSessionStats().assistantMessages).toBe(1);
+				expect(runtime.sessionName).toBe(enabled ? "Investigate cache reuse" : undefined);
+			});
+			ui.terminal.enter("Continue the investigation");
+			await vi.waitFor(() => {
+				expect(runtime.isIdle).toBe(true);
+				expect(runtime.getSessionStats().assistantMessages).toBe(2);
+			});
+			const titles = simulator.requests.filter((request) =>
+				turnOf(request).prompt?.startsWith("Generate a concise, single-line task title"),
+			);
+			expect(titles).toHaveLength(enabled ? 1 : 0);
+			for (const title of titles) {
+				expect(title.body).not.toHaveProperty("system");
+				expect(title.body).not.toHaveProperty("tools");
+				expect(title.usage.cache_creation_input_tokens).toBe(0);
+				expect(title.usage.cache_read_input_tokens).toBe(0);
+			}
+			const requests = simulator.requests.filter((request) => !titles.includes(request));
+			expect(requests).toHaveLength(2);
+			expect(simulator.errors).toEqual([]);
+			expect(totals(requests).read).toBeGreaterThan(0);
+			return {
+				cwd: session.getCwd(),
+				bytes: requests.map(({ rawBody }) => rawBody),
+				cache: totals(requests),
+				usage: runtime.getSessionStats().tokens,
+			};
+		} finally {
+			stop.abort();
+			await ui.closed;
+		}
+	};
+	const baseline = await run(false);
+	expect(await run(true, baseline.cwd)).toEqual(baseline);
+});

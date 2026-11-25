@@ -401,7 +401,7 @@ export class InteractiveApp {
 				await this.loadThemes();
 				this.notices.show("Configuration and resources reloaded.");
 			},
-			quit: () => this.quit.resolve(0),
+			quit: () => this.finish(0),
 			copy: async () => {
 				if (this.tui instanceof TuiAltScreen && this.tui.hasActiveSelection() && !this.tui.getCopyOnSelect()) {
 					await this.tui.copyActiveSelectionToClipboard();
@@ -435,9 +435,10 @@ export class InteractiveApp {
 			editor: () => this.editor,
 			notices: this.notices,
 			command: this.commands.dispatch,
+			nameSession: (text) => this.nameSession(text),
 			shell: (text) => this.shells.execute(text),
 			edit: (text) => this.openExternalEditor(text),
-			quit: () => this.quit.resolve(0),
+			quit: () => this.finish(0),
 			suspend: () => this.suspend(),
 			changed: () => this.sync(),
 			pasteImage: options.pasteImage,
@@ -562,7 +563,7 @@ export class InteractiveApp {
 			workspace: this.options.workspaceInFooter
 				? { cwd: this.session.getCwd(), homeDir: homedir(), branch: this.branch }
 				: undefined,
-			sessionName: this.runtime.sessionName,
+			sessionName: this.runtime.sessionName ?? this.runtime.sessionTitlePreview,
 		};
 	}
 
@@ -1178,10 +1179,29 @@ export class InteractiveApp {
 		for (const [index, message] of pending.entries()) {
 			this.lifetime.signal.throwIfAborted();
 			await this.runtime
-				.prompt(message, { images: index === 0 ? initialImages : undefined, streamingBehavior: "followUp" })
+				.prompt(message, {
+					images: index === 0 ? initialImages : undefined,
+					streamingBehavior: "followUp",
+					preflightResult: (disposition) => {
+						if (disposition !== "handled" && !this.lifetime.signal.aborted) this.nameSession(message);
+					},
+				})
 				.catch((error: unknown) => this.notices.error(error));
 			this.sync();
 		}
+	}
+
+	private nameSession(message: string): void {
+		this.runtime.startSessionTitle(message, () => {
+			if (this.lifetime.signal.aborted) return;
+			this.refreshFooter();
+			this.changed();
+		});
+	}
+
+	private finish(code: number): void {
+		this.quit.resolve(code);
+		this.runtime.cancelSessionTitle();
 	}
 
 	run(): Promise<number> {
@@ -1199,16 +1219,16 @@ export class InteractiveApp {
 				this.notices.error(error);
 				this.tui.requestRender();
 			} finally {
-				this.quit.resolve(1);
+				this.finish(1);
 			}
 		};
-		const onAbort = () => this.quit.resolve(130);
+		const onAbort = () => this.finish(130);
 		const signal = this.options.signal;
 		if (signal?.aborted) onAbort();
 		else signal?.addEventListener("abort", onAbort, { once: true });
 		const unbindSignals = bindShutdownSignals(
 			this.options.signals ?? process,
-			(...[, code]) => this.quit.resolve(code),
+			(...[, code]) => this.finish(code),
 			this.options.platform,
 		);
 		process.on("uncaughtException", fatal);
@@ -1234,7 +1254,7 @@ export class InteractiveApp {
 				},
 				runExtension: (run) => withHostKeybindings(this.keys, run),
 				mode: "tui",
-				shutdownHandler: () => this.quit.resolve(0),
+				shutdownHandler: () => this.finish(0),
 			});
 			this.watchBranch();
 			this.showStartupWarnings();
@@ -1263,6 +1283,7 @@ export class InteractiveApp {
 			fatal(error);
 		} finally {
 			this.lifetime.abort();
+			this.runtime.cancelSessionTitle();
 			this.options.projectTrust?.bindUI(undefined);
 			this.feed.resetPreviews();
 			this.git?.abort();
