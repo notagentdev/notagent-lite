@@ -318,6 +318,25 @@ describe("TUI regular screen row accounting", () => {
 		}
 	});
 
+	it("keeps text above a first frame requested as a full redraw", async () => {
+		const terminal = new LoggingVirtualTerminal(40, 10);
+		terminal.write("previous shell output\r\n");
+		const tui = new TuiMainScreen(terminal);
+		const component = new TestComponent();
+		component.lines = ["first app frame"];
+		tui.addChild(component);
+		tui.requestRender(true);
+		tui.start();
+		tui.renderNow();
+		try {
+			await terminal.flush();
+			assert.deepEqual(terminal.getViewport().slice(0, 2), ["previous shell output", "first app frame"]);
+			assert.ok(!terminal.getWrites().includes("\x1b[2J"));
+		} finally {
+			tui.stop();
+		}
+	});
+
 	it("preserves the shell's pre-existing scrollback during height and width changes", async () => {
 		const terminal = new LoggingVirtualTerminal(5, 4);
 		terminal.write("prior\r\nshell\r\nfill1\r\nfill2\r\nfill3\r\n");

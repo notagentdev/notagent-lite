@@ -274,7 +274,7 @@ const options: Option[] = [
 	toggle("noThemes", "--no-themes", "Disable automatic theme discovery"),
 	toggle("trust", "--trust, --approve, -a", "Trust project resources for this invocation"),
 	{
-		names: "--no-approve, -na",
+		names: "--no-trust, --no-approve, -na",
 		description: "Ignore trust-gated project resources for this invocation",
 		apply: (args) => {
 			args.trust = false;

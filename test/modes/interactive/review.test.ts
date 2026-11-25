@@ -215,47 +215,6 @@ it("Rejects the same NUL-containing attachment through argv and the interactive 
 	await ui.quit();
 });
 
-it("makes the trusted replacement theme available during its session_start handler", async () => {
-	let trusted = false;
-	const { runtime, cwd, buildGeneration } = await fixture([], {
-		extensions: [
-			(pi) => {
-				pi.on("session_start", ({ reason }, ctx) => {
-					if (reason !== "reload") return;
-					const selected = ctx.ui.setTheme("trusted-only");
-					ctx.ui.notify(selected.success ? "Trusted startup chose its theme" : String(selected.error));
-				});
-			},
-		],
-		buildGeneration: async (session) => {
-			const generation = await buildGeneration(session);
-			return {
-				...generation,
-				settings: SettingsManager.inMemory({}, { projectTrusted: trusted }),
-				projectTrusted: trusted,
-			};
-		},
-	});
-	const file = join(cwd, ".bpi", "themes", "trusted.json");
-	const ui = await launch(runtime, {
-		agentDir: cwd,
-		trust: {
-			decision: "undecided",
-			async apply(choice) {
-				trusted = choice !== "deny";
-				await mkdir(join(cwd, ".bpi", "themes"), { recursive: true });
-				await writeFile(file, JSON.stringify({ ...DARK_THEME, name: "trusted-only" }));
-				await runtime.reload();
-			},
-		},
-	});
-	await ui.see("Trust this project?");
-	ui.terminal.key("\r");
-	await ui.see("Trusted startup chose its theme");
-	expect(runtime.settingsManager.getThemeSetting()).toBe("trusted-only");
-	await ui.quit();
-});
-
 it.each([0, 1])(
 	"keeps overlapping host hints and key handling independent when host %i closes first",
 	async (first) => {

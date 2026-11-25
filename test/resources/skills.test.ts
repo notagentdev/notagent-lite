@@ -1,4 +1,4 @@
-import { symlink, unlink } from "node:fs/promises";
+import { mkdir, symlink, unlink } from "node:fs/promises";
 import { expect, test } from "vitest";
 import {
 	expandSkillCommand,
@@ -69,6 +69,61 @@ test("A symlink alias loads once and a directory symlink cycle produces a diagno
 	expect(diagnostics).toEqual([
 		expect.objectContaining({ path: path("skills", "loop"), message: "Skill directory symlink cycle" }),
 	]);
+});
+
+test("Trusted .agents skills use pi layout, nearest ancestor precedence and the usual skill diagnostics", async () => {
+	const skill = (name: string) => `---\nname: ${name}\ndescription: Help\n---\nBody`;
+	const project = await file("repo/deep/.agents/skills/near/skill.md", skill("shared"));
+	const ancestor = await file("repo/.agents/skills/outer/skill.md", skill("shared"));
+	const legacy = await file("repo/deep/.pi/skills/pi-first.md", skill("pi-first"));
+	await file("repo/deep/.agents/skills/near/pi-first.md", skill("pi-first"));
+	const home = await file("home/.agents/skills/user/SKILL.md", skill("personal"));
+	await file("home/.pi/agent/skills/personal.md", skill("personal"));
+	await file("repo/deep/.agents/skills/near/ignored.md", skill("ignored"));
+	await file("repo/deep/.agents/skills/near/.ignore", "ignored.md\n");
+	await file("repo/deep/.agents/skills/loose.md", skill("loose"));
+	const invalid = await file("repo/deep/.agents/skills/malformed/SKILL.md", "---\nname: malformed\n---\n");
+	const options = {
+		cwd: path("repo", "deep"),
+		homeDir: path("home"),
+		agentDir: path("agent"),
+		includeDefaults: true,
+		skillPaths: [],
+	};
+	const trusted = await loadSkills({ ...options, projectTrusted: true });
+	expect(trusted.skills.map(({ name }) => name)).toEqual(["pi-first", "shared", "personal"]);
+	expect(trusted.skills.find(({ name }) => name === "shared")).toMatchObject({
+		filePath: project,
+		sourceInfo: { scope: "project", baseDir: path("repo", "deep", ".agents") },
+	});
+	expect(trusted.diagnostics).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ path: invalid, message: "description is required" }),
+			expect.objectContaining({ collision: expect.objectContaining({ winnerPath: project, loserPath: ancestor }) }),
+			expect.objectContaining({ collision: expect.objectContaining({ winnerPath: legacy, name: "pi-first" }) }),
+			expect.objectContaining({ collision: expect.objectContaining({ loserPath: home, name: "personal" }) }),
+		]),
+	);
+	const untrusted = await loadSkills(options);
+	expect(untrusted.skills.map(({ name }) => name)).toEqual(["personal"]);
+	expect(untrusted.diagnostics.some(({ path }) => path === invalid)).toBe(false);
+});
+
+test("The user's .agents skills retain user scope when the workspace is beneath the home directory", async () => {
+	const personal = await file("home/.agents/skills/personal/SKILL.md", "---\nname: personal\ndescription: Help\n---\n");
+	await mkdir(path("home", "repo"));
+	const options = {
+		cwd: path("home", "repo"),
+		homeDir: path("home"),
+		agentDir: path("agent"),
+		includeDefaults: true,
+		skillPaths: [],
+	};
+	for (const projectTrusted of [false, true]) {
+		const { skills, diagnostics } = await loadSkills({ ...options, projectTrusted });
+		expect(skills).toMatchObject([{ name: "personal", filePath: personal, sourceInfo: { scope: "user" } }]);
+		expect(diagnostics).toEqual([]);
+	}
 });
 
 test("The skills XML escapes metadata and advertises visible skills in input order", async () => {

@@ -103,7 +103,7 @@ example needs to handle an unavailable `custom<T>()` result before reading its f
 | `getSelectListTheme` | adapter (difference: uses bpi’s active theme) |
 | `getSettingsListTheme` | adapter (difference: uses bpi’s active theme) |
 | `getShellConfig` | not available (shell selection and probing are asynchronous in bpi) |
-| `hasTrustRequiringProjectResources` | not available (bpi checks trust through CLI discovery and asynchronous settings loading) |
+| `hasTrustRequiringProjectResources` | not available (bpi probes project paths asynchronously and does not export pi's synchronous function) |
 | `highlightCode` | adapter (difference: uses the active bpi theme and bpi syntax highlighting) |
 | `initTheme` | not available (the interactive host owns theme discovery and application; the synchronous theme-file loading and watcher API is absent) |
 | `InteractiveMode` | not available (bpi’s interactive app takes a SessionRuntime and has a different constructor and run contract) |
@@ -118,7 +118,7 @@ example needs to handle an unavailable `custom<T>()` result before reading its f
 | `isWriteToolResult` | same |
 | `keyHint` | adapter (difference: uses active bpi theme and TUI keybindings) |
 | `keyText` | adapter (difference: uses bpi’s current TUI keybindings) |
-| `loadProjectContextFiles` | adapter (difference: returns a promise and uses bpi discovery and project trust options) |
+| `loadProjectContextFiles` | adapter (difference: asynchronous bpi discovery applies project trust to the working directory and ancestor context files) |
 | `loadSkills` | adapter (difference: returns a promise and uses bpi’s resource discovery) |
 | `loadSkillsFromDir` | adapter (difference: returns a promise) |
 | `LoginDialogComponent` | not available (bpi’s login dialog uses a different flow and component contract) |
@@ -226,6 +226,15 @@ bug reporting are absent.
   `~/.pi/agent/{extensions,skills,prompts}` and
   `.pi/{extensions,skills,prompts}`. Project discovery is subject to trust.
   These are read-only compatibility locations.
+- The CLI gates project settings, hooks, extensions, skills, prompts, themes, system-prompt files and
+  packages. The resource loader discovers `.agents/skills` in the working directory and its ancestors
+  for trusted projects. The user's `~/.agents/skills` is a user resource. Automatic context discovery
+  includes working directory and ancestor files for trusted projects and the user-level file in any
+  project. `--no-context-files` disables automatic context discovery.
+- The CLI checks invocation flags first. For projects with gated resources, user and CLI extensions
+  receive `project_trust` before any saved decision or global `defaultProjectTrust` policy. Projects
+  without gated resources use the closest saved decision or stay undecided. `/trust` saves a choice
+  and reloads the session generation.
 - Theme files come from bpi theme locations, configured paths, packages, or
   extension discovery. The credential store also supports explicit import
   from `~/.pi/agent/auth.json`.

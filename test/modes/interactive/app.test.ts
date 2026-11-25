@@ -1,17 +1,12 @@
 import { EventEmitter } from "node:events";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Text, TuiAltScreen, TuiMainScreen } from "@better-pi/tui";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
-import { SettingsManager } from "../../../src/config/index.ts";
-import { SessionRuntime } from "../../../src/core/index.ts";
 import { defineTool } from "../../../src/extensions/index.ts";
-import { ModelRuntime } from "../../../src/models/index.ts";
 import { TerminalSession } from "../../../src/modes/interactive/terminal-session.ts";
-import { ResourceLoader } from "../../../src/resources/index.ts";
-import { SessionManager } from "../../../src/session/index.ts";
 import { deferred, fixture } from "../../core/fixture.ts";
 import { RecordingTerminal, start } from "./harness.ts";
 
@@ -30,6 +25,31 @@ async function run(...[runtime, options]: Parameters<typeof start>) {
 	appClosed = app.closed;
 	return app;
 }
+
+it("renders startup notices and loaded resources above a resumed conversation", async () => {
+	const { runtime, session, model } = await fixture([], {
+		extensions: [{ name: "startup-fixture", factory: () => undefined }],
+	});
+	await session.appendMessage({ role: "user", content: "First resumed message", timestamp: 1 });
+	await session.appendMessage({
+		...fauxAssistantMessage("Resumed answer"),
+		role: "assistant",
+		api: model.api,
+		provider: model.provider,
+		model: model.id,
+		timestamp: 2,
+	});
+	const ui = await run(runtime, {
+		startupEvents: [
+			{ type: "resource_diagnostic", diagnostic: { type: "warning", path: "startup.md", message: "Startup notice" } },
+		],
+	});
+	expect(ui.screen()).toMatch(
+		/startup\.md: Startup notice[\s\S]*\[Extensions\][\s\S]*First resumed message[\s\S]*Resumed answer/,
+	);
+	expect(ui.terminal.output.join("")).toMatch(/\[Extensions\][\s\S]*First resumed message/);
+	await ui.quit();
+});
 
 it("starts in regular mode, sends editor input, reflects model changes and shows the latest cache hit rate", async () => {
 	const { runtime } = await fixture(
@@ -244,38 +264,9 @@ it("adds a hook refusal as a notice and leaves the prompt out of the branch", as
 	await ui.see("Fixture hook denied the prompt");
 	expect(runtime.messages.some(({ role }) => role === "user")).toBe(false);
 	expect(faux.state.callCount).toBe(0);
+	ui.terminal.key("\x03");
 	ui.terminal.enter("/hooks");
 	await ui.see("UserPromptSubmit · test hook");
-	await ui.quit();
-});
-
-it("opens the trust gate before applying project resources", async () => {
-	const { runtime, cwd } = await fixture([fauxAssistantMessage("trusted answer")]);
-	await writeFile(join(cwd, "project-input.txt"), "project attachment");
-	const apply = vi.fn(async () => {
-		await runtime.reload();
-	});
-	const ui = await run(runtime, { trust: { decision: "undecided", apply } });
-	await ui.see("Trust this project?");
-	expect(apply).not.toHaveBeenCalled();
-	ui.terminal.key("\x1b[B");
-	ui.terminal.key("\x1b[B");
-	ui.terminal.key("\r");
-	await ui.see("Project-local resources skipped");
-	await vi.waitFor(() => expect(ui.app.isAcceptingInput).toBe(true));
-	expect(apply).toHaveBeenCalledWith("deny", expect.any(AbortSignal));
-	ui.terminal.enter("read @project-input.txt");
-	await ui.see("trusted answer");
-	expect(runtime.messages).toEqual(
-		expect.arrayContaining([
-			expect.objectContaining({
-				role: "user",
-				content: expect.arrayContaining([
-					expect.objectContaining({ text: expect.stringContaining("project attachment") }),
-				]),
-			}),
-		]),
-	);
 	await ui.quit();
 });
 
@@ -434,48 +425,6 @@ it("hands terminal control to the external editor and resumes with its edited dr
 	await ui.quit();
 });
 
-it("loads project skills only after the user accepts trust in the startup dialog", async () => {
-	const { cwd, shell } = await fixture();
-	const directory = join(cwd, ".bpi", "skills", "fixture-skill");
-	await mkdir(directory, { recursive: true });
-	await writeFile(
-		join(directory, "SKILL.md"),
-		"---\nname: fixture-skill\ndescription: Trust fixture\n---\nProject skill body.\n",
-	);
-	const faux = fauxProvider({ provider: "trust-test" });
-	faux.setResponses([fauxAssistantMessage("Skill accepted")]);
-	const models = await ModelRuntime.create({ providerFactories: { [faux.provider.id]: () => faux.provider } });
-	const settings = SettingsManager.inMemory({}, { projectTrusted: false });
-	const resources = new ResourceLoader({ cwd, agentDir: cwd, homeDir: cwd });
-	const runtime = new SessionRuntime({
-		session: SessionManager.inMemory(cwd),
-		settings,
-		models,
-		resources,
-		shell,
-		model: faux.getModel(),
-	});
-	const apply = vi.fn((choice: "session" | "remember" | "deny") => {
-		expect(resources.getSkills().skills).toHaveLength(0);
-		settings.setProjectTrusted(choice !== "deny");
-	});
-	const ui = await run(runtime, {
-		initializeRuntime: true,
-		agentDir: cwd,
-		trust: { decision: "undecided", apply },
-	});
-	await ui.see("Trust this project?");
-	expect(apply).not.toHaveBeenCalled();
-	expect(resources.getSkills().skills).toHaveLength(0);
-	ui.terminal.key("\r");
-	await vi.waitFor(() => expect(ui.app.isAcceptingInput).toBe(true));
-	expect(runtime.projectTrusted).toBe(true);
-	expect(resources.getSkills().skills.map(({ name }) => name)).toContain("fixture-skill");
-	ui.terminal.enter("/skill:fixture-skill");
-	await ui.see("Skill accepted");
-	await ui.quit();
-});
-
 it("stops the renderer and reports a cleanup failure when input draining rejects", async () => {
 	const { runtime } = await fixture();
 	class DrainFailure extends RecordingTerminal {
@@ -486,12 +435,16 @@ it("stops the renderer and reports a cleanup failure when input draining rejects
 	}
 	const terminal = new DrainFailure();
 	const reportError = vi.fn();
-	const ui = await run(runtime, { terminal, reportError });
+	const write = vi.fn();
+	const ui = await run(runtime, { terminal, reportError, stderr: { write } });
 	terminal.enter("/quit");
 	expect(await ui.closed).toBe(1);
 	expect(terminal.output).toContain("stop");
 	expect(terminal.output.at(-1)).toBe("show");
 	expect(reportError).toHaveBeenCalledWith(expect.any(AggregateError));
+	expect(write).toHaveBeenCalledWith(
+		"bpi: Interactive mode cleanup failed (Terminal restoration failed (the drain failed))\n",
+	);
 });
 
 it.each([200, 15_001])("Fullscreen copies only the changed tail with %i historical messages", async (count) => {

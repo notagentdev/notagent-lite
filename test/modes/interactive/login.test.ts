@@ -1,5 +1,7 @@
 import { readFile } from "node:fs/promises";
+import { fauxProvider } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { defaultModelPerProvider } from "../../../src/models/index.ts";
 import { fixture, required } from "../../core/fixture.ts";
 import { start } from "./harness.ts";
 import {
@@ -22,8 +24,15 @@ afterEach(async () => {
 	closed = undefined;
 });
 
-async function setup(provider: ReturnType<typeof oauthFixture>["provider"], browserStarted = true) {
-	const { runtime, models, session } = await fixture([], { persist: true });
+async function setup(
+	provider: ReturnType<typeof oauthFixture>["provider"],
+	browserStarted = true,
+	withoutModel = false,
+) {
+	const { runtime, models, session, settings, model } = await fixture([], {
+		persist: true,
+		...(withoutModel ? { model: undefined } : {}),
+	});
 	models.registerProvider(provider);
 	await session.appendMessage({ role: "user", content: "Before login", timestamp: Date.now() });
 	const openBrowser = vi.fn(async () => browserStarted);
@@ -32,13 +41,13 @@ async function setup(provider: ReturnType<typeof oauthFixture>["provider"], brow
 	const ui = await start(runtime, { openBrowser, copyText, signal: stop.signal }, loginWaitOptions.timeout);
 	closed = ui.closed;
 	ui.terminal.enter(`/login ${provider.id}`);
-	return { ui, models, runtime, openBrowser, copyText };
+	return { ui, models, runtime, settings, model, openBrowser, copyText };
 }
 
 describe("interactive login", { timeout: loginTestTimeoutMs }, () => {
 	it("opens and copies the linked authorization URL and stores credentials from the HTTP callback", async () => {
 		const oauth = oauthFixture();
-		const { ui, openBrowser, copyText, models, runtime } = await setup(oauth.provider);
+		const { ui, openBrowser, copyText, models, runtime, model, settings } = await setup(oauth.provider);
 		await ui.see("Complete fixture login.");
 		await ui.see("paste the code or the full address");
 		expect(openBrowser.mock.calls).toEqual([[authorizeUrl]]);
@@ -52,12 +61,50 @@ describe("interactive login", { timeout: loginTestTimeoutMs }, () => {
 		expect(response.status).toBe(200);
 		await response.text();
 		await ui.see("Logged in to Fixture OAuth.");
+		expect(runtime.model).toEqual(model);
+		expect(settings.getDefaultModel()).toBeUndefined();
 		expect(ui.screen()).not.toContain(authorizeUrl);
 		expect(await models.getAuth(oauth.provider.id)).toMatchObject({ auth: { apiKey: accessToken } });
 		const journal = await readFile(required(runtime.sessionFile), "utf8");
 		expect(journal).toContain("Before login");
 		for (const secret of [authorizeUrl, oauth.redirect, "fixture-code", accessToken])
 			expect(journal).not.toContain(secret);
+		await ui.quit();
+	});
+
+	it("selects the provider default after login without a model and records it in settings and the journal", async () => {
+		const oauth = oauthFixture();
+		const provider = "anthropic";
+		const defaultModel = required(defaultModelPerProvider[provider]);
+		const { provider: faux } = fauxProvider({ provider, models: [{ id: "first" }, { id: defaultModel }] });
+		const { ui, runtime, settings } = await setup(
+			{ ...faux, name: oauth.provider.name, auth: oauth.provider.auth },
+			false,
+			true,
+		);
+		expect(runtime.model).toBeUndefined();
+		await ui.see("paste the code or the full address");
+		ui.terminal.enter("fixture-code");
+		await ui.see(`Selected ${provider}/${defaultModel}.`);
+		expect(runtime.model).toMatchObject({ provider, id: defaultModel });
+		expect(ui.screen().split("\n").at(-1)).toContain(defaultModel);
+		await settings.flush();
+		expect(settings.getGlobalSettings()).toMatchObject({ defaultProvider: provider, defaultModel });
+		const journal = await readFile(required(runtime.sessionFile), "utf8");
+		expect(journal).toContain(`"type":"model_change"`);
+		expect(journal).toContain(`"modelId":"${defaultModel}"`);
+		await ui.quit();
+	});
+
+	it("points to the model picker when a successful login has no models to select", async () => {
+		const oauth = oauthFixture();
+		const provider = { ...oauth.provider, getModels: () => [], getAllModels: () => [] };
+		const { ui, runtime, settings } = await setup(provider, false, true);
+		await ui.see("paste the code or the full address");
+		ui.terminal.enter("fixture-code");
+		await ui.see(/No models are available for this provider\. Use \/model to select a model\./);
+		expect(runtime.model).toBeUndefined();
+		expect(settings.getDefaultModel()).toBeUndefined();
 		await ui.quit();
 	});
 

@@ -124,6 +124,8 @@ export class TuiMainScreen extends TuiBase implements TUI {
 
 	protected override resetRenderState(): void {
 		this.invalidate();
+		// The first frame still starts at the shell cursor, even when it was requested as a full redraw.
+		if (this.previousWidth === 0) return;
 		this.previousWidth = -1;
 		this.previousHeight = -1;
 		this.cursorRow = 0;

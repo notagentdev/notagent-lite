@@ -44,8 +44,9 @@ API keys come from the environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, … a
   JSON Lines RPC protocol (`--mode rpc`). RPC replies to `export_html` with an unsupported error.
 - **Sessions**: an append-only JSONL tree in pi's format under `~/.bpi/agent/sessions/`; `-c` continues,
   `-r` / `/resume` picks one, `/tree` and `/fork` branch.
-- **Context folding**: the model folds finished work into its own summary with the `context_fold` tool
-  and can unfold it again. Setting `contextFolding` (default on). See `docs/spec/context-folding.md`.
+- **Context folding**: `context_fold` with a summary covers the oldest unfolded step through the newest
+  finished step. A reminder names the range, and the model can fold alongside its next tool calls.
+  The original work can be restored. Setting `contextFolding` (default on). See `docs/spec/context-folding.md`.
 - **Compaction** when the context window fills up, as in pi.
 - **Hooks**: shell commands in `~/.bpi/agent/hooks.json` and, for trusted projects, `.bpi/hooks.json`,
   run at lifecycle events; `PreToolUse` and `UserPromptSubmit` can refuse. See `docs/spec/hooks.md`.
@@ -53,10 +54,14 @@ API keys come from the environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, … a
   `.bpi/extensions` (trusted projects), the corresponding pi directories (`~/.pi/agent/extensions`,
   `.pi/extensions`), through `-e <path>` and through pi packages (`bpi install npm:…`). What is the same,
   what is adapted and what is absent: `COMPATIBILITY.md`.
-- **Skills, prompt templates, `AGENTS.md`**: pi's formats; project files only for trusted projects.
+- **Skills and prompt templates** use pi's formats and require trust for project discovery. This
+  includes `.agents/skills` in the working directory and its ancestors. The user's `~/.agents/skills`
+  is a user resource. Automatic context files such as `AGENTS.md` and `CLAUDE.md` in the project
+  directory and its ancestors require project trust. The user-level context file loads in any project
+  when automatic context loading is enabled.
 
 Slash commands in the interactive mode: `/model`, `/thinking`, `/new`, `/resume`, `/fork`, `/tree`,
-`/compact`, `/name`, `/session`, `/settings`, `/theme`, `/login`, `/logout`, `/hooks`, `/reload`, `/copy`,
+`/compact`, `/name`, `/session`, `/settings`, `/theme`, `/login`, `/logout`, `/hooks`, `/trust`, `/reload`, `/copy`,
 `/hotkeys`, `/help`, `/quit`, plus the commands of extensions, skills and prompt templates. `!command`
 runs a shell command, `!!command` runs one without adding it to the context.
 
@@ -73,8 +78,13 @@ The reasons are in `docs/ARCHITECTURE.md`; each decision names the audit finding
 - One shell dialect per session for model tools, `!` commands, RPC Bash and hooks. Extension `exec`
   directly spawns an executable with its argument list.
 - Files are replaced atomically; one process writes a session at a time.
-- Project-local settings, extensions, hooks, skills, prompt templates and context files load only after
-  the project was trusted (`--trust`, or the prompt in the interactive mode).
+- Project settings, hooks, extensions, skills, prompt templates, themes, system prompts, packages and context files
+  require trust. `--trust` (`--approve`, `-a`) and `--no-trust` (`--no-approve`, `-na`) apply to the current
+  invocation. With gated resources present, user and CLI extensions can decide first, followed by the
+  closest saved decision and the global `defaultProjectTrust` setting. `ask` prompts in the interactive
+  mode and skips gated resources in print, JSON and RPC. Empty projects use any applicable saved
+  decision and otherwise stay undecided. `/trust` shows the active decision, saves a directory or parent
+  choice, and reloads the session.
 - `grep` uses ripgrep when it is installed and a built-in search otherwise.
 - Not in the core: MCP client, sub-agents, code mode, tool search, cache warming, HTML export, session
   sharing, telemetry, self-update. The extension API members around them are real registries, so an

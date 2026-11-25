@@ -54,8 +54,7 @@ export async function start(runtime: SessionRuntime, options: InteractiveModeOpt
 		);
 	const startupWait = waitTimeoutMs === undefined ? undefined : { timeout: waitTimeoutMs };
 	await vi.waitFor(() => expect(terminal.output).toContain("start"), startupWait);
-	if (options.trust?.decision !== "undecided")
-		await vi.waitFor(() => expect(app.isAcceptingInput).toBe(true), startupWait);
+	await vi.waitFor(() => expect(app.isAcceptingInput).toBe(true), startupWait);
 	return {
 		terminal,
 		app,

@@ -217,3 +217,14 @@ it("parses documented aliases before extension flags and accepts a leading tool 
 	});
 	expect(result.unknownFlags.size).toBe(0);
 });
+
+it("declares the three denial aliases, lists them in help and preserves literal arguments after the delimiter", () => {
+	const args = parseArgs(["--no-trust"]);
+	expect(args).toMatchObject({ trust: false, diagnostics: [] });
+	expect(parseArgs(["--no-approve"])).toEqual(args);
+	expect(parseArgs(["-na"])).toEqual(args);
+	expect(helpText()).toContain("--no-trust, --no-approve, -na");
+	expect(parseArgs(["--no-trust=true"]).diagnostics).toEqual(["--no-trust does not take a value."]);
+	expect(parseArgs(["--", "--no-trust"])).toMatchObject({ messages: ["--no-trust"], diagnostics: [] });
+	expect(parseArgs(["--", "--no-trust"]).trust).toBeUndefined();
+});

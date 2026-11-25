@@ -21,7 +21,7 @@ export {
 	isWriteToolResult,
 } from "./helpers.ts";
 export type { HostedLoadResult, LoadExtensionOptions } from "./loader.ts";
-export { discoverAndLoadExtensions, loadExtensions } from "./loader.ts";
+export { createExtensionLoadScope, discoverAndLoadExtensions, loadExtensions } from "./loader.ts";
 export { emitProjectTrustEvent } from "./reducers.ts";
 export { ExtensionRunner, emitSessionShutdownEvent } from "./runner.ts";
 export type { HostedExtensionRuntime, ProviderActions } from "./runtime.ts";

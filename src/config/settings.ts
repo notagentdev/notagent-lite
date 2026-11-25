@@ -176,7 +176,7 @@ export class SettingsManager implements SettingsManagerContract {
 	private readonly snapshots: Record<SettingsScope, StoredSettings> = { global: {}, project: {} };
 	private readonly pending: Record<SettingsScope, Set<UpdateSettings>> = { global: new Set(), project: new Set() };
 	private readonly errors: SettingsError[] = [];
-	private readonly reportFailures: Error[] = [];
+	private readonly writeFailures: Error[] = [];
 	private readonly flushes = new Map<Promise<void>, Promise<void>>();
 	private queue: Promise<void> = Promise.resolve();
 	private readonly overrides: StoredSettings[] = [];
@@ -213,7 +213,7 @@ export class SettingsManager implements SettingsManagerContract {
 			try {
 				manager.snapshots[scope] = parseSettings(readStorage(storage, scope));
 			} catch (error) {
-				manager.recordError(scope, error);
+				manager.recordError("load", scope, error);
 			}
 		}
 		manager.refreshSettings();
@@ -233,18 +233,18 @@ export class SettingsManager implements SettingsManagerContract {
 		);
 	}
 
-	private recordError(scope: SettingsScope, cause: unknown): void {
+	private recordError(operation: "load" | "save", scope: SettingsScope, cause: unknown): void {
 		const path = this.backends[scope].path;
 		const detail = cause instanceof Error ? cause.message : String(cause);
-		const error = new Error(`Unable to load or save ${scope} settings${path ? ` (${path})` : ""}: ${detail}`, {
+		const error = new Error(`Unable to ${operation} ${scope} settings${path ? ` (${path})` : ""}: ${detail}`, {
 			cause,
 		});
 		this.errors.push({ scope, path, error });
-		this.reportFailures.push(error);
+		if (operation === "save") this.writeFailures.push(error);
 	}
 
-	private enqueue(scope: SettingsScope, action: () => Promise<void>): void {
-		this.queue = this.queue.then(action).catch((error) => this.recordError(scope, error));
+	private enqueue(operation: "load" | "save", scope: SettingsScope, action: () => Promise<void>): void {
+		this.queue = this.queue.then(action).catch((error) => this.recordError(operation, scope, error));
 	}
 
 	private scopeSettings(scope: SettingsScope): StoredSettings {
@@ -267,19 +267,19 @@ export class SettingsManager implements SettingsManagerContract {
 
 	private change(scope: SettingsScope, update: UpdateSettings): void {
 		if (scope === "project" && !this.projectTrusted) {
-			this.recordError(scope, new Error("Project settings require a trusted project"));
+			this.recordError("save", scope, new Error("Project settings require a trusted project"));
 			return;
 		}
 		try {
 			validateSettings({ ...update(this.scopeSettings(scope)) });
 		} catch (error) {
-			this.recordError(scope, error);
+			this.recordError("save", scope, error);
 			return;
 		}
 		const revision = this.trustRevision;
 		this.pending[scope].add(update);
 		this.refreshSettings();
-		this.enqueue(scope, async () => {
+		this.enqueue("save", scope, async () => {
 			try {
 				let saved: StoredSettings | undefined;
 				await this.backends[scope].write((content) => {
@@ -330,13 +330,13 @@ export class SettingsManager implements SettingsManagerContract {
 		this.snapshots.project = {};
 		this.pending.project.clear();
 		this.refreshSettings();
-		if (trusted) this.enqueue("project", () => this.load("project", revision));
+		if (trusted) this.enqueue("load", "project", () => this.load("project", revision));
 	}
 
 	async reload(): Promise<void> {
 		const revision = this.trustRevision;
-		this.enqueue("global", () => this.load("global", revision));
-		if (this.projectTrusted) this.enqueue("project", () => this.load("project", revision));
+		this.enqueue("load", "global", () => this.load("global", revision));
+		if (this.projectTrusted) this.enqueue("load", "project", () => this.load("project", revision));
 		await this.queue;
 	}
 
@@ -352,7 +352,7 @@ export class SettingsManager implements SettingsManagerContract {
 		if (current) return current;
 
 		const flush = tail.then(() => {
-			const failures = this.reportFailures.splice(0);
+			const failures = this.writeFailures.splice(0);
 			if (failures.length === 1) throw failures[0];
 			if (failures.length) throw new AggregateError(failures, "Settings operations failed");
 		});

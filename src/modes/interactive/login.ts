@@ -2,6 +2,7 @@ import type { Component } from "@better-pi/tui";
 import type { AuthEvent, AuthPrompt, AuthType } from "@earendil-works/pi-ai";
 import type { SessionRuntime } from "../../core/index.ts";
 import type { ExtensionUIContext } from "../../extensions/index.ts";
+import { selectInitialModel } from "../../models/index.ts";
 import {
 	createLoginSelector,
 	type DialogContext,
@@ -83,6 +84,25 @@ async function promptUser(host: AuthHost, dialog: LoginDialog, prompt: AuthPromp
 	return value;
 }
 
+async function completeLogin(runtime: SessionRuntime, provider: string, name: string): Promise<string> {
+	const success = `Logged in to ${name}.`;
+	if (runtime.model) return success;
+
+	const available = runtime.modelRuntime.getAvailableSnapshot().filter((model) => model.provider === provider);
+	const settings = runtime.settingsManager;
+	const { model } = selectInitialModel(
+		{ defaultProvider: settings.getDefaultProvider(), defaultModelId: settings.getDefaultModel() },
+		available,
+	);
+	if (!model) return `${success} No models are available for this provider. Use /model to select a model.`;
+	try {
+		await runtime.setModel(model, { persist: true });
+		return `${success} Selected ${model.provider}/${model.id}.`;
+	} catch (error) {
+		return `${success} Could not select ${model.provider}/${model.id}: ${errorText(error)}. Use /model to select a model.`;
+	}
+}
+
 async function runLogin(host: AuthHost, id: string, name: string, type: AuthType): Promise<void> {
 	let dialog: LoginDialog | undefined;
 	let flow: Promise<void> | undefined;
@@ -114,10 +134,16 @@ async function runLogin(host: AuthHost, id: string, name: string, type: AuthType
 					else login.showError(errorText(error));
 					return;
 				}
+				if (signal.aborted) {
+					settled = true;
+					done();
+					return;
+				}
+				const message = await completeLogin(host.runtime, id, name);
 				settled = true;
 				done();
 				host.credentialsChanged();
-				host.notices.show(`Logged in to ${name}.`);
+				host.notices.show(message);
 			});
 			return login;
 		}, host.signal);

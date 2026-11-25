@@ -1,9 +1,10 @@
 import { stat } from "node:fs/promises";
+import { resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import {
 	type AppMode,
 	getAgentDir,
-	type ProjectTrustDecision,
+	type ProjectTrustContext,
 	type SettingsManagerContract,
 	TrustStore,
 	VERSION,
@@ -63,6 +64,8 @@ export function resolveMode(args: Pick<Args, "mode" | "print">, stdinIsTTY?: boo
 }
 
 export function errorMessage(error: unknown): string {
+	if (error instanceof AggregateError && error.errors.length)
+		return `${error.message} (${error.errors.map(errorMessage).join(", ")})`;
 	return error instanceof Error ? error.message : String(error);
 }
 
@@ -123,6 +126,7 @@ export async function main(argv: readonly string[], options: MainOptions = {}): 
 					signal: controller.signal,
 					report,
 					modelOptions: options.modelOptions,
+					extensionFactories: options.extensionFactories,
 					platform: options.platform,
 					shellDiscovery: options.shellDiscovery,
 				}),
@@ -231,20 +235,23 @@ async function start({
 		configuredShell,
 		createModels,
 		buildServices,
+		describeProjectTrust,
 		getProjectTrust,
 		loadExtensionsFor,
 		loadSettings,
 		selectedTools,
+		terminalTrustUI,
 	} = await import("./startup.ts");
 	const { signal } = controller;
 	signal.throwIfAborted();
-	const cwd = options.cwd ?? process.cwd();
+	const cwd = resolve(options.cwd ?? process.cwd());
 	const env = options.env ?? process.env;
 	const agentDir = options.agentDir ?? getAgentDir({ cwd, env });
 	const startup = { ...options, argv, args, cwd, agentDir, env, mode, report };
 	if (args.help || args.listModels !== undefined) {
 		if (!output) throw new Error("Model listing requires an output channel.");
-		const settings = await loadSettings(cwd, agentDir, await getProjectTrust(cwd, startup));
+		const trust = await getProjectTrust(cwd, startup, signal);
+		const settings = await loadSettings(cwd, agentDir, trust.decision);
 		for (const { path, scope, error } of settings.drainErrors()) report(`${path ?? scope}: ${error.message}`);
 		const models = await createModels(startup, cwd, signal, configuredShell(startup, cwd, settings.getShellPath()));
 		try {
@@ -253,7 +260,7 @@ async function start({
 				!args.extensions?.length &&
 				!startup.extensionFactories?.some((entry) => typeof entry === "function" || !entry.builtin)
 					? undefined
-					: await loadExtensionsFor(startup, cwd, settings, models);
+					: await loadExtensionsFor(startup, cwd, settings, models, trust.extensionScope);
 			if (!extensions && !args.help) {
 				const diagnostics = parseArgs(argv, new Map()).diagnostics;
 				if (diagnostics.length) throw new Error(diagnostics.join("\n"));
@@ -273,23 +280,45 @@ async function start({
 		}
 	}
 
-	const { openSession, ask, validateSessionOptions } = await import("./session.ts");
+	const { openSession, validateSessionOptions } = await import("./session.ts");
 	const { VIRTUAL_MODEL_API } = await import("../models/index.ts");
 	validateSessionOptions(args);
 	if (args.provider && !args.model) throw new Error("--provider requires --model.");
 	const terminal = mode === "interactive" ? streams : undefined;
 	const pickerTerminal =
 		terminal ?? (mode !== "rpc" && streams.stdin.isTTY ? { stdin: streams.stdin, stdout: streams.stderr } : undefined);
-	const resolveTrust = async (path: string, askIfUndecided: boolean): Promise<ProjectTrustDecision> => {
-		const decision = await getProjectTrust(path, startup);
-		if (decision !== null || !terminal || !askIfUndecided) return decision;
-		const answer = (await ask(terminal, `Trust project resources in ${path}? [y/N] `, signal)).trim();
-		const trusted = /^(y|yes)$/i.test(answer);
-		await new TrustStore(agentDir).setProjectTrust(path, trusted);
-		return trusted;
+	const trustStore = new TrustStore(agentDir);
+	const startupWarnings = new Set<string>();
+	const reportStartupWarning = terminal ? (message: string) => startupWarnings.add(message) : report;
+	const startupUI = terminal ? terminalTrustUI(terminal, signal, reportStartupWarning) : undefined;
+	let generationUI: ProjectTrustContext["ui"] | undefined;
+	const resolveTrust = (
+		path: string,
+		trustSignal: AbortSignal,
+		reportWarning: StartOptions["report"],
+		ui?: ProjectTrustContext["ui"],
+	) => {
+		const question = `Trust project resources in ${path}?`;
+		return getProjectTrust(
+			path,
+			{ ...startup, report: reportWarning },
+			trustSignal,
+			ui,
+			ui &&
+				(async () => {
+					if (ui === startupUI) return ui.confirm(question, "", { signal: trustSignal });
+					const choice = await ui.select(question, ["Trust", "Do not trust"], {
+						signal: trustSignal,
+						blockedKind: "permission",
+					});
+					return choice === undefined ? undefined : choice === "Trust";
+				}),
+		);
 	};
-	let trust = await resolveTrust(cwd, !args.session && !args.resume);
-	let settings = await loadSettings(cwd, agentDir, trust);
+	// A resume picker can select a different workspace. Defer its trust decision until that cwd is known.
+	const resolveBeforeSelection = !args.session && !args.resume;
+	let trust = resolveBeforeSelection ? await resolveTrust(cwd, signal, reportStartupWarning, startupUI) : undefined;
+	let settings = await loadSettings(cwd, agentDir, trust ? trust.decision : (args.trust ?? null));
 	const session = await openSession(
 		args,
 		cwd,
@@ -304,16 +333,24 @@ async function start({
 	let runtime: SessionRuntime | undefined;
 	let extensionRequestedShutdown = false;
 	let rpcOwnsRuntime = false;
+	let interactiveOwnsStartup = false;
 	try {
 		const sessionCwd = session.getCwd();
 		if (sessionCwd !== cwd && !(await stat(sessionCwd)).isDirectory())
 			throw new Error(`Session working directory is not a directory: ${sessionCwd}`);
-		if (sessionCwd !== cwd || (terminal && trust === null)) {
-			trust = await resolveTrust(sessionCwd, true);
-			settings = await loadSettings(sessionCwd, agentDir, trust);
+		if (sessionCwd !== cwd || !trust) {
+			trust = await resolveTrust(sessionCwd, signal, reportStartupWarning, startupUI);
+			settings = await loadSettings(sessionCwd, agentDir, trust.decision);
 		}
 		signal.throwIfAborted();
-		const services = await buildServices({ ...startup, session, settings, signal });
+		const services = await buildServices({
+			...startup,
+			report: reportStartupWarning,
+			session,
+			settings,
+			trust,
+			signal,
+		});
 		dependencies = services.dependencies;
 		const parsed = services.parsed;
 		if (mode === "rpc" && parsed.fileArgs.length) throw new Error("@file arguments are not supported in RPC mode.");
@@ -323,15 +360,18 @@ async function start({
 			{
 				hooks: readonly HookDeclaration[];
 				diagnostics: readonly HookLoadDiagnostic[];
+				warnings: ReadonlySet<string>;
 				themePaths: readonly string[];
+				trustStatus: string;
 			}
 		>();
 		generationResources.set(settings, {
 			hooks: dependencies.hooks ?? [],
 			diagnostics: services.hookDiagnostics,
+			warnings: startupWarnings,
 			themePaths: services.themePaths,
+			trustStatus: describeProjectTrust(trust),
 		});
-		const localTrust = new Map<string, ProjectTrustDecision>([[sessionCwd, trust]]);
 		if (mode !== "interactive")
 			for (const diagnostic of services.hookDiagnostics)
 				eventDiagnostics({ type: "hook_load_diagnostic", diagnostic }, report);
@@ -339,7 +379,15 @@ async function start({
 			mode === "rpc" ? { messages: [] } : await prepareInitialMessage(parsed, cwd, await stdinText, signal);
 		signal.throwIfAborted();
 		const { selectModel } = await import("./model.ts");
-		const selection = await selectModel(parsed, dependencies.models, settings, session, mode, signal, report);
+		const selection = await selectModel(
+			parsed,
+			dependencies.models,
+			settings,
+			session,
+			mode,
+			signal,
+			reportStartupWarning,
+		);
 		if (mode !== "interactive") {
 			const model = selection.model;
 			if (!model) throw new Error("No available model. Use --model or --list-models.");
@@ -377,12 +425,16 @@ async function start({
 			},
 			buildGeneration: async (next: SessionManager, reason, generationSignal) => {
 				const nextCwd = next.getCwd();
-				const nextTrust = localTrust.get(nextCwd) ?? (await getProjectTrust(nextCwd, startup));
-				const nextSettings = await loadSettings(nextCwd, agentDir, nextTrust);
+				const warnings = new Set<string>();
+				const reportWarning = terminal ? (message: string) => warnings.add(message) : report;
+				const nextTrust = await resolveTrust(nextCwd, generationSignal, reportWarning, generationUI);
+				const nextSettings = await loadSettings(nextCwd, agentDir, nextTrust.decision);
 				const generation = await buildServices({
 					...startup,
+					report: reportWarning,
 					session: next,
 					settings: nextSettings,
+					trust: nextTrust,
 					signal: generationSignal,
 				});
 				try {
@@ -394,7 +446,9 @@ async function start({
 					generationResources.set(nextSettings, {
 						hooks: generation.dependencies.hooks ?? [],
 						diagnostics: generation.hookDiagnostics,
+						warnings,
 						themePaths: generation.themePaths,
+						trustStatus: describeProjectTrust(nextTrust),
 					});
 					if (mode !== "interactive")
 						for (const diagnostic of generation.hookDiagnostics)
@@ -431,9 +485,10 @@ async function start({
 			const interactiveRuntime = runtime;
 			const themes = parsed.noThemes
 				? await import("./themes.ts").then(({ loadExplicitThemes }) =>
-						loadExplicitThemes(services.themePaths, settings, signal, report),
+						loadExplicitThemes(services.themePaths, settings, signal, reportStartupWarning),
 					)
 				: undefined;
+			interactiveOwnsStartup = true;
 			return await runInteractiveMode(runtime, {
 				signals: streams.signals,
 				platform: options.platform,
@@ -442,24 +497,23 @@ async function start({
 				themes: themes ? () => themes : undefined,
 				hooks: () => generationResources.get(interactiveRuntime.settingsManager)?.hooks ?? [],
 				hookDiagnostics: () => generationResources.get(interactiveRuntime.settingsManager)?.diagnostics ?? [],
+				startupWarnings: () => generationResources.get(interactiveRuntime.settingsManager)?.warnings ?? [],
 				workspaceInFooter: true,
 				reportError: (error) => report(errorMessage(error)),
-				trust: {
-					decision: trust === true ? "trusted" : trust === false ? "untrusted" : "undecided",
-					async apply(choice, trustSignal) {
-						trustSignal.throwIfAborted();
-						const activeCwd = interactiveRuntime.sessionManager.getCwd();
-						const previous = localTrust.get(activeCwd);
-						localTrust.set(activeCwd, choice !== "deny");
-						try {
-							await interactiveRuntime.reload();
-						} catch (error) {
-							if (previous === undefined) localTrust.delete(activeCwd);
-							else localTrust.set(activeCwd, previous);
-							throw error;
-						}
-						trustSignal.throwIfAborted();
-						if (choice === "remember") await new TrustStore(agentDir).setProjectTrust(activeCwd, true);
+				projectTrust: {
+					status: () => generationResources.get(interactiveRuntime.settingsManager)?.trustStatus ?? "Undecided",
+					skippedAtStartup: trust.hasResources && trust.decision !== true,
+					bindUI: (ui) => {
+						generationUI = ui;
+					},
+					async options(cwd) {
+						return (await trustStore.getOptions(cwd)).map(({ label, savedPath, updates }) => ({
+							label,
+							async save() {
+								await trustStore.update(updates);
+								return savedPath;
+							},
+						}));
 					},
 				},
 				initializeRuntime: true,
@@ -483,6 +537,7 @@ async function start({
 		if (extensionRequestedShutdown && error === signal.reason) return 0;
 		throw error;
 	} finally {
+		if (!interactiveOwnsStartup) for (const warning of startupWarnings) report(warning);
 		try {
 			if (runtime) {
 				if (!rpcOwnsRuntime) await runtime.dispose();

@@ -83,7 +83,7 @@ it("reports parse errors, preserves the original bytes, and resumes writing once
 	await writeFile(global, broken);
 	const manager = await SettingsManager.create(cwd, agent);
 	expect(manager.drainErrors()).toEqual([expect.objectContaining({ scope: "global", path: global })]);
-	await expect(manager.flush()).rejects.toThrow("global settings");
+	await expect(manager.flush()).resolves.toBeUndefined();
 	manager.setDefaultModel("refused");
 	await expect(manager.flush()).rejects.toThrow("global settings");
 	expect(await readFile(global, "utf8")).toBe(broken);
@@ -166,12 +166,28 @@ it("ignores broken project JSON until trust is granted and continues saving vali
 	await manager.flush();
 	expect(manager.drainErrors()).toEqual([]);
 	manager.setProjectTrusted(true);
-	await expect(manager.flush()).rejects.toThrow("project settings");
+	await expect(manager.flush()).resolves.toBeUndefined();
+	expect(manager.drainErrors()).toEqual([expect.objectContaining({ scope: "project", path: project })]);
 	manager.setProjectSkillPaths(["blocked"]);
 	manager.setDefaultModel("saved globally");
 	await expect(manager.flush()).rejects.toThrow("project settings");
 	expect(await readFile(project, "utf8")).toBe(broken);
 	expect(JSON.parse(await readFile(global, "utf8"))).toMatchObject({ defaultModel: "saved globally" });
+});
+
+it("reports a malformed stored snapshot without failing flush", async () => {
+	const manager = SettingsManager.fromStorage({
+		withLock(scope, update) {
+			update(scope === "global" ? "{ broken" : undefined);
+		},
+	});
+	await expect(manager.flush()).resolves.toBeUndefined();
+	expect(manager.drainErrors()).toEqual([
+		expect.objectContaining({
+			scope: "global",
+			error: expect.objectContaining({ message: expect.stringContaining("Unable to load") }),
+		}),
+	]);
 });
 
 it("reports a queued write failure to every concurrent flush caller", async () => {
@@ -190,7 +206,8 @@ it("Invalid defaultTools entries surface a settings diagnostic and cannot disabl
 	await writeFile(global, corrupt);
 	const manager = await SettingsManager.create(cwd, agent);
 	expect(manager.getDefaultTools()).toBeUndefined();
-	await expect(manager.flush()).rejects.toThrow("Invalid defaultTools setting");
+	expect(manager.drainErrors()[0]?.error.message).toContain("Invalid defaultTools setting");
+	await expect(manager.flush()).resolves.toBeUndefined();
 	manager.setTheme("changed");
 	await expect(manager.flush()).rejects.toThrow("Invalid defaultTools setting");
 	expect(await readFile(global, "utf8")).toBe(corrupt);

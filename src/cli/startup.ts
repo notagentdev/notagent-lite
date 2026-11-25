@@ -7,13 +7,19 @@ import {
 	ConfigValueResolver,
 	expandHome,
 	FileCredentialStore,
+	type ProjectTrustContext,
 	type ProjectTrustDecision,
 	SettingsManager,
 	type SourceInfo,
 	TrustStore,
 } from "../config/index.ts";
 import type { SessionDependencies } from "../core/index.ts";
-import type { ExtensionRunner, InlineExtension } from "../extensions/index.ts";
+import type {
+	createExtensionLoadScope,
+	ExtensionRunner,
+	ExtensionUIDialogOptions,
+	InlineExtension,
+} from "../extensions/index.ts";
 import { ModelRuntime, type ModelRuntimeOptions } from "../models/index.ts";
 import {
 	createShellResolver,
@@ -24,6 +30,7 @@ import {
 } from "../process/index.ts";
 import type { SessionManager } from "../session/index.ts";
 import { type Args, parseArgs } from "./args.ts";
+import type { TerminalStreams } from "./session.ts";
 
 export interface StartupOptions {
 	argv: readonly string[];
@@ -106,11 +113,15 @@ function configuredExtensions(settings: SettingsManager, cwd: string, agentDir: 
 	];
 }
 
-export async function loadExtensionsFor(
+type ExtensionLoadScope = ReturnType<typeof createExtensionLoadScope>;
+
+async function discoverExtensionsFor(
 	startup: StartupOptions,
 	cwd: string,
 	settings: SettingsManager,
-	models: ModelRuntime,
+	models: ModelRuntime | undefined,
+	scope: ExtensionLoadScope | undefined,
+	preTrust = false,
 ) {
 	const { args, argv, agentDir, extensionFactories, report, env } = startup;
 	const [{ discoverAndLoadExtensions }, { PackageManager }] = await Promise.all([
@@ -124,7 +135,7 @@ export async function loadExtensionsFor(
 		offline: args.offline || env.BPI_OFFLINE === "1",
 	});
 	const { resources: packages, diagnostics } =
-		startup.mode !== "interactive" && args.noExtensions && args.noSkills && args.noPromptTemplates
+		args.noExtensions && (preTrust || (startup.mode !== "interactive" && args.noSkills && args.noPromptTemplates))
 			? { resources: [], diagnostics: [] }
 			: await packageManager.resolveAll({ projectTrusted: settings.isProjectTrusted() });
 	for (const { source, scope, message } of diagnostics) report(`${source ?? scope}: ${message}`);
@@ -142,9 +153,23 @@ export async function loadExtensionsFor(
 			...packages.filter(({ kind }) => kind === "extensions"),
 		],
 		trusted: settings.isProjectTrusted(),
+		preTrust,
+		scope,
 		noExtensions: args.noExtensions,
 		inlineExtensions: extensionFactories,
 	});
+	return { loaded, packages };
+}
+
+export async function loadExtensionsFor(
+	startup: StartupOptions,
+	cwd: string,
+	settings: SettingsManager,
+	models: ModelRuntime,
+	scope?: ExtensionLoadScope,
+) {
+	const { args, argv, report } = startup;
+	const { loaded, packages } = await discoverExtensionsFor(startup, cwd, settings, models, scope);
 	try {
 		for (const { path, error } of loaded.errors) report(`Extension ${path}: ${error}`);
 		const flags = new Map<string, { type: "boolean" | "string"; default?: boolean | string; description?: string }>();
@@ -183,11 +208,12 @@ export async function loadExtensionsFor(
 interface GenerationOptions extends StartupOptions {
 	session: SessionManager;
 	settings: SettingsManager;
+	trust: Awaited<ReturnType<typeof getProjectTrust>>;
 	signal: AbortSignal;
 }
 
 export async function buildServices(options: GenerationOptions) {
-	const { args, agentDir, session, settings, signal, report } = options;
+	const { args, agentDir, session, settings, signal, report, trust } = options;
 	const cwd = session.getCwd();
 	const [{ ResourceLoader }, { loadHooks }, { ExtensionRunner }, { ModelRegistry }] = await Promise.all([
 		import("../resources/index.ts"),
@@ -203,7 +229,7 @@ export async function buildServices(options: GenerationOptions) {
 	const models = await createModels(options, cwd, signal, hookShell);
 	let extensions: ExtensionRunner | undefined;
 	try {
-		const { loaded, packages, parsed } = await loadExtensionsFor(options, cwd, settings, models);
+		const { loaded, packages, parsed } = await loadExtensionsFor(options, cwd, settings, models, trust.extensionScope);
 		extensions = new ExtensionRunner(loaded.extensions, loaded.runtime, cwd, session, new ModelRegistry(models));
 		const projectTrusted = settings.isProjectTrusted();
 		const resources = new ResourceLoader({
@@ -317,6 +343,119 @@ function suppressDefaultTools(
 	}
 }
 
-export function getProjectTrust(cwd: string, { agentDir, args }: StartupOptions) {
-	return new TrustStore(agentDir).resolveProjectTrust(cwd, { trustOverride: args.trust });
+export async function getProjectTrust(
+	cwd: string,
+	startup: StartupOptions,
+	signal: AbortSignal,
+	ui?: ProjectTrustContext["ui"],
+	prompt?: () => Promise<boolean | undefined>,
+) {
+	const { agentDir, args, mode, report } = startup;
+	let global: Promise<SettingsManager> | undefined;
+	const globalSettings = () => (global ??= loadSettings(cwd, agentDir, null));
+	let extensionScope: ExtensionLoadScope | undefined;
+	const { hasTrustRequiringProjectResources } = await import("../resources/index.ts");
+	const trust = await new TrustStore(agentDir).resolve(cwd, {
+		hasResources: await hasTrustRequiringProjectResources(cwd, agentDir),
+		trustOverride: args.trust,
+		decideWithExtensions: async () => {
+			signal.throwIfAborted();
+			if (
+				args.noExtensions &&
+				!args.extensions?.some((path) => !path.startsWith("builtin:")) &&
+				!startup.extensionFactories?.some((entry) => typeof entry === "function" || !entry.builtin)
+			)
+				return;
+			const { createExtensionLoadScope, createNoopUI, emitProjectTrustEvent } = await import("../extensions/index.ts");
+			extensionScope = createExtensionLoadScope();
+			const { loaded } = await discoverExtensionsFor(
+				startup,
+				cwd,
+				await globalSettings(),
+				undefined,
+				extensionScope,
+				true,
+			);
+			try {
+				signal.throwIfAborted();
+				const { result, errors } = await emitProjectTrustEvent(
+					loaded,
+					{ type: "project_trust", cwd },
+					{
+						cwd,
+						mode: mode === "interactive" ? "tui" : mode,
+						hasUI: mode === "interactive" && ui !== undefined,
+						ui: ui ?? createNoopUI(),
+					},
+				);
+				for (const { extensionPath, error } of errors) report(`Extension ${extensionPath} (project_trust): ${error}`);
+				signal.throwIfAborted();
+				return result;
+			} finally {
+				loaded.runtime.invalidate();
+			}
+		},
+		defaultProjectTrust: async () => (await globalSettings()).getDefaultProjectTrust(),
+		prompt:
+			mode === "interactive" && prompt
+				? async () => {
+						const result = await prompt();
+						signal.throwIfAborted();
+						return result;
+					}
+				: undefined,
+	});
+	return { ...trust, extensionScope };
+}
+
+export function terminalTrustUI(
+	terminal: TerminalStreams,
+	signal: AbortSignal,
+	report: StartupOptions["report"],
+): ProjectTrustContext["ui"] {
+	const read = async (message: string, options?: ExtensionUIDialogOptions) => {
+		const { ask } = await import("./session.ts");
+		const signals = [signal];
+		if (options?.signal) signals.push(options.signal);
+		if (options?.timeout !== undefined) signals.push(AbortSignal.timeout(options.timeout));
+		const dialogSignal = AbortSignal.any(signals);
+		try {
+			return await ask(terminal, message, dialogSignal);
+		} catch (error) {
+			signal.throwIfAborted();
+			if (!dialogSignal.aborted) throw error;
+			return "";
+		}
+	};
+	return {
+		async select(title, choices, options) {
+			const list = choices.map((choice, index) => `  ${index + 1}. ${choice}`).join("\n");
+			const answer = (await read(`${title}\n${list}\nChoice (Enter cancels): `, options)).trim();
+			return /^\d+$/.test(answer) ? choices[Number(answer) - 1] : undefined;
+		},
+		async confirm(title, message, options) {
+			return /^(y|yes)$/i.test((await read(`${title}${message ? `\n${message}` : ""} [y/N] `, options)).trim());
+		},
+		async input(title, placeholder, options) {
+			return (await read(`${title}${placeholder ? ` (${placeholder})` : ""}: `, options)) || undefined;
+		},
+		notify: report,
+	};
+}
+
+export function describeProjectTrust(trust: Awaited<ReturnType<TrustStore["resolve"]>>): string {
+	const { decision, source } = trust;
+	const status = decision === null ? "Undecided" : decision ? "Trusted" : "Untrusted";
+	switch (source.kind) {
+		case "saved":
+			return `${status} · ${source.inherited ? "parent folder" : "this directory"} (${source.path})`;
+		case "invocation":
+			return `${status} · command-line flag for this invocation`;
+		case "extension":
+			return `${status} · extension decision`;
+		case "default":
+			return `${status} · defaultProjectTrust`;
+		case "undecided":
+			return status;
+	}
 }

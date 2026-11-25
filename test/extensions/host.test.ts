@@ -7,6 +7,7 @@ import { expect, expectTypeOf, it, vi } from "vitest";
 import {
 	createEventBus,
 	createExtensionDiscovery,
+	createExtensionLoadScope,
 	createNoopUI,
 	defineTool,
 	discoverAndLoadExtensions,
@@ -532,6 +533,57 @@ it("allows explicit built-ins when automatic discovery is disabled and skips the
 		{ path: "builtin:missing", error: expect.stringContaining("Unknown built-in") },
 	]);
 	expect((await bindHost(loaded, cwd)).getExtensionPaths()).toEqual([]);
+});
+
+it("shares extension imports within a trust transition and builds final registrations in discovery order", async () => {
+	await temporary(async (directory) => {
+		const agentDir = join(directory, "agent");
+		const project = join(directory, "project");
+		await save(
+			agentDir,
+			"extensions/user.ts",
+			`
+			let activations = 0;
+			export default function (pi) {
+				pi.registerFlag("activation", { type: "string", default: String(++activations) });
+				pi.registerFlag("shared", { type: "string", default: "user" });
+			}
+		`,
+		);
+		await save(
+			project,
+			".bpi/extensions/project.ts",
+			`
+			export default function (pi) {
+				pi.registerFlag("shared", { type: "string", default: "project" });
+			}
+		`,
+		);
+		const options = {
+			cwd: project,
+			agentDir,
+			piAgentDir: join(directory, "pi-agent"),
+			codingAgentEntry,
+			scope: createExtensionLoadScope(),
+			trusted: true,
+		};
+		const pre = await discoverAndLoadExtensions({ ...options, preTrust: true });
+		try {
+			expect(pre.errors).toEqual([]);
+			expect(pre.runtime.flagValues.get("activation")).toBe("1");
+			expect(pre.runtime.flagValues.get("shared")).toBe("user");
+		} finally {
+			pre.runtime.invalidate();
+		}
+		const final = await discoverAndLoadExtensions(options);
+		try {
+			expect(final.errors).toEqual([]);
+			expect(final.runtime.flagValues.get("activation")).toBe("2");
+			expect(final.runtime.flagValues.get("shared")).toBe("project");
+		} finally {
+			final.runtime.invalidate();
+		}
+	});
 });
 
 it("uses the first flag declaration even when a later owner supplies the only default", async () => {

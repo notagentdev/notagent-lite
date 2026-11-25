@@ -16,7 +16,8 @@ export function isSubcommand(argv: readonly string[]): boolean {
 	return command !== undefined && (command === "auth" || packageCommands.has(command));
 }
 
-interface SubcommandOptions extends Pick<MainOptions, "modelOptions" | "platform" | "shellDiscovery"> {
+interface SubcommandOptions
+	extends Pick<MainOptions, "modelOptions" | "platform" | "shellDiscovery" | "extensionFactories"> {
 	stdin: Readable;
 	output: OutputWriter;
 	stderr: Writable;
@@ -58,13 +59,14 @@ export async function runSubcommand(argv: readonly string[], options: Subcommand
 		agentDir,
 		env,
 		argv: rest,
+		extensionFactories: options.extensionFactories,
 		mode: "print" as const,
 		report,
 		modelOptions: options.modelOptions,
 		platform: options.platform,
 		shellDiscovery: options.shellDiscovery,
 	};
-	const settings = await loadSettings(cwd, agentDir, await getProjectTrust(cwd, startup));
+	const settings = await loadSettings(cwd, agentDir, (await getProjectTrust(cwd, startup, signal)).decision);
 	const manager = new PackageManager({
 		cwd,
 		agentDir,
@@ -134,14 +136,12 @@ async function runAuth(
 	if ((json || includeCredential || noRefresh) && action !== "check") throw new Error(authUsage);
 	if (includeCredential && noRefresh)
 		throw new Error("--credentials requires credential resolution and cannot be combined with --no-refresh.");
-	const args = parseArgs(
-		flags.filter(
-			(flag) =>
-				!["--json", "--credentials", "--no-refresh", "--no-browser"].includes(flag) &&
-				!(apiKeyLogin && flag === "--api-key"),
-		),
-		new Map(),
+	const argv = flags.filter(
+		(flag) =>
+			!["--json", "--credentials", "--no-refresh", "--no-browser"].includes(flag) &&
+			!(apiKeyLogin && flag === "--api-key"),
 	);
+	const args = parseArgs(argv, new Map());
 	const interactiveAction = action === "login" || action === "logout";
 	const providerArg = interactiveAction ? args.messages[0] : args.provider;
 	if (
@@ -159,7 +159,8 @@ async function runAuth(
 	const { cwd, agentDir, env, signal, report, modelOptions, platform, shellDiscovery } = options;
 	const startup = {
 		args: { ...args, provider: providerArg },
-		argv: [],
+		argv,
+		extensionFactories: options.extensionFactories,
 		cwd,
 		agentDir,
 		env,
@@ -169,10 +170,11 @@ async function runAuth(
 		platform,
 		shellDiscovery,
 	};
-	const settings = await loadSettings(cwd, agentDir, await getProjectTrust(cwd, startup));
+	const trust = await getProjectTrust(cwd, startup, signal);
+	const settings = await loadSettings(cwd, agentDir, trust.decision);
 	const runtime = await createModels(startup, cwd, signal, configuredShell(startup, cwd, settings.getShellPath()));
 	try {
-		const { loaded } = await loadExtensionsFor(startup, cwd, settings, runtime);
+		const { loaded } = await loadExtensionsFor(startup, cwd, settings, runtime, trust.extensionScope);
 		try {
 			const selection = args.model
 				? await resolveCliModel({ cliProvider: providerArg, cliModel: args.model, modelRuntime: runtime })

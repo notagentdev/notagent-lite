@@ -53,7 +53,7 @@ test("Project, global, pi compatibility, and extra resources resolve in order wi
 	});
 });
 
-test("An untrusted project contributes no automatic context to the system prompt", async () => {
+test("An untrusted project contributes context while configured project resources stay gated", async () => {
 	await file("repo/.bpi/prompts/project.md", "Project");
 	await file("repo/.pi/prompts/legacy.md", "Legacy");
 	await file("repo/.pi/skills/legacy/SKILL.md", skill("legacy", "Legacy"));
@@ -78,12 +78,15 @@ test("An untrusted project contributes no automatic context to the system prompt
 	expect(loader.getAgentsFiles().agentsFiles).toEqual([{ path: global, content: "Global instructions" }]);
 	const prompt = buildSystemPrompt({ cwd: path("repo"), contextFiles: loader.getContextFiles() });
 	expect(prompt).toContain("Global instructions");
-	expect(prompt).not.toContain("Untrusted");
+	expect(prompt).not.toContain("Untrusted ancestor instructions");
+	expect(prompt).not.toContain("Untrusted local instructions");
 	expect(loader.getDiagnostics()).toEqual(
 		expect.arrayContaining(
-			[context, ancestor].map((path) =>
-				expect.objectContaining({ path, message: expect.stringContaining("untrusted") }),
-			),
+			[context, ancestor].map((path) => ({
+				path,
+				type: "warning",
+				message: "Skipped automatic context because the project is untrusted",
+			})),
 		),
 	);
 
@@ -94,6 +97,23 @@ test("An untrusted project contributes no automatic context to the system prompt
 	expect(getProjectSettings).toHaveBeenCalledOnce();
 	expect(loader.getSkills().skills.map(({ name }) => name)).toEqual(["legacy", "project-extra"]);
 	expect(loader.getPrompts().prompts.map(({ name }) => name)).toEqual(["project", "legacy", "global", "explicit"]);
+});
+
+test("Disabling automatic context passes an empty list to the context override and uses its replacement", async () => {
+	await file("repo/AGENTS.md", "Project instructions");
+	await file("agent/CLAUDE.md", "User instructions");
+	const custom = { path: path("custom.md"), content: "Custom instructions" };
+	const agentsFilesOverride = vi.fn(() => ({ agentsFiles: [custom] }));
+	const loader = new ResourceLoader({
+		cwd: path("repo"),
+		agentDir: path("agent"),
+		homeDir: path("home"),
+		noContextFiles: true,
+		agentsFilesOverride,
+	});
+	await loader.reload();
+	expect(agentsFilesOverride).toHaveBeenCalledExactlyOnceWith({ agentsFiles: [] });
+	expect(loader.getAgentsFiles().agentsFiles).toEqual([custom]);
 });
 
 test("Extension paths resolve from the cwd, carry author metadata, and can be replaced on reload", async () => {

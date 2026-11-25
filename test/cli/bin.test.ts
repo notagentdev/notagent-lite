@@ -362,7 +362,7 @@ it("passes the global context folding setting to the one-shot runtime", async ()
 	expect(tools).not.toContain("context_fold");
 });
 
-it("lists models without importing extension, resource, shell, or session modules when discovery is disabled", async () => {
+it("lists models with the resource trust probe and keeps extension, tool and session modules unloaded when discovery is disabled", async () => {
 	const { agentDir } = await fixture();
 	const child = spawn(process.execPath, ["src/cli.ts", "--offline", "--no-extensions", "--list-models"], {
 		env: { ...process.env, NODE_DEBUG: "esm", BPI_AGENT_DIR: agentDir },
@@ -381,7 +381,7 @@ it("lists models without importing extension, resource, shell, or session module
 	child.stdin.end();
 	expect(await closed).toEqual([0, null]);
 	expect(stdout).toMatch(/provider|available models/i);
-	expect([...entries]).toEqual(["models"]);
+	expect([...entries].sort()).toEqual(["models", "resources"]);
 });
 
 it.each([

@@ -4,7 +4,7 @@ import ignore from "ignore";
 import type { SourceInfo } from "../config/index.ts";
 import type { DiscoveryOptions, DiscoverySnapshot, ResourcePath } from "./discovery.ts";
 import {
-	conventionalPaths,
+	conventionalSkillPaths,
 	directoryEntries,
 	discoverResources,
 	entryKind,
@@ -48,7 +48,11 @@ async function addIgnoreRules(dir: string, root: string, matcher: IgnoreMatcher,
 	}
 }
 
-async function listSkillFiles(root: string, diagnostics: ResourceDiagnostic[]): Promise<string[]> {
+async function listSkillFiles(
+	root: string,
+	diagnostics: ResourceDiagnostic[],
+	layout: ResourcePath["skillLayout"],
+): Promise<string[]> {
 	const files: string[] = [];
 	const matcher = ignore();
 	const visiting = new Set<string>();
@@ -83,7 +87,7 @@ async function listSkillFiles(root: string, diagnostics: ResourceDiagnostic[]): 
 				const target = entry.isSymbolicLink() ? await entryKind(path, diagnostics, true) : entry;
 				if (target?.isDirectory() && !matcher.ignores(`${posixRelative(root, path)}/`)) await visit(path);
 				if (
-					dir === root &&
+					(layout === "agents" ? dir !== root : dir === root) &&
 					target?.isFile() &&
 					entry.name.endsWith(".md") &&
 					!matcher.ignores(posixRelative(root, path))
@@ -143,27 +147,39 @@ async function loadSkillFile(
 	};
 }
 
-export function discoverSkillsSnapshot(paths: ResourcePath[], previous?: DiscoverySnapshot<Skill>) {
-	return discoverResources("skill", paths, listSkillFiles, loadSkillFile, previous);
+export function discoverSkillsSnapshot(
+	paths: ResourcePath[],
+	previous?: DiscoverySnapshot<Skill>,
+	warnings?: readonly ResourceDiagnostic[],
+) {
+	return discoverResources("skill", paths, listSkillFiles, loadSkillFile, previous, warnings);
 }
 
-export async function discoverSkills(paths: ResourcePath[]): Promise<LoadSkillsResult> {
-	const { items, diagnostics } = await discoverSkillsSnapshot(paths);
+export async function discoverSkills(
+	paths: ResourcePath[],
+	warnings?: readonly ResourceDiagnostic[],
+): Promise<LoadSkillsResult> {
+	const { items, diagnostics } = await discoverSkillsSnapshot(paths, undefined, warnings);
 	return { skills: items, diagnostics };
 }
 
-export function loadSkills(
+export async function loadSkills(
 	options: LoadSkillsOptions & Pick<DiscoveryOptions, "projectTrusted" | "homeDir">,
 ): Promise<LoadSkillsResult> {
-	return discoverSkills([
-		...(options.includeDefaults ? conventionalPaths(options, "skills") : []),
-		...localPaths(
-			options.skillPaths,
-			resolveResourcePath(options.cwd, undefined, options.homeDir),
-			undefined,
-			options.homeDir,
-		),
-	]);
+	const warnings: ResourceDiagnostic[] = [];
+	const defaults = options.includeDefaults ? await conventionalSkillPaths(options, warnings) : [];
+	return discoverSkills(
+		[
+			...defaults,
+			...localPaths(
+				options.skillPaths,
+				resolveResourcePath(options.cwd, undefined, options.homeDir),
+				undefined,
+				options.homeDir,
+			),
+		],
+		warnings,
+	);
 }
 
 export function loadSkillsFromDir({ dir, source }: LoadSkillsFromDirOptions): Promise<LoadSkillsResult> {

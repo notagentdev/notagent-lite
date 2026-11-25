@@ -26,7 +26,6 @@ import {
 	CombinedProvider,
 	CustomEditor,
 	createKeybindingHints,
-	createTrustPrompt,
 	FileReferenceProvider,
 	Footer,
 	type FooterState,
@@ -43,7 +42,6 @@ import {
 	setActiveTheme,
 	type Theme,
 	Transcript,
-	type TrustChoice,
 	withHostKeybindings,
 } from "../../ui/index.ts";
 import { findFiles } from "./attachments.ts";
@@ -74,6 +72,8 @@ export class InteractiveApp {
 	private readonly above = new Container();
 	private readonly below = new Container();
 	private readonly footerSlot = new Container();
+	private readonly startupRows: Transcript;
+	private readonly startupNotices: Notices;
 	private readonly shells: ShellPreview;
 	private readonly statuses = new Container();
 	private readonly startup: StartupHeader;
@@ -180,7 +180,7 @@ export class InteractiveApp {
 			this.keys,
 			process.platform === "darwin",
 		);
-		this.transcript = new Transcript({
+		const transcriptOptions: ConstructorParameters<typeof Transcript>[0] = {
 			theme: this.theme,
 			markPrompts: mode === "fullscreen",
 			clock: this.scheduler,
@@ -213,7 +213,10 @@ export class InteractiveApp {
 				},
 			},
 			onInvalidate: () => this.tui.requestRender(),
-		});
+		};
+		this.transcript = new Transcript(transcriptOptions);
+		this.startupRows = new Transcript(transcriptOptions);
+		this.startupNotices = new Notices(this.startupRows);
 		this.feed = new TranscriptFeed(this.transcript, runtime);
 		this.notices = new Notices(this.transcript);
 		this.shells = new ShellPreview(
@@ -320,7 +323,8 @@ export class InteractiveApp {
 			},
 			notify: (message, type) => {
 				this.syncGeneration();
-				this.notices.show(message, type === "error" || type === "warning" ? type : "status");
+				const notices = this.acceptingInput ? this.notices : this.startupNotices;
+				notices.show(message, type === "error" || type === "warning" ? type : "status");
 				this.changed();
 			},
 			setTitle: (title) => {
@@ -373,6 +377,7 @@ export class InteractiveApp {
 			context,
 			ui: this.extension.ui,
 			notices: this.notices,
+			projectTrust: options.projectTrust,
 			signal,
 			choose: (factory, signal) => this.dialogs.open(factory, () => undefined, { signal }),
 			sync: () => this.sync(),
@@ -526,6 +531,7 @@ export class InteractiveApp {
 		this.header.clear();
 		if (this.customHeader) this.header.addChild(this.customHeader);
 		else if (!this.runtime.settingsManager.getQuietStartup()) this.header.addChild(this.startup);
+		this.header.addChild(this.startupRows);
 	}
 
 	private footerState(): FooterState {
@@ -594,7 +600,7 @@ export class InteractiveApp {
 	private sync(): void {
 		if (this.lifetime.signal.aborted) return;
 		this.syncGeneration();
-		this.syncLeaf();
+		if (this.acceptingInput) this.syncLeaf();
 		this.refreshFooter();
 		this.refreshPending();
 		this.tui.setShowHardwareCursor(this.runtime.settingsManager.getShowHardwareCursor());
@@ -635,6 +641,9 @@ export class InteractiveApp {
 		this.title = undefined;
 		if (this.terminalSession.started) this.tui.terminal.setTitle("better-pi");
 		this.notices.reset();
+		this.startupRows.clear();
+		this.startupNotices.reset();
+		this.showStartupWarnings();
 		this.startupDiagnostics = false;
 		this.refreshPending();
 		if (previousSession.getCwd() !== this.session.getCwd()) this.themes.clearFiles();
@@ -694,7 +703,7 @@ export class InteractiveApp {
 		else this.trackedLeaf = leaf;
 	}
 
-	private replay(): void {
+	private replay(force = true): void {
 		this.feed.replay();
 		this.trackedLeaf = this.session.getLeafId();
 		this.transcript.setHideThinking(this.runtime.settingsManager.getHideThinkingBlock());
@@ -702,7 +711,7 @@ export class InteractiveApp {
 			this.tui.resetTextSelection();
 			this.tui.scrollToBottom();
 		}
-		this.tui.requestRender(true);
+		this.tui.requestRender(force);
 		this.refreshFooter();
 		this.changed();
 	}
@@ -719,6 +728,7 @@ export class InteractiveApp {
 		this.theme = theme;
 		setActiveTheme(theme);
 		this.transcript.setTheme(theme);
+		this.startupRows.setTheme(theme);
 		this.shells.setTheme(theme);
 		this.startup.setTheme(theme);
 		this.footer.setTheme(theme);
@@ -736,7 +746,8 @@ export class InteractiveApp {
 		const { signal } = this.git;
 		const report = (error: unknown) => {
 			if (signal.aborted || this.lifetime.signal.aborted) return;
-			this.notices.error(error);
+			if (this.acceptingInput) this.notices.error(error);
+			else this.startupNotices.show(errorText(error), "warning");
 			this.changed();
 		};
 		void watchGitBranch(
@@ -764,7 +775,8 @@ export class InteractiveApp {
 		const oldGeneration = this.generation;
 		this.syncGeneration();
 		if (oldGeneration === this.generation) this.feed.event(event);
-		this.notices.event(event);
+		if (this.acceptingInput) this.notices.event(event);
+		else this.showStartupEvent(event);
 		this.shells.event(event);
 		const now = Date.now();
 		switch (event.type) {
@@ -915,7 +927,7 @@ export class InteractiveApp {
 		return typeof diagnostics === "function" ? diagnostics() : this.startupDiagnostics ? (diagnostics ?? []) : [];
 	}
 
-	private async loadThemes(applySelection = true, trusted = this.runtime.projectTrusted): Promise<void> {
+	private async loadThemes(applySelection = true): Promise<void> {
 		const settings = this.runtime.settingsManager;
 		const revision = ++this.themeLoad;
 		const previousChoice = this.themeChoice;
@@ -924,7 +936,7 @@ export class InteractiveApp {
 			{
 				cwd: this.session.getCwd(),
 				agentDir: this.agentDir,
-				trusted,
+				trusted: this.runtime.projectTrusted,
 			},
 			[
 				...this.workspaceThemePaths(),
@@ -932,14 +944,19 @@ export class InteractiveApp {
 			],
 			this.lifetime.signal,
 			(error) => {
-				if (this.themeLoad === revision) this.notices.error(error);
+				if (this.themeLoad !== revision) return;
+				if (this.acceptingInput) this.notices.error(error);
+				else this.startupNotices.show(errorText(error), "warning");
 			},
 			() => revision === this.themeLoad,
 		);
 		if (!applySelection || revision !== this.themeLoad || previousChoice !== this.themeChoice) return;
 		const theme = this.themes.selected(settings);
 		if (theme) this.applyTheme(theme);
-		else this.notices.show(`Theme ${settings.getThemeSetting()} is unavailable.`, "warning");
+		else {
+			const notices = this.acceptingInput ? this.notices : this.startupNotices;
+			notices.show(`Theme ${settings.getThemeSetting()} is unavailable.`, "warning");
+		}
 		this.changed();
 	}
 
@@ -958,7 +975,8 @@ export class InteractiveApp {
 		this.refreshShortcuts();
 		this.bindEditor(this.editor);
 		this.transcript.invalidate();
-		for (const problem of this.keys.getProblems()) this.notices.show(problem, "warning");
+		const notices = this.acceptingInput ? this.notices : this.startupNotices;
+		for (const problem of this.keys.getProblems()) notices.show(problem, "warning");
 	}
 
 	private async openExternalEditor(text: string) {
@@ -996,50 +1014,47 @@ export class InteractiveApp {
 			["Extensions", this.runtime.extensionRunner.getExtensionPaths()],
 		] as const;
 		const lines = sections.flatMap(([title, items]) => (items.length ? [`[${title}]`, ...items] : []));
-		if (lines.length) this.notices.show(lines.join("\n"));
+		if (lines.length) this.startupNotices.show(lines.join("\n"));
+	}
+
+	private showStartupWarnings(): void {
+		for (const warning of this.options.startupWarnings?.() ?? []) this.startupNotices.show(warning, "warning");
+	}
+
+	private showStartupEvent(event: RuntimeEvent): void {
+		switch (event.type) {
+			case "resource_diagnostic": {
+				const { path, message } = event.diagnostic;
+				this.startupNotices.show(path ? `${path}: ${message}` : message, "warning");
+				break;
+			}
+			case "extension_error":
+				this.startupNotices.show(`${event.error.extensionPath}: ${event.error.error}`, "warning");
+				break;
+			case "observer_error":
+				this.startupNotices.show(errorText(event.error), "warning");
+				break;
+			default:
+				this.startupNotices.event(event);
+		}
 	}
 
 	private async startupGate(): Promise<void> {
-		const { trust, initializeRuntime, initialMessage, initialImages, messages = [] } = this.options;
-		let trusted = this.runtime.projectTrusted;
-		const beforeTrust = this.runtime.extensionRunner;
-		if (trust?.decision === "undecided") {
-			const choice = await this.dialogs.open<TrustChoice>(
-				(done) =>
-					createTrustPrompt(
-						{ theme: this.theme, keybindings: this.keys },
-						{
-							cwd: this.session.getCwd(),
-							onSelect: done,
-							onCancel: () => done("deny"),
-						},
-					),
-				() => "deny",
-				{ blocked: { kind: "permission", message: "Trust this project?" } },
-			);
-			this.lifetime.signal.throwIfAborted();
-			trusted = choice !== "deny";
-			await this.loadThemes(true, trusted);
-			await trust.apply(choice, this.lifetime.signal);
-			this.syncGeneration();
-			this.notices.trust(trusted);
-		} else if (trust) {
-			trusted = trust.decision === "trusted";
-			this.notices.trust(trusted);
-		}
-		if (trust?.decision !== "undecided" || beforeTrust === this.runtime.extensionRunner) {
-			await this.loadThemes(true, trusted);
-			if (initializeRuntime || trust?.decision === "undecided") await this.runtime.initialize();
-		}
+		const { initializeRuntime, initialMessage, initialImages, messages = [] } = this.options;
+		await this.loadThemes();
+		if (initializeRuntime) await this.runtime.initialize();
+		if (this.options.projectTrust?.skippedAtStartup)
+			this.startupNotices.show("Project-local resources skipped because this project is untrusted.");
 		this.sync();
 		if (!this.runtime.model)
-			this.notices.show(
+			this.startupNotices.show(
 				"No model selected. Use /model to select a model or /login to configure credentials.",
 				"warning",
 			);
 		this.showLoadedResources();
 		this.extension.autocomplete();
 		if (this.runtime.extensionResourcePaths.themePaths?.length) await this.loadThemes(false);
+		this.replay(false);
 		this.refreshProviders();
 		this.refreshShortcuts();
 		this.acceptingInput = true;
@@ -1107,21 +1122,24 @@ export class InteractiveApp {
 				mode: "tui",
 				shutdownHandler: () => this.quit.resolve(0),
 			});
-			this.replay();
 			this.watchBranch();
+			this.showStartupWarnings();
+			for (const { error } of this.runtime.settingsManager.drainErrors())
+				this.startupNotices.show(error.message, "warning");
 			const events = this.options.startupEvents ?? [];
-			for (const event of events) this.notices.event(event);
+			for (const event of events) this.showStartupEvent(event);
 			const recovery = this.session.getTailRecovery();
 			if (recovery && !this.options.initializeRuntime && !events.some(({ type }) => type === "session_recovered")) {
-				this.notices.event({ type: "session_recovered", recovery });
+				this.showStartupEvent({ type: "session_recovered", recovery });
 			}
-			for (const diagnostic of this.hookDiagnostics()) this.notices.hookDeclaration(diagnostic);
+			for (const diagnostic of this.hookDiagnostics()) this.startupNotices.hookDeclaration(diagnostic);
 			try {
 				await this.readKeybindings();
 			} catch (error) {
-				this.notices.error(error);
+				this.startupNotices.show(errorText(error), "warning");
 			}
 			this.terminalSession.start();
+			this.options.projectTrust?.bindUI(this.extension.ui);
 			void this.startupGate().catch((error: unknown) => {
 				if (!this.lifetime.signal.aborted) fatal(error);
 			});
@@ -1130,6 +1148,7 @@ export class InteractiveApp {
 			fatal(error);
 		} finally {
 			this.lifetime.abort();
+			this.options.projectTrust?.bindUI(undefined);
 			this.feed.resetPreviews();
 			this.git?.abort();
 			unsubscribe();
@@ -1157,10 +1176,16 @@ export class InteractiveApp {
 				this.cleanupErrors.push(error);
 			}
 			try {
-				await this.runtime.dispose();
-				await this.runtime.settingsManager.flush();
-			} catch (error) {
-				this.cleanupErrors.push(error);
+				try {
+					await this.runtime.dispose();
+				} catch (error) {
+					this.cleanupErrors.push(error);
+				}
+				try {
+					await this.runtime.settingsManager.flush();
+				} catch (error) {
+					this.cleanupErrors.push(error);
+				}
 			} finally {
 				try {
 					this.extension.reset();

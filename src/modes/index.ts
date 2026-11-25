@@ -1,4 +1,4 @@
-export type { InteractiveModeOptions, InteractiveTrustOptions } from "./interactive/index.ts";
+export type { InteractiveModeOptions } from "./interactive/index.ts";
 export { type JsonAgentSessionEvent, jsonEventWriter, runJsonMode, toJsonEvent } from "./json.ts";
 export { createOutputChannel, type OutputChannel, type OutputWriter } from "./output.ts";
 export { type OneShotOptions, runPrintMode } from "./print.ts";

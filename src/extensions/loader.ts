@@ -12,7 +12,12 @@ import * as compile from "typebox/compile";
 import * as value from "typebox/value";
 import { ModelRuntime } from "../models/index.ts";
 import { createExtensionAPI } from "./api.ts";
-import { createExtensionDiscovery, type DiscoveredExtension, type ExtensionDiscoveryOptions } from "./discovery.ts";
+import {
+	createExtensionDiscovery,
+	createExtensionDiscoveryPass,
+	type DiscoveredExtension,
+	type ExtensionDiscoveryOptions,
+} from "./discovery.ts";
 import { errorMessage, isRecord } from "./helpers.ts";
 import { McpServers } from "./mcp-servers.ts";
 import * as ai from "./pi-ai-view.ts";
@@ -36,6 +41,7 @@ export interface LoadExtensionOptions {
 	resolveFlag?: (name: string, flag: ExtensionFlag) => boolean | string | undefined;
 	/** Run only extensions eligible to help decide project trust. */
 	preTrust?: boolean;
+	scope?: ReturnType<typeof createExtensionLoadScope>;
 	/** Include built-ins without an explicit CLI selection. */
 	autoloadBuiltins?: boolean;
 	/** Catalog used to validate model registrations before publishing a factory. */
@@ -102,6 +108,24 @@ async function createImporter(entryPath: string, cwd: string) {
 	};
 }
 
+/** Shares asynchronous discovery and module imports across the two passes of one generation. */
+export function createExtensionLoadScope() {
+	const filesystem = createExtensionDiscoveryPass();
+	const factories = new Map<string, Promise<ExtensionFactory>>();
+	let importer: Promise<Awaited<ReturnType<typeof createImporter>>> | undefined;
+	return {
+		discover: (options: ExtensionDiscoveryOptions) => createExtensionDiscovery(options, filesystem),
+		importFactory(path: string, entry: string, cwd: string) {
+			const cached = factories.get(path);
+			if (cached) return cached;
+			importer ??= createImporter(entry, cwd);
+			const factory = importer.then((load) => load(path));
+			factories.set(path, factory);
+			return factory;
+		},
+	};
+}
+
 function inlineEntry(inline: InlineExtension, index: number, cwd: string) {
 	const options = typeof inline === "function" ? { name: String(index + 1), factory: inline } : inline;
 	const path = options.builtin ? `builtin:${options.name}` : `<inline:${options.name}>`;
@@ -150,6 +174,7 @@ export async function loadExtensions(
 		inlineExtensions = [],
 		preTrust = false,
 		autoloadBuiltins = true,
+		scope = createExtensionLoadScope(),
 	} = options;
 	const runtime = createExtensionRuntime(eventBus);
 	runtime.baselineFlags = new Map(flagValues);
@@ -182,11 +207,11 @@ export async function loadExtensions(
 		else runtime.flagValues.set(name, value);
 	};
 
-	let importer: Promise<Awaited<ReturnType<typeof createImporter>>> | undefined;
 	const inline = inlineExtensions.map((entry, index) => inlineEntry(entry, index, cwd));
 	const available = new Map(inline.filter((entry) => entry.builtin).map((entry) => [entry.path, entry]));
 	const selected = new Set<string>();
 	const requested = entries.flatMap<DiscoveredExtension | ReturnType<typeof inlineEntry>>((entry) => {
+		if (preTrust && entry.sourceInfo.scope === "project") return [];
 		if (!entry.resolvedPath.startsWith("builtin:")) return [entry];
 		if (preTrust || selected.has(entry.path)) return [];
 		const builtin = available.get(entry.path);
@@ -218,9 +243,7 @@ export async function loadExtensions(
 			if ("factory" in entry) {
 				factory = entry.factory;
 			} else {
-				importer ??= createImporter(codingAgentEntry, cwd);
-				const importFactory = await importer;
-				factory = await importFactory(entry.resolvedPath);
+				factory = await scope.importFactory(entry.resolvedPath, codingAgentEntry, cwd);
 			}
 			await factory(transaction.api);
 			if (!extension.replaceable) {
@@ -283,9 +306,13 @@ export async function discoverAndLoadExtensions(
 			discovery?: ReturnType<typeof createExtensionDiscovery>;
 		},
 ): Promise<HostedLoadResult> {
-	const { entries, errors } = await (options.discovery ?? createExtensionDiscovery(options)).discover(options.trusted);
+	const scope = options.scope ?? createExtensionLoadScope();
+	const { entries, errors } = await (options.discovery ?? scope.discover(options)).discover(
+		options.trusted && !options.preTrust,
+	);
 	const loaded = await loadExtensions(entries, {
 		...options,
+		scope,
 		autoloadBuiltins: options.autoloadBuiltins ?? !options.noExtensions,
 	});
 	return { ...loaded, errors: [...errors, ...loaded.errors] };

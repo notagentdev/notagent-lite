@@ -6,11 +6,13 @@ import { loadProjectContextFiles } from "./context-files.ts";
 import type { DiscoveryOptions, DiscoverySnapshot, ResourceDirectory, ResourcePath } from "./discovery.ts";
 import {
 	conventionalPaths,
+	conventionalSkillPaths,
 	entryKind,
 	localPaths,
 	pathKey,
 	readOptionalText,
 	resolveResourcePath,
+	SYSTEM_PROMPT_FILES,
 	sourceInfo,
 	warn,
 } from "./discovery.ts";
@@ -60,6 +62,7 @@ function pathsFor(
 	global: Settings,
 	project: Settings,
 	extensionPaths: TextResourcePaths,
+	defaults: ResourcePath[],
 ): ResourcePath[] {
 	const skill = directory === "skills";
 	const projectDir = join(options.cwd, CONFIG_DIR_NAME);
@@ -68,7 +71,7 @@ function pathsFor(
 	const settings = (skill ? options.noSkills : options.noPromptTemplates)
 		? []
 		: [
-				...conventionalPaths(options, directory),
+				...defaults,
 				...localPaths(
 					project[directory] ?? [],
 					projectDir,
@@ -147,11 +150,11 @@ async function resolveSystemText(
 async function loadSystemText(options: ResourceLoaderOptions, diagnostics: ResourceDiagnostic[]) {
 	const system =
 		options.systemPrompt === undefined
-			? await discoverSystemText("SYSTEM.md", options, diagnostics)
+			? await discoverSystemText(SYSTEM_PROMPT_FILES.system, options, diagnostics)
 			: await resolveSystemText(options.systemPrompt, options, diagnostics);
 	const append: (SystemText | undefined)[] = [];
 	if (options.appendSystemPrompt === undefined) {
-		append.push(await discoverSystemText("APPEND_SYSTEM.md", options, diagnostics));
+		append.push(await discoverSystemText(SYSTEM_PROMPT_FILES.append, options, diagnostics));
 	} else {
 		for (const input of options.appendSystemPrompt) {
 			append.push(await resolveSystemText(input, options, diagnostics));
@@ -190,17 +193,25 @@ async function loadContext(options: ResourceLoaderOptions) {
 	return { files, diagnostics };
 }
 
-function resourcePaths(options: ResourceLoaderOptions, extensionPaths: TextResourcePaths) {
+async function resourcePaths(options: ResourceLoaderOptions, extensionPaths: TextResourcePaths) {
 	const global = options.settingsManager?.getGlobalSettings() ?? {};
 	const project = options.projectTrusted ? (options.settingsManager?.getProjectSettings() ?? {}) : {};
+	const skillWarnings: ResourceDiagnostic[] = [];
+	const defaultSkills = options.noSkills ? [] : await conventionalSkillPaths(options, skillWarnings);
 	return {
-		skills: pathsFor("skills", options, global, project, extensionPaths),
-		prompts: pathsFor("prompts", options, global, project, extensionPaths),
+		skills: pathsFor("skills", options, global, project, extensionPaths, defaultSkills),
+		prompts: pathsFor("prompts", options, global, project, extensionPaths, conventionalPaths(options, "prompts")),
+		skillWarnings,
 	};
 }
 
-async function loadSkills(options: ResourceLoaderOptions, paths: ResourcePath[], previous?: DiscoverySnapshot<Skill>) {
-	const { items, diagnostics, snapshot } = await discoverSkillsSnapshot(paths, previous);
+async function loadSkills(
+	options: ResourceLoaderOptions,
+	paths: ResourcePath[],
+	previous?: DiscoverySnapshot<Skill>,
+	warnings?: readonly ResourceDiagnostic[],
+) {
+	const { items, diagnostics, snapshot } = await discoverSkillsSnapshot(paths, previous, warnings);
 	const result = { skills: items, diagnostics };
 	return { result: options.skillsOverride?.(result) ?? result, snapshot };
 }
@@ -215,10 +226,10 @@ async function loadPrompts(
 	return { result: options.promptsOverride?.(result) ?? result, snapshot };
 }
 
-async function loadResources(options: ResourceLoaderOptions, paths: ReturnType<typeof resourcePaths>) {
+async function loadResources(options: ResourceLoaderOptions, paths: Awaited<ReturnType<typeof resourcePaths>>) {
 	const systemDiagnostics: ResourceDiagnostic[] = [];
 	const [skills, prompts, context, { system, append }] = await Promise.all([
-		loadSkills(options, paths.skills),
+		loadSkills(options, paths.skills, undefined, paths.skillWarnings),
 		loadPrompts(options, paths.prompts),
 		loadContext(options),
 		loadSystemText(options, systemDiagnostics),
@@ -307,7 +318,7 @@ export class ResourceLoader {
 			skillPaths: this.appendPaths([], extensionPaths.skillPaths),
 			promptPaths: this.appendPaths([], extensionPaths.promptPaths),
 		};
-		const paths = resourcePaths(options, contributions);
+		const paths = await resourcePaths(options, contributions);
 		const snapshot = await loadResources(options, paths);
 		this.options = options;
 		this.extensionPaths = contributions;

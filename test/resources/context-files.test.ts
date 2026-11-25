@@ -53,3 +53,26 @@ test("A nested linked worktree shadows the matching main worktree context file",
 	expect(files.map(({ path }) => path)).toContain(worktree);
 	expect(files.map(({ path }) => path)).not.toContain(primary);
 });
+
+test.each([false, undefined])(
+	"Untrusted context (%s) reports each skipped file and loads only user context",
+	async (projectTrusted) => {
+		const global = await file("agent/AGENTS.md", "User context");
+		const ancestor = await file("agent/project/AGENTS.md", "Ancestor context");
+		const override = await file("agent/project/leaf/AGENTS.override.md", "Override context");
+		const fallback = await file("agent/project/leaf/CLAUDE.md", "Lower precedence context");
+		const diagnostics: Parameters<typeof loadProjectContextFiles>[1] = [];
+		const files = await loadProjectContextFiles(
+			{ cwd: path("agent", "project", "leaf"), agentDir: path("agent"), projectTrusted },
+			diagnostics,
+		);
+		expect(files).toEqual([{ path: global, content: "User context" }]);
+		expect(diagnostics.filter(({ path: filePath }) => filePath?.startsWith(path("agent")))).toEqual(
+			[override, fallback, ancestor].map((path) => ({
+				path,
+				type: "warning",
+				message: "Skipped automatic context because the project is untrusted",
+			})),
+		);
+	},
+);

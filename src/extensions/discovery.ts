@@ -60,7 +60,7 @@ const extensions = new Set([".js", ".ts", ".mjs", ".cjs", ".mts", ".cts"]);
 const autoExtensions = new Set([".js", ".ts"]);
 const lexical = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
-function filesystemPass() {
+export function createExtensionDiscoveryPass() {
 	const stats = new Map<string, Promise<Stats | undefined>>();
 	const manifests = new Map<string, Promise<string[] | undefined>>();
 	const walks = new Map<string, Promise<ScanResult>>();
@@ -186,7 +186,7 @@ function filesystemPass() {
 	return { probeEntry, canonical };
 }
 
-export function createExtensionDiscovery(options: ExtensionDiscoveryOptions) {
+export function createExtensionDiscovery(options: ExtensionDiscoveryOptions, fs = createExtensionDiscoveryPass()) {
 	const cwd = resolve(options.cwd);
 	const agentDir = locationPath(options.agentDir, cwd);
 	const piAgentDir = options.piAgentDir ? locationPath(options.piAgentDir, cwd) : getPiAgentDir();
@@ -239,7 +239,6 @@ export function createExtensionDiscovery(options: ExtensionDiscoveryOptions) {
 		}
 	}
 
-	const fs = filesystemPass();
 	const scans = new Map<string, Promise<ScanResult>>();
 	return {
 		async discover(trusted: boolean): Promise<ExtensionDiscoveryResult> {

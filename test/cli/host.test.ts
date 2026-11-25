@@ -6,6 +6,7 @@ import { Readable } from "node:stream";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { expect, it, vi } from "vitest";
 import { openModeOutput } from "../../src/cli/entry.ts";
+import { TrustStore } from "../../src/config/index.ts";
 import * as interactive from "../../src/modes/index.ts";
 import {
 	bindShutdownSignals,
@@ -70,6 +71,7 @@ it("passes hook declarations and diagnostics and reloads trust-gated resources f
 		),
 		writeFile(join(projectDir, "hooks.json"), JSON.stringify([{ event: "PostToolUse", command: "echo project-hook" }])),
 	]);
+	await new TrustStore(agentDir).setProjectTrust(cwd, false);
 	const host = vi.spyOn(interactive, "runInteractiveMode").mockImplementationOnce(async (runtime, options) => {
 		const diagnostics = options?.hookDiagnostics;
 		expect(typeof diagnostics === "function" ? diagnostics() : diagnostics).toContainEqual(
@@ -79,18 +81,19 @@ it("passes hook declarations and diagnostics and reloads trust-gated resources f
 		expect(options?.workspaceInFooter).toBe(true);
 		expect(runtime.settingsManager.getThemeSetting()).toBe("explicit");
 		expect(options?.themes?.().map(({ name }) => name)).toEqual(["explicit"]);
-		const trust = options?.trust;
+		const trust = options?.projectTrust;
 		if (!trust) throw new Error("Missing CLI trust configuration");
-		expect(trust.decision).toBe("untrusted");
+		expect(trust.status()).toContain("Untrusted");
 		await runtime.initialize();
-		await trust.apply("session", new AbortController().signal);
+		await new TrustStore(agentDir).setProjectTrust(cwd, true);
+		await runtime.reload();
 		expect(runtime.projectTrusted).toBe(true);
 		expect(options?.hooks?.().map(({ command }) => command)).toEqual(["echo user-hook", "echo project-hook"]);
 		return 0;
 	});
 	try {
 		const result = run(
-			[...baseArgs, "--no-session", "--no-approve", "--use-theme", "explicit", "--no-themes", "--theme", explicitTheme],
+			[...baseArgs, "--no-session", "--use-theme", "explicit", "--no-themes", "--theme", explicitTheme],
 			{
 				stdin: Object.assign(Readable.from([]), { isTTY: true }),
 				stdout: Object.assign(capture().stream, { isTTY: true }),

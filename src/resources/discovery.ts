@@ -3,11 +3,13 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SourceInfo } from "../config/index.ts";
-import { CONFIG_DIR_NAME, expandHome, getPiCompatibilityPaths } from "../config/index.ts";
+import { expandHome, getPiCompatibilityPaths, getProjectPaths } from "../config/index.ts";
 import { stripBom } from "./frontmatter.ts";
 import type { PathMetadata, ResourceDiagnostic } from "./types.ts";
 
 export type ResourceDirectory = "skills" | "prompts";
+
+export const SYSTEM_PROMPT_FILES = { system: "SYSTEM.md", append: "APPEND_SYSTEM.md" } as const;
 
 export interface DiscoveryOptions {
 	cwd: string;
@@ -21,6 +23,7 @@ export interface ResourcePath {
 	metadata: PathMetadata;
 	optional?: boolean;
 	relativeTo?: string;
+	skillLayout?: "agents";
 	homeDir?: string;
 }
 
@@ -47,22 +50,75 @@ export function isWithin(root: string, path: string): boolean {
 	return tail !== ".." && !tail.startsWith(`..${sep}`) && !isAbsolute(tail);
 }
 
-export function conventionalPaths(options: DiscoveryOptions, directory: ResourceDirectory): ResourcePath[] {
+function agentsSkillsDir(dir: string): string {
+	return join(dir, ".agents", "skills");
+}
+
+async function resolvedPathKey(path: string, diagnostics?: ResourceDiagnostic[]): Promise<string | undefined> {
+	try {
+		return pathKey(await realpath(path));
+	} catch (error) {
+		if (isMissing(error)) return;
+		if (!diagnostics) throw error;
+		warn(diagnostics, path, error);
+	}
+}
+
+export async function projectAgentsSkillPaths(
+	cwd: string,
+	homeDir: string,
+	diagnostics?: ResourceDiagnostic[],
+): Promise<string[]> {
+	const userPath = agentsSkillsDir(homeDir);
+	const candidates: string[] = [];
+	for (let dir = cwd; ; dir = dirname(dir)) {
+		const path = agentsSkillsDir(dir);
+		if (pathKey(path) !== pathKey(userPath)) candidates.push(path);
+		if (dirname(dir) === dir) break;
+	}
+	const [userKey, paths] = await Promise.all([
+		resolvedPathKey(userPath, diagnostics),
+		Promise.all(candidates.map(async (path) => ({ path, key: await resolvedPathKey(path, diagnostics) }))),
+	]);
+	return paths.filter(({ key }) => key !== undefined && key !== userKey).map(({ path }) => path);
+}
+
+export function conventionalPaths(
+	options: DiscoveryOptions,
+	directory: ResourceDirectory,
+	projectAgentsSkills: readonly ResourcePath[] = [],
+): ResourcePath[] {
 	const { homeDir = homedir(), projectTrusted = false } = options;
 	const cwd = resolveResourcePath(options.cwd, undefined, homeDir);
 	const agentDir = resolveResourcePath(options.agentDir, undefined, homeDir);
-	const paths: ResourcePath[] = [];
-	if (projectTrusted) {
-		paths.push(localDirectory(join(cwd, CONFIG_DIR_NAME, directory), "project", "local"));
-	}
-	paths.push(localDirectory(join(agentDir, directory), "user", "local"));
-	const compatibility = getPiCompatibilityPaths({ cwd, homedir: homeDir });
-	for (const entry of [...compatibility].reverse()) {
-		if (entry.scope === "user" || projectTrusted) {
-			paths.push(localDirectory(entry[directory], entry.scope, "pi"));
-		}
-	}
-	return paths;
+	const [piUser, piProject] = getPiCompatibilityPaths({ cwd, homedir: homeDir });
+	return [
+		...(projectTrusted ? [localDirectory(getProjectPaths(cwd)[directory], "project", "local")] : []),
+		localDirectory(join(agentDir, directory), "user", "local"),
+		...(projectTrusted ? [localDirectory(piProject[directory], "project", "pi"), ...projectAgentsSkills] : []),
+		localDirectory(piUser[directory], "user", "pi"),
+	];
+}
+
+export async function conventionalSkillPaths(
+	options: DiscoveryOptions,
+	diagnostics: ResourceDiagnostic[],
+): Promise<ResourcePath[]> {
+	const homeDir = resolveResourcePath(options.homeDir ?? homedir());
+	const cwd = resolveResourcePath(options.cwd, undefined, homeDir);
+	const project = options.projectTrusted ? await projectAgentsSkillPaths(cwd, homeDir, diagnostics) : [];
+	const agentsDirectory = (path: string, scope: "user" | "project"): ResourcePath => {
+		const entry = localDirectory(path, scope, "local");
+		return { ...entry, skillLayout: "agents", metadata: { ...entry.metadata, baseDir: dirname(path) } };
+	};
+	return [
+		...conventionalPaths(
+			options,
+			"skills",
+			project.map((path) => agentsDirectory(path, "project")),
+		),
+		agentsDirectory(agentsSkillsDir(homeDir), "user"),
+	];
 }
 
 function localDirectory(path: string, scope: SourceInfo["scope"], source: string): ResourcePath {
@@ -123,13 +179,18 @@ export interface DiscoverySnapshot<T> {
 export async function discoverResources<T extends NamedResource>(
 	kind: "skill" | "prompt",
 	paths: ResourcePath[],
-	loadDirectory: (path: string, diagnostics: ResourceDiagnostic[]) => Promise<string[]>,
+	loadDirectory: (
+		path: string,
+		diagnostics: ResourceDiagnostic[],
+		layout: ResourcePath["skillLayout"],
+	) => Promise<string[]>,
 	loadFile: (path: string, source: SourceInfo, diagnostics: ResourceDiagnostic[]) => Promise<T | undefined>,
 	previous?: DiscoverySnapshot<T>,
+	initialWarnings: readonly ResourceDiagnostic[] = [],
 ) {
 	const items = new Map(previous?.items);
 	const seen = new Set(previous?.seen);
-	const diagnostics = [...(previous?.warnings ?? [])];
+	const diagnostics = [...(previous?.warnings ?? []), ...initialWarnings];
 	const collisions = [...(previous?.collisions ?? [])];
 	for (const root of paths) {
 		let rootPath: string;
@@ -149,7 +210,7 @@ export async function discoverResources<T extends NamedResource>(
 		const base = stat.isDirectory() ? rootPath : dirname(rootPath);
 		let files: string[];
 		if (stat.isDirectory()) {
-			files = await loadDirectory(rootPath, diagnostics);
+			files = await loadDirectory(rootPath, diagnostics, root.skillLayout);
 		} else if (!root.optional && stat.isFile() && rootPath.endsWith(".md")) {
 			files = [rootPath];
 		} else {

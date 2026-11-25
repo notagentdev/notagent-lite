@@ -1,27 +1,31 @@
 import type { Terminal, TuiMode } from "@better-pi/tui";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type { ProjectTrustContext } from "../../config/index.ts";
 import type { RuntimeEvent } from "../../core/index.ts";
 import type { HookDeclaration, HookLoadDiagnostic } from "../../hooks/index.ts";
 import type { SignalSource } from "../../process/index.ts";
-import type { Theme, TrustChoice } from "../../ui/index.ts";
+import type { Theme } from "../../ui/index.ts";
 
-export type InteractiveTrustOptions = {
-	decision: "trusted" | "untrusted" | "undecided";
-	apply(choice: TrustChoice, signal: AbortSignal): void | Promise<void>;
-};
+export interface InteractiveProjectTrust {
+	status(): string;
+	skippedAtStartup: boolean;
+	bindUI(ui: ProjectTrustContext["ui"] | undefined): void;
+	options(cwd: string): Promise<readonly { label: string; save(): Promise<string> }[]>;
+}
 
 export interface InteractiveModeOptions {
 	terminal?: Terminal;
 	tuiMode?: TuiMode;
-	/** The CLI can delay SessionStart until the renderer and trust gate are mounted. */
+	/** The CLI can delay SessionStart until the renderer is mounted. */
 	initializeRuntime?: boolean;
-	trust?: InteractiveTrustOptions;
+	projectTrust?: InteractiveProjectTrust;
 	themes?: () => readonly Theme[];
 	themePaths?: readonly string[] | ((cwd: string) => readonly string[]);
 	agentDir?: string;
 	hooks?: () => readonly HookDeclaration[];
 	hookDiagnostics?: readonly HookLoadDiagnostic[] | (() => readonly HookLoadDiagnostic[]);
 	startupEvents?: readonly RuntimeEvent[];
+	startupWarnings?: () => Iterable<string>;
 	keybindingsPath?: string;
 	readKeybindings?: () => unknown;
 	openBrowser?: (url: string) => Promise<boolean>;

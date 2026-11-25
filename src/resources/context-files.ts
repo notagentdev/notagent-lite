@@ -5,9 +5,12 @@ import type { ContextFile, ResourceDiagnostic } from "./types.ts";
 
 const CONTEXT_NAMES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
 
+function contextPaths(dir: string): string[] {
+	return CONTEXT_NAMES.map((name) => join(dir, name));
+}
+
 async function loadContextFile(dir: string, diagnostics: ResourceDiagnostic[]): Promise<ContextFile | undefined> {
-	for (const name of CONTEXT_NAMES) {
-		const path = join(dir, name);
+	for (const path of contextPaths(dir)) {
 		if (!(await entryKind(path, diagnostics, true))?.isFile()) continue;
 		const content = await readOptionalText(path, diagnostics);
 		if (content !== undefined) return { path, content };
@@ -19,6 +22,35 @@ function ancestors(cwd: string): string[] {
 	const dirs = [cwd];
 	for (let dir = cwd; dirname(dir) !== dir; dir = dirname(dir)) dirs.push(dirname(dir));
 	return dirs;
+}
+
+function projectContextPaths(dirs: string[], agentDir: string): string[] {
+	return dirs.filter((dir) => pathKey(dir) !== pathKey(agentDir)).flatMap(contextPaths);
+}
+
+export async function getProjectContextPaths(cwd: string, agentDir: string): Promise<string[]> {
+	const paths = projectContextPaths(ancestors(resolveResourcePath(cwd)), resolveResourcePath(agentDir));
+	// The loader reports inaccessible candidates when automatic context is enabled.
+	const found = await Promise.all(
+		paths.map(async (path) => ((await entryKind(path, [], true))?.isFile() ? [path] : [])),
+	);
+	return found.flat();
+}
+
+async function reportSkippedContext(paths: string[], diagnostics: ResourceDiagnostic[]): Promise<void> {
+	const seen = new Set<string>();
+	for (const path of paths) {
+		if (!(await entryKind(path, diagnostics, true))?.isFile()) continue;
+		try {
+			// Case-insensitive filesystems can resolve two candidate spellings to the same file.
+			const key = pathKey(await realpath(path));
+			if (seen.has(key)) continue;
+			seen.add(key);
+			warn(diagnostics, path, "Skipped automatic context because the project is untrusted");
+		} catch (error) {
+			warn(diagnostics, path, error);
+		}
+	}
 }
 
 async function worktreeShadow(
@@ -76,14 +108,7 @@ export async function loadProjectContextFiles(
 	const dirs = ancestors(cwd);
 	if (!options.projectTrusted) {
 		const global = await loadContextFile(agentDir, diagnostics);
-		for (const dir of dirs) {
-			if (pathKey(dir) === pathKey(agentDir)) continue;
-			for (const name of CONTEXT_NAMES) {
-				const path = join(dir, name);
-				if ((await entryKind(path, diagnostics, true))?.isFile())
-					warn(diagnostics, path, "Skipped automatic context because the project is untrusted");
-			}
-		}
+		await reportSkippedContext(projectContextPaths(dirs, agentDir), diagnostics);
 		return global ? [global] : [];
 	}
 	const loaded = new Map<string, ContextFile>();
