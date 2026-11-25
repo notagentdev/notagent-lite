@@ -1,0 +1,176 @@
+import { createHash } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import type { AuthOperationOptions, Credential, CredentialInfo, CredentialStore } from "@earendil-works/pi-ai";
+import { createFileAtomic, writeFileAtomic } from "../fs/index.ts";
+import { formatJson, isRecord, parseJsonObject, readOptionalFile, withFileLock } from "./files.ts";
+import { getAgentPaths, getPiAgentDir } from "./paths.ts";
+import { ConfigValueResolver } from "./resolve-value.ts";
+
+function isCredential(value: unknown): value is Credential {
+	if (!isRecord(value)) return false;
+	if (value.type === "api_key") {
+		return (
+			(value.key === undefined || typeof value.key === "string") &&
+			(value.env === undefined ||
+				(isRecord(value.env) && Object.values(value.env).every((entry) => typeof entry === "string")))
+		);
+	}
+	return (
+		value.type === "oauth" &&
+		typeof value.access === "string" &&
+		typeof value.refresh === "string" &&
+		typeof value.expires === "number" &&
+		Number.isFinite(value.expires)
+	);
+}
+
+async function readCredentials(path: string, signal?: AbortSignal): Promise<Map<string, Credential> | undefined> {
+	const data = await readOptionalFile(path, signal);
+	if (data === undefined) return undefined;
+	let parsed: Record<string, unknown>;
+	try {
+		parsed = parseJsonObject(data);
+	} catch (error) {
+		// JSON parser errors can include snippets from the credential file.
+		if (!(error instanceof Error)) throw error;
+		throw new Error(`Invalid credential JSON in ${path}`);
+	}
+	const entries = new Map<string, Credential>();
+	for (const [providerId, credential] of Object.entries(parsed)) {
+		if (!isCredential(credential)) throw new Error(`Invalid credential for provider ${providerId} in ${path}`);
+		entries.set(providerId, credential);
+	}
+	return entries;
+}
+
+export class FileCredentialStore implements CredentialStore {
+	private readonly path: string;
+	private readonly dir: string;
+	private readonly resolver: ConfigValueResolver;
+	private readonly overrides = new Map<string, string>();
+	private readonly pending = new Set<Promise<unknown>>();
+	private closed = false;
+
+	constructor(agentDir: string, resolver = new ConfigValueResolver({ cwd: process.cwd() })) {
+		this.resolver = resolver;
+		this.path = getAgentPaths(resolve(agentDir)).auth;
+		this.dir = dirname(this.path);
+	}
+
+	setRuntimeApiKey(providerId: string, key: string): void {
+		if (this.closed) throw new Error("Credential store is closed");
+		this.overrides.set(providerId, key);
+	}
+
+	removeRuntimeApiKey(providerId: string): void {
+		if (this.closed) throw new Error("Credential store is closed");
+		this.overrides.delete(providerId);
+	}
+
+	hasRuntimeApiKey(providerId: string): boolean {
+		return this.overrides.has(providerId);
+	}
+
+	private async load(signal?: AbortSignal): Promise<Map<string, Credential>> {
+		const entries = await readCredentials(this.path, signal);
+		if (entries) return entries;
+		await mkdir(this.dir, { recursive: true, mode: 0o700 });
+		await createFileAtomic(this.path, "{}\n", { mode: 0o600, signal });
+		const initialized = await readCredentials(this.path, signal);
+		if (!initialized) throw new Error(`Credential file disappeared during initialization: ${this.path}`);
+		return initialized;
+	}
+
+	async read(providerId: string, options?: AuthOperationOptions): Promise<Credential | undefined> {
+		options?.signal?.throwIfAborted();
+		const key = this.overrides.get(providerId);
+		if (key !== undefined) return { type: "api_key", key };
+		const credential = (await readCredentials(this.path, options?.signal))?.get(providerId);
+		if (credential?.type !== "api_key" || !credential.key) return credential;
+		return { ...credential, key: await this.resolver.resolve(credential.key, options?.signal, credential.env) };
+	}
+
+	async list(options?: AuthOperationOptions): Promise<readonly CredentialInfo[]> {
+		options?.signal?.throwIfAborted();
+		const entries = (await readCredentials(this.path, options?.signal)) ?? new Map<string, Credential>();
+		for (const providerId of this.overrides.keys()) entries.set(providerId, { type: "api_key" });
+		return Array.from(entries, ([providerId, credential]) => ({ providerId, type: credential.type }));
+	}
+
+	private admit<T>(operation: () => Promise<T>): Promise<T> {
+		if (this.closed) return Promise.reject(new Error("Credential store is closed"));
+		const pending = operation();
+		this.pending.add(pending);
+		const settled = () => this.pending.delete(pending);
+		void pending.then(settled, settled);
+		return pending;
+	}
+
+	private async transact(
+		providerId: string,
+		update: (current: Credential | undefined) => Promise<Credential | undefined | null>,
+		signal?: AbortSignal,
+	): Promise<Credential | undefined> {
+		signal?.throwIfAborted();
+		await mkdir(this.dir, { recursive: true, mode: 0o700 });
+		const providerLock = join(this.dir, `auth-${createHash("sha256").update(providerId).digest("hex")}`);
+		return withFileLock(
+			providerLock,
+			async () => {
+				const current = (await this.load(signal)).get(providerId);
+				signal?.throwIfAborted();
+				const next = await update(current);
+				if (next === undefined) return current;
+				if (next === null && current === undefined) return undefined;
+
+				// Hold the file-wide lock only during commit. Other providers may have changed on disk
+				// while this provider was refreshing. Cancellation no longer applies once update starts.
+				return withFileLock(this.path, async () => {
+					const entries = await this.load();
+					if (next === null) entries.delete(providerId);
+					else entries.set(providerId, next);
+					await writeFileAtomic(this.path, formatJson(Object.fromEntries(entries)), { mode: 0o600 });
+					if (current?.type === "api_key" && current.key) this.resolver.invalidate(current.key);
+					if (next?.type === "api_key" && next.key) this.resolver.invalidate(next.key);
+					return next ?? undefined;
+				});
+			},
+			signal,
+		);
+	}
+
+	modify(
+		providerId: string,
+		fn: (current: Credential | undefined) => Promise<Credential | undefined>,
+		options?: AuthOperationOptions,
+	): Promise<Credential | undefined> {
+		return this.admit(() => this.transact(providerId, fn, options?.signal));
+	}
+
+	delete(providerId: string, options?: AuthOperationOptions): Promise<void> {
+		return this.admit(async () => {
+			await this.transact(providerId, async () => null, options?.signal);
+			this.overrides.delete(providerId);
+		});
+	}
+
+	importPiCredentials(source = join(getPiAgentDir(), "auth.json")): Promise<string[]> {
+		return this.admit(async () => {
+			const entries = await readCredentials(source);
+			if (!entries) return [];
+			const imported: string[] = [];
+			for (const [providerId, credential] of entries) {
+				const stored = await this.transact(providerId, async (current) => (current ? undefined : credential));
+				if (stored === credential) imported.push(providerId);
+			}
+			return imported;
+		});
+	}
+
+	/** Stop admitting mutations and wait for any already-admitted commits. */
+	async close(): Promise<void> {
+		this.closed = true;
+		await Promise.allSettled(this.pending);
+	}
+}

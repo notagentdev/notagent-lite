@@ -124,8 +124,6 @@ export interface Settings {
 	packages?: PackageSource[];
 	/** Local extension file paths or directories. */
 	extensions?: string[];
-	/** Stable installation UUID, generated when authentication first needs it. Global only. */
-	deviceId?: string;
 	skills?: string[];
 	/** Local prompt template file paths or directories. */
 	prompts?: string[];
@@ -235,6 +233,11 @@ export interface ProjectTrustOption {
 	savedPath?: string;
 }
 
+/**
+ * Synchronous interface for callers that already have a trust snapshot.
+ * The file-backed TrustStore resolves and persists decisions asynchronously via
+ * resolveProjectTrust, isProjectTrusted, and setProjectTrust.
+ */
 export interface ProjectTrustStore {
 	get(cwd: string): ProjectTrustDecision;
 
@@ -446,13 +449,6 @@ export interface SettingsManager {
 	/** Set the analytics opt-in preference; generates a tracking identifier on first opt-in */
 	setEnableAnalytics(enabled: boolean): void;
 
-	/**
-	 * Stable ID of this installation, e.g. sent to OpenAI as its agent host ID.
-	 * Created on first use. Project settings are ignored so a committed project
-	 * settings file cannot give every clone the same ID.
-	 */
-	getOrCreateDeviceId(): string;
-
 	getPackages(): PackageSource[];
 
 	setPackages(packages: PackageSource[]): void;
@@ -577,8 +573,12 @@ export interface SettingsManager {
 	setWarnings(warnings: WarningSettings): void;
 }
 
+/**
+ * Synchronous factory shape. The concrete file-backed SettingsManager.create
+ * asynchronously loads the settings layers and must be awaited.
+ */
 export interface SettingsManagerStatic {
-	/** Create a SettingsManager that loads from files */
+	/** Create a manager using settings already available to a synchronous factory. */
 	create(cwd: string, agentDir?: string, options?: SettingsManagerCreateOptions): SettingsManager;
 
 	/** Create a SettingsManager from an arbitrary storage backend */
