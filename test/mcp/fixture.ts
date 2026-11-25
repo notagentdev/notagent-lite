@@ -6,11 +6,14 @@ import { createMcpLog, McpOAuthCredentialStore, type McpServerConnection } from 
 
 const roots: string[] = [];
 afterEach(async () => {
-	await Promise.all(roots.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+	// The MCP log may still finish a write after a session ended; rm retries a directory that is not empty yet.
+	await Promise.all(
+		roots.splice(0).map((directory) => rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })),
+	);
 });
 
 export async function tempMcpDir() {
-	const directory = await mkdtemp(join(tmpdir(), "notagent-lite-mcp-"));
+	const directory = await mkdtemp(join(tmpdir(), "nal-mcp-"));
 	roots.push(directory);
 	return directory;
 }
