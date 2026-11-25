@@ -36,7 +36,8 @@ src/
   hooks/        shell-command lifecycle hooks
   config/       paths, settings, project trust, credentials
   models/       model runtime on pi-ai: providers, custom providers, model resolution, thinking levels
-  resources/    system prompt, context files, skills, prompt templates, themes, packages
+  resources/    system prompt, context files, skills, prompt templates
+  packages/     pi packages: install, remove, list, update; manifest resolution
   extensions/   pi extension host: API types, loader, runner, compatibility entry points
   core/         SessionRuntime: the single owner of a session's lifecycle
   modes/        print, json, rpc, interactive
@@ -52,7 +53,7 @@ cli
 modes   ui
 core
 extensions
-fold   compaction   resources   models
+fold   compaction   resources   models   packages
 agent   session   tools   hooks   config
 process   fs
 ```
