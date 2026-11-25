@@ -5,7 +5,7 @@ organized around the findings in `docs/audit/`. It uses the following upstream c
 
 | Taken over | From | How |
 | --- | --- | --- |
-| Provider layer | pi | npm dependency `@earendil-works/pi-ai` 1.6.0, unchanged |
+| Provider layer | pi | npm dependency `@earendil-works/pi-ai` 1.6.0, unchanged. It draws the page a browser shows after a sign-in itself and has no option for it; the program resolves that one module to `src/branding/sign-in-page.ts` through Node's module hook, registered in `src/cli.ts` before the provider layer loads |
 | Differential rendering | pi | `packages/tui`, a fork of `@earendil-works/pi-tui` 1.6.0 with the fixes in its `PATCHES.md` |
 | Plugin interface | pi | `src/extensions/types.ts` exposes the supported pi subset and notagent-lite contracts described in `COMPATIBILITY.md` |
 | Context folding, hook system, chat look | notagent | ported from the specifications in `docs/spec/` |
@@ -28,6 +28,7 @@ written against. The run loop itself is our own.
 src/
   process/      owned child processes: spawn, tree termination, bounded drain
   fs/           filesystem primitives: atomic file replacement
+  branding/     notagent's mark where the provider layer draws its own: the page shown after a sign-in
   agent/        run loop and input queue. Pure: no file, terminal or process I/O.
   session/      journal (append-only JSONL tree), index, projection (the model's context), migration
   fold/         context folding: planning, projection step, the context_fold tool, reminders
@@ -61,7 +62,7 @@ core
 extensions
 fold   compaction   resources   models   packages   mcp   codemode
 agent   session   tools   hooks   config
-process   fs
+process   fs   branding
 ```
 
 Every module exposes its API through `src/<module>/index.ts`; other modules import only from there.

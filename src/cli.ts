@@ -1,5 +1,9 @@
 #!/usr/bin/env node
-import { errorMessage, runEntry } from "./cli/index.ts";
+import { useOwnSignInPage } from "./branding/index.ts";
+
+// Before the provider layer is loaded, which the rest of the program does.
+useOwnSignInPage();
+const { errorMessage, runEntry } = await import("./cli/index.ts");
 
 try {
 	const code = await runEntry(import.meta.url, process.argv.slice(2));
