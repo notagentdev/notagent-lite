@@ -231,6 +231,7 @@ export class PromptInput {
 		}
 		if (!trigger && !generation.queue.pendingCount) return;
 		const context = trigger?.messageType === "user" ? await submit(generation, trigger.prompt, signal) : undefined;
+		await generation.prepareModelRequests(signal);
 		if (
 			model &&
 			model.api !== VIRTUAL_MODEL_API &&

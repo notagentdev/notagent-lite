@@ -133,9 +133,18 @@ export class Generation {
 		return this.prompt;
 	}
 
+	get requestSystem(): SystemMessage {
+		this.refreshTools();
+		return this.runSystem ?? this.prompt;
+	}
+
 	get systemOptions(): BuildSystemPromptOptions {
 		this.refreshTools();
 		return this.promptOptions;
+	}
+
+	prepareModelRequests(signal: AbortSignal): Promise<void> {
+		return awaitPolicy(() => this.extensions.prepareModelRequests(), signal);
 	}
 
 	markToolsDirty(): void {
@@ -266,6 +275,8 @@ export class Generation {
 	rebuildSystem(): void {
 		this.promptOptions = this.buildSystemOptions();
 		this.prompt = prepareSystem(this.promptOptions, this.inventory.declarations);
+		// A per-run prompt override must still pick up explicit tool selection changes.
+		if (this.runSystem) this.runSystem = { ...this.runSystem, toolsAdded: this.prompt.toolsAdded };
 	}
 
 	queueInputs(items: readonly { kind: "steer" | "followUp"; message: AgentMessage }[]): QueueSnapshot {

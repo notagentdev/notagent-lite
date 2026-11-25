@@ -209,7 +209,7 @@ export class SessionRuntime {
 		return this.sessionManager.getSessionName();
 	}
 	get systemPrompt() {
-		return String((this.generation.runSystem ?? this.generation.system).content);
+		return String(this.generation.requestSystem.content);
 	}
 	get scopedModels() {
 		return this.scope;
@@ -309,10 +309,7 @@ export class SessionRuntime {
 	getContextUsage() {
 		const generation = this.generation;
 		return generation.model
-			? contextUsage(
-					measureContext(generation, generation.runSystem ?? generation.system),
-					generation.model.contextWindow,
-				)
+			? contextUsage(measureContext(generation, generation.requestSystem), generation.model.contextWindow)
 			: undefined;
 	}
 	getSessionStats() {

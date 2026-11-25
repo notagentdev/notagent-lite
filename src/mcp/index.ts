@@ -4,6 +4,7 @@ import { getAgentDir } from "../config/index.ts";
 import type {
 	ExtensionContext,
 	ExtensionFactory,
+	HostedToolRegistration,
 	McpExposure,
 	RegisteredMcpServer,
 	ToolDefinition,
@@ -31,9 +32,11 @@ export interface McpExtensionOptions {
 	disabled?: boolean;
 	createTransport?: McpTransportFactory;
 	startTimeoutMs?: number;
-	credentialEnvironment?: readonly string[];
+	credentialEnvironment?: readonly string[] | (() => readonly string[]);
 	directWaitMs?: number;
 	allowTool?: (name: string) => boolean;
+	activateTool?: (name: string) => boolean;
+	report?: (message: string) => void;
 	suppressPromptSection?: boolean;
 	toolRenderer?: (...args: [...Parameters<ToolRendererResolver>, label?: string]) => ReturnType<ToolRendererResolver>;
 	managerView?: McpMenuView;
@@ -79,6 +82,15 @@ export function renderServersSection(
 
 const byName = <T extends { name: string }>(a: T, b: T) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 
+function hasHostRegistration(pi: Parameters<ExtensionFactory>[0]): pi is HostedToolRegistration {
+	return (
+		"replaceRegisteredTools" in pi &&
+		typeof pi.replaceRegisteredTools === "function" &&
+		"prepareModelRequests" in pi &&
+		typeof pi.prepareModelRequests === "function"
+	);
+}
+
 interface Generation {
 	manager: McpManager;
 	snapshot(): Promise<void>;
@@ -92,13 +104,16 @@ interface Generation {
 export function createMcpExtension(options: McpExtensionOptions = {}): ExtensionFactory {
 	return (pi) => {
 		if (options.disabled) return;
+		if (!hasHostRegistration(pi)) throw new Error("MCP requires the notagent-lite extension host");
+		const { replaceRegisteredTools, prepareModelRequests } = pi;
 		let current: Generation | undefined;
 		const allowTool = options.allowTool ?? (() => true);
-		pi.registerFlag("no-mcp", {
-			description: "Disable the built-in MCP extension for this run",
-			type: "boolean",
-			default: false,
-		});
+		if (options.disabled === undefined)
+			pi.registerFlag("no-mcp", {
+				description: "Disable the built-in MCP extension for this run",
+				type: "boolean",
+				default: false,
+			});
 		pi.registerCommand("mcp", {
 			description: "Manage MCP servers",
 			getArgumentCompletions: (prefix) => {
@@ -129,6 +144,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			await current?.close();
 			current = await start(context);
 			await current.registered(pi.getMcpServers());
+			prepareModelRequests(current.snapshot);
 		});
 		pi.on("mcp_servers_change", async ({ servers }) => {
 			await current?.registered(servers);
@@ -143,7 +159,6 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		});
 		pi.on("before_agent_start", async (event) => {
 			if (!current) return;
-			await current.snapshot();
 			const section = current.section();
 			if (section) event.systemPromptOptions.sections[MCP_SERVERS_SECTION] = section;
 		});
@@ -152,6 +167,10 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			const agentDir = options.agentDir ?? getAgentDir();
 			const cwd = context.cwd;
 			const projectTrusted = context.isProjectTrusted();
+			const credentialEnvironment =
+				typeof options.credentialEnvironment === "function"
+					? options.credentialEnvironment()
+					: options.credentialEnvironment;
 			const [
 				{ McpServerConnection, McpOAuthCredentialStore, createMcpLog },
 				{ createMcpToolDefinition },
@@ -166,7 +185,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			const connections = new Map<string, McpServerConnection>();
 			const reservedNames = new Set(pi.getAllTools().map(({ name }) => name));
 			const direct = new Set<string>();
-			const declaredByMcp = new Set<string>();
+			let declarations: ToolDefinition<import("typebox").TSchema, McpToolDetails>[] = [];
 			const labels = new Map<string, string>();
 			const indirect = new Map<
 				string,
@@ -266,8 +285,27 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					.sort(byName);
 			};
 
-			const publishIndirect = (connection: McpServerConnection) => {
-				const current = new Set<string>();
+			const publish = () => {
+				const definitions = [...declarations, ...[...indirect.values()].map(({ definition }) => definition)];
+				labels.clear();
+				for (const { name, label } of definitions) labels.set(name, label);
+				replaceRegisteredTools(definitions);
+			};
+
+			const withdrawIndirect = (connection: McpServerConnection, keep: ReadonlySet<string>) => {
+				const namespace = mcpNamespace(connection.entry.name);
+				let removed = false;
+				for (const [name, { definition }] of indirect) {
+					if (definition.namespace?.name !== namespace || keep.has(name)) continue;
+					indirect.delete(name);
+					removed = true;
+				}
+				return removed;
+			};
+
+			const updateIndirect = (connection: McpServerConnection) => {
+				const keep = new Set<string>();
+				let updated = false;
 				for (const candidate of names(connection)) {
 					if (
 						direct.has(candidate.name) ||
@@ -276,27 +314,22 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 						!allowTool(candidate.name)
 					)
 						continue;
-					current.add(candidate.name);
+					keep.add(candidate.name);
 					const previous = indirect.get(candidate.name);
 					if (previous && isDeepStrictEqual(previous.tool, candidate.tool)) continue;
 					const definition = createMcpToolDefinition(candidate);
 					indirect.set(candidate.name, { definition, tool: candidate.tool });
-					declaredByMcp.add(definition.name);
-					labels.set(definition.name, definition.label);
-					pi.registerTool(definition);
+					updated = true;
 				}
-				for (const [name, { definition: previous }] of indirect) {
-					if (previous.namespace?.name !== mcpNamespace(connection.entry.name) || current.has(name) || direct.has(name))
-						continue;
-					pi.registerTool({ ...previous, exposure: "hidden", defaultActive: false });
-					indirect.delete(name);
-				}
+				return withdrawIndirect(connection, keep) || updated;
 			};
 
 			const changed = (connection: McpServerConnection) => {
 				if (closing.signal.aborted || connections.get(connection.entry.name) !== connection) return;
 				changedView();
-				if (connection.state === "connected") publishIndirect(connection);
+				const updated =
+					connection.state === "connected" ? updateIndirect(connection) : withdrawIndirect(connection, new Set());
+				if (updated) publish();
 				if (
 					connection.state === "failed" ||
 					connection.state === "needs-auth" ||
@@ -311,7 +344,9 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 									.filter(Boolean)
 									.join(" ")
 							: [connection.error, connection.stderr].filter(Boolean).join("\n");
-					context.ui.notify(`MCP ${connection.entry.name}: ${message}`, "warning");
+					const notice = `MCP ${connection.entry.name} (${connection.state}): ${message}`;
+					if (context.mode === "tui") context.ui.notify(notice, "warning");
+					else options.report?.(notice);
 				}
 			};
 
@@ -331,14 +366,16 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 						});
 				}
 				const removed = [];
+				let withdrawn = false;
 				for (const [name, connection] of connections) {
 					const next = entries.get(mcpNamespace(name));
 					if (next && JSON.stringify(next) === JSON.stringify(connection.entry)) continue;
 					connections.delete(name);
 					settled.delete(connection);
-					publishIndirectRemoval(connection);
+					withdrawn = withdrawIndirect(connection, new Set()) || withdrawn;
 					removed.push(connection.close());
 				}
+				if (withdrawn) publish();
 				await Promise.all(removed);
 				if (closing.signal.aborted) return;
 				const ordered = [...entries.values()].sort(
@@ -355,8 +392,12 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 						log,
 						change: changed,
 						createTransport: options.createTransport,
-						startTimeoutMs: options.startTimeoutMs,
-						credentialEnvironment: options.credentialEnvironment,
+						startTimeoutMs:
+							options.startTimeoutMs ??
+							(possibleExposures(entry.config).has("direct")
+								? Math.min(10_000, (entry.config.timeout ?? 60) * 1000)
+								: undefined),
+						credentialEnvironment,
 						providerToken: (provider) => context.modelRegistry.getApiKeyForProvider(provider),
 					});
 					connections.set(entry.name, connection);
@@ -370,14 +411,6 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				const next = syncing.then(syncEntries);
 				syncing = next.catch((error) => context.ui.notify(`MCP configuration: ${String(error)}`, "error"));
 				return next;
-			};
-
-			const publishIndirectRemoval = (connection: McpServerConnection) => {
-				for (const [name, { definition: previous }] of indirect) {
-					if (previous.namespace?.name !== mcpNamespace(connection.entry.name)) continue;
-					pi.registerTool({ ...previous, exposure: "hidden", defaultActive: false });
-					indirect.delete(name);
-				}
 			};
 
 			const discovery = () => {
@@ -419,8 +452,8 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					if (closing.signal.aborted) throw error;
 				}
 				if (closing.signal.aborted) return;
-				const active = discovery().filter((name) => !declaredByMcp.has(name));
-				if (declaredByMcp.size) pi.setActiveTools(active);
+				const active = discovery().filter((name) => !direct.has(name));
+				if (direct.size) pi.setActiveTools(active);
 				direct.clear();
 				const definitions = candidates
 					.filter((connection) => connection.state === "connected")
@@ -442,25 +475,17 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 							? "deferred"
 							: "hidden";
 				const helpers = createMcpResourceToolDefinitions({ exposure: resourceExposure, servers: resourceServers });
-				const declarations = [
+				declarations = [
 					...definitions,
 					...helpers.filter(({ name }) => allowTool(name) && !reservedNames.has(name)),
 				].sort(byName);
 				for (const definition of declarations) {
-					declaredByMcp.add(definition.name);
-					labels.set(definition.name, definition.label);
 					if (definition.exposure === "direct") direct.add(definition.name);
-					pi.registerTool(definition);
 				}
-				// Existing call closures check the live server catalogue. Retired definitions have
-				// already been removed from the active set and therefore cannot reach the model.
-				for (const [name, { definition }] of indirect) {
-					if (direct.has(name)) indirect.delete(name);
-					else if (definition.exposure === "hidden") indirect.delete(name);
-				}
-				for (const connection of connections.values())
-					if (connection.state === "connected") publishIndirect(connection);
-				pi.setActiveTools([...active, ...direct]);
+				for (const [name] of indirect) if (direct.has(name)) indirect.delete(name);
+				for (const connection of connections.values()) if (connection.state === "connected") updateIndirect(connection);
+				publish();
+				pi.setActiveTools([...active, ...[...direct].filter((name) => options.activateTool?.(name) ?? true)]);
 			};
 
 			const track = <T>(work: Promise<T>) => {

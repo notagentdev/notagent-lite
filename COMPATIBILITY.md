@@ -36,7 +36,7 @@ example needs to handle an unavailable `custom<T>()` result before reading its f
 | `createAgentSessionServices` | not available (pi’s SDK session-services container is unavailable) |
 | `createBashTool` | adapter (difference: backend is selected on first execute and descriptions become backend-specific when resolved) |
 | `createBashToolDefinition` | adapter (difference: backend is selected on first execute and descriptions become backend-specific when resolved) |
-| `createCodemodeExtension` | not available (code mode is absent) |
+| `createCodemodeExtension` | adapter (difference: notagent-lite's code mode factory with optional runtime settings) |
 | `createCodingTools` | adapter (difference: uses PowerShell on Windows and bash elsewhere) |
 | `createEditTool` | adapter (difference: uses atomic writes with notagent-lite’s edit and output handling) |
 | `createEditToolDefinition` | adapter (difference: uses atomic writes with notagent-lite’s edit and output handling) |
@@ -50,7 +50,7 @@ example needs to handle an unavailable `custom<T>()` result before reading its f
 | `createLocalPowerShellOperations` | adapter (difference: resolves PowerShell on first execution and accepts an explicit backend) |
 | `createLsTool` | adapter (difference: uses notagent-lite’s listing and truncation pipeline) |
 | `createLsToolDefinition` | adapter (difference: uses notagent-lite’s listing and truncation pipeline) |
-| `createMcpExtension` | not available (the MCP registry is available and notagent-lite omits a built-in connector) |
+| `createMcpExtension` | adapter (difference: notagent-lite's MCP connector with host-owned processes and injected interface pieces) |
 | `createPowerShellTool` | adapter (difference: backend is selected on first execute and descriptions become backend-specific when resolved) |
 | `createPowerShellToolDefinition` | adapter (difference: backend is selected on first execute and descriptions become backend-specific when resolved) |
 | `createReadOnlyTools` | adapter (difference: uses notagent-lite’s file tools and lazy grep discovery) |
@@ -218,8 +218,7 @@ schema and returns an unsupported error for `export_html`.
 | Package configuration and self-update | Edit package resource filters in `settings.json`. Use `notagent-lite update --extensions` for packages or `notagent-lite update --models` for model catalogs. |
 | `auth print-bearer-token` | The CLI returns an error. Stored OAuth bearer tokens have no command-line export. |
 
-Code mode, tool search, llama.cpp management, telemetry, self-update, and
-bug reporting are absent.
+Llama.cpp management, telemetry, self-update, and bug reporting are absent.
 
 ## Directory discovery
 
@@ -251,7 +250,13 @@ tool. Running that upstream tool also requires an external `pi` command.
 
 ## Code mode and tool search
 
-The two extensions register inactive. A generation selects their activation with its configured tools
+The CLI loads `codemode`, `tool-search`, and `mcp` as replaceable built-ins in interactive, print,
+JSON, and RPC modes. Re-registering `codemode`, `tool_search`, or `/mcp` replaces its built-in.
+Set `"extensions": ["-builtin:<name>"]` to exclude one. `--no-extensions` stops automatic loading,
+and `-e builtin:<name>` explicitly selects a built-in. `--no-mcp` disables the built-in MCP session
+connector. Embedded core sessions can supply their own extension factories.
+
+Code mode and tool search register inactive. A generation selects their activation with its configured tools
 and enabled MCP exposures. Code mode snapshots its inline local declarations and budget when
 activated. Namespaced and deferred tools are discovered at execution time, so late tool lists,
 namespace descriptions, server instructions, and tool availability do not change the code mode
@@ -284,8 +289,8 @@ MCP accepts pi’s `mcpServers` format. Files are applied in ascending precedenc
 precedence over session registrations from `registerMcpServer()`. Use the native files
 for changes and `mcp-auth.json` in the notagent-lite agent directory for OAuth state.
 
-Direct declarations are sorted and fixed for the generation after the first request’s
-readiness budget. The manager continues reporting live catalogue changes. Tools that
+Direct declarations are sorted and fixed for the generation before its first provider request,
+including a compaction or branch summary. Direct server readiness has a 10-second budget. The manager continues reporting live catalogue changes. Tools that
 withdraw return an availability error if called through an existing declaration.
 Code mode and tool search can discover newly connected indirect tools. The system prompt
 lists configured server descriptions. Remote initialization instructions stay out of it.

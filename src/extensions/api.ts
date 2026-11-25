@@ -1,4 +1,5 @@
 import type { Provider } from "@earendil-works/pi-ai";
+import type { TSchema } from "typebox";
 import type { ModelRouteRequest, VirtualModelDefinition } from "../models/index.ts";
 import { withRegistryOwner } from "./context.ts";
 import { createEventBus, subscribeOwned } from "./event-bus.ts";
@@ -15,7 +16,16 @@ import type {
 	ProviderConfig,
 	RegisteredMcpServer,
 	RegisteredTool,
+	ToolDefinition,
 } from "./types.ts";
+
+// Host facilities used by built-ins without extending pi's public API contract.
+export interface HostedToolRegistration extends ExtensionAPI {
+	replaceRegisteredTools<TParams extends TSchema, TDetails, TState>(
+		tools: readonly ToolDefinition<TParams, TDetails, TState>[],
+	): void;
+	prepareModelRequests(prepare: () => Promise<void>): void;
+}
 
 const markdownDefaults = ["user", "assistant", "assistant-thinking"] as const;
 
@@ -57,7 +67,16 @@ export function createExtensionAPI(
 	};
 	const mcp = () => (state === "loading" ? stagedMcp : runtime.mcpServers);
 
-	const api: ExtensionAPI = {
+	function registration<TParams extends TSchema, TDetails, TState>(
+		tool: ToolDefinition<TParams, TDetails, TState>,
+	): RegisteredTool {
+		if (typeof tool.name !== "string" || !tool.name.trim() || !isRecord(tool.parameters)) {
+			throw new Error("registerTool requires a named tool definition with an object parameter schema");
+		}
+		return { definition: tool as typeof tool & RegisteredTool["definition"], sourceInfo: extension.sourceInfo, owner };
+	}
+
+	const api: HostedToolRegistration = {
 		on(event: string, handler: (...args: never[]) => unknown) {
 			assertActive();
 			type StoredHandler = NonNullable<ReturnType<Extension["handlers"]["get"]>>[number];
@@ -74,18 +93,31 @@ export function createExtensionAPI(
 		},
 		registerTool(tool) {
 			assertActive();
-			if (typeof tool.name !== "string" || !tool.name.trim() || !isRecord(tool.parameters)) {
-				throw new Error("registerTool requires a named tool definition with an object parameter schema");
-			}
-			extension.tools.set(tool.name, {
-				definition: tool as typeof tool & RegisteredTool["definition"],
-				sourceInfo: extension.sourceInfo,
-				owner,
-			});
+			const entry = registration(tool);
+			extension.tools.set(tool.name, entry);
 			if (state === "active") {
 				runtime.toolChanged(owner, tool.name);
 				runtime.refreshTools();
 			}
+		},
+		replaceRegisteredTools(tools) {
+			assertActive();
+			const entries = tools.map((tool) => {
+				const previous = extension.tools.get(tool.name);
+				return [tool.name, previous && Object.is(previous.definition, tool) ? previous : registration(tool)] as const;
+			});
+			const changed = new Set([...extension.tools.keys(), ...entries.map(([name]) => name)]);
+			extension.tools.clear();
+			for (const [name, entry] of entries) extension.tools.set(name, entry);
+			if (state === "active") {
+				for (const name of changed) runtime.toolChanged(owner, name);
+				runtime.refreshTools();
+			}
+		},
+		prepareModelRequests(prepare) {
+			assertActive();
+			if (state !== "active") throw new Error("Model request preparation requires an active extension");
+			runtime.modelPreparers.set(owner, prepare);
 		},
 		registerCommand(name, options) {
 			assertActive();

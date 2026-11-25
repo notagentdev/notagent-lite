@@ -24,6 +24,7 @@ export interface Args {
 	noBuiltinTools?: boolean;
 	extensions?: string[];
 	noExtensions?: boolean;
+	noMcp?: boolean;
 	skills?: string[];
 	noSkills?: boolean;
 	promptTemplates?: string[];
@@ -64,6 +65,7 @@ function toggle(
 		| "noBuiltinTools"
 		| "noThemes"
 		| "noExtensions"
+		| "noMcp"
 		| "noSkills"
 		| "noPromptTemplates"
 		| "trust"
@@ -226,13 +228,14 @@ const options: Option[] = [
 	{
 		names: "--extension, -e",
 		value: "<path>",
-		description: "Load an extension (repeatable)",
+		description: "Load an extension or builtin:<name> (repeatable)",
 		apply: (a, v) => {
 			a.extensions ??= [];
 			a.extensions.push(v);
 		},
 	},
 	toggle("noExtensions", "--no-extensions, -ne", "Disable automatic extension discovery"),
+	toggle("noMcp", "--no-mcp", "Disable built-in MCP support"),
 	{
 		names: "--skill",
 		value: "<path>",
@@ -335,7 +338,8 @@ export function parseArgs(argv: readonly string[], flags?: ReadonlyMap<string, {
 			} else if (
 				next !== undefined &&
 				((nextValue(next) && (name !== "--list-models" || !next.startsWith("@"))) ||
-					((name === "--tools" || name === "-t") && /^-[^-]/.test(next) && !byName.has(next)))
+					((name === "--tools" || name === "-t") && /^-[^-]/.test(next) && !byName.has(next)) ||
+					((name === "--extension" || name === "-e") && next.startsWith("-builtin:")))
 			) {
 				option.apply(result, next);
 				i++;
@@ -385,6 +389,8 @@ export function helpText(
 		}),
 		"",
 		"Commands: install, remove, list, update, auth (append --help for usage).",
+		"          mcp <add|remove|list|login|logout> (use mcp --help for usage).",
+		"Built-in extensions: codemode, tool-search, mcp (exclude with -e=-builtin:<name>).",
 		"Text and image files can be attached with @path. Piped input joins the first prompt.",
 		"",
 	].join("\n");

@@ -52,7 +52,7 @@ export function dispatchBoundary(
 			? buildSessionProjection(branch, undefined, undefined, generation.folding ? foldReplacements(branch) : [])
 			: generation.project();
 		const contextMessages = requestTranscript(
-			generation.runSystem ?? generation.system,
+			generation.requestSystem,
 			branch && !generation.folding ? withoutContextFolding(projection.messages) : projection.messages,
 			generation.runSystem !== undefined,
 		);

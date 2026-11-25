@@ -163,3 +163,22 @@ B around its fold (request 24 calls `context_fold`):
   the context: up to the number the tool reports, and less within a few minutes of the fold.
 - Many small folds, or short folds that leave a large tail, cost more than not folding. The guard refuses
   them.
+
+## MCP catalogue changes
+
+`test/cache/mcp.test.ts` runs the real CLI in RPC mode against the same simulated Anthropic
+Messages endpoint. Both runs enable code mode and send four prompts with the same three lookup
+results. The baseline returns those results from script literals. The MCP run invokes fixture tools
+from scripts and starts with one direct declaration. One indirect server connects after the first
+request, then withdraws its original tool and publishes a replacement. The direct server changes
+its catalogue and reconnects on the last tool call.
+
+| Scenario | Requests | Cache read | Cache write | Hit rate |
+| --- | ---: | ---: | ---: | ---: |
+| Code mode without MCP | 7 | 19,045 | 3,238 | 85.5% |
+| MCP through code mode, with a direct tool | 7 | 22,991 | 3,917 | 85.4% |
+
+Within each run, the serialized tool declarations and system prompt were byte-identical across all
+seven requests. After the first request, every cache read covered those fields in full. The MCP run
+carried the configured server section, direct declaration, resource helpers, and longer script calls.
+These counts are simulated input-token estimates.

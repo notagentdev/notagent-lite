@@ -1,4 +1,5 @@
 export type { AgentToolResult, AgentToolUpdateCallback, ToolExecutionMode } from "@earendil-works/pi-agent-core";
+export { createCodemodeExtension, createToolSearchExtension } from "./codemode/index.ts";
 export {
 	type BranchPreparation,
 	type BranchSummaryResult,
@@ -96,6 +97,7 @@ export {
 	wrapRegisteredTool,
 	wrapRegisteredTools,
 } from "./extensions/index.ts";
+export { createMcpExtension } from "./mcp/index.ts";
 export {
 	type CreateModelRuntimeOptions,
 	type CredentialSynchronizationOperation,

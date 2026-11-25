@@ -1,3 +1,4 @@
+export type { HostedToolRegistration } from "./api.ts";
 export { createNoopUI } from "./context.ts";
 export { withinExtensionDeadline } from "./deadline.ts";
 export type {

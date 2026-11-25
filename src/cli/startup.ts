@@ -1,7 +1,6 @@
 import { access } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Minimatch } from "minimatch";
 import {
 	type AppMode,
 	ConfigValueResolver,
@@ -34,6 +33,7 @@ import {
 } from "../process/index.ts";
 import type { SessionManager } from "../session/index.ts";
 import { type Args, parseArgs } from "./args.ts";
+import { startupBuiltins, toolExclusions, toolSelection } from "./builtins.ts";
 import type { TerminalStreams } from "./session.ts";
 
 export interface StartupOptions {
@@ -48,10 +48,11 @@ export interface StartupOptions {
 	mode: AppMode;
 	platform?: NodeJS.Platform;
 	shellDiscovery?: ShellDiscovery;
+	loadTrustExtensions?: boolean;
 }
 
 const absolutePaths = (paths: string[] | undefined, base: string) =>
-	paths?.map((path) => (path.startsWith("builtin:") ? path : resolve(base, expandHome(path))));
+	paths?.map((path) => (/^-?builtin:/.test(path) ? path : resolve(base, expandHome(path))));
 
 export function configuredShell(startup: StartupOptions, cwd: string, shellPath?: string): ShellRunner {
 	const { env, platform, shellDiscovery } = startup;
@@ -138,8 +139,9 @@ function discoverExtensionsFor(
 	settings: SettingsManager,
 	scope: ExtensionLoadScope,
 	packages: PackageResolution["resources"],
+	inlineExtensions = startup.extensionFactories,
 ) {
-	const { args, argv, agentDir, extensionFactories } = startup;
+	const { args, argv, agentDir } = startup;
 	const options = {
 		cwd,
 		agentDir,
@@ -155,7 +157,7 @@ function discoverExtensionsFor(
 		scope,
 		noExtensions: args.noExtensions,
 		autoloadBuiltins: !args.noExtensions,
-		inlineExtensions: extensionFactories,
+		inlineExtensions,
 	};
 	return { options, discover: () => scope.discover(options).discover(settings.isProjectTrusted()) };
 }
@@ -188,10 +190,26 @@ export async function loadExtensionsFor(
 		),
 	);
 	for (const message of packageMessages) report(message);
-	const { options, discover } = discoverExtensionsFor(startup, cwd, settings, scope, packages.resources);
+	const supplied = startup.extensionFactories ?? [];
+	const bundled = await startupBuiltins(startup, models);
+	// Preserve the identities of factories already staged for the project trust decision.
+	const inlineExtensions = [
+		...supplied,
+		...bundled.filter(
+			({ name }) => !supplied.some((entry) => typeof entry !== "function" && entry.builtin && entry.name === name),
+		),
+	];
+	const { options, discover } = discoverExtensionsFor(
+		startup,
+		cwd,
+		settings,
+		scope,
+		packages.resources,
+		inlineExtensions,
+	);
 	const { entries, errors } = preloaded && !settings.isProjectTrusted() ? preloaded.discovery : await discover();
 	const loaded = preloaded
-		? await preloaded.loader.load(entries, models)
+		? await preloaded.loader.load(entries, models, inlineExtensions)
 		: await loadExtensions(entries, { ...options, modelRuntime: models });
 
 	try {
@@ -354,21 +372,20 @@ export async function selectedTools(args: Args, dependencies: SessionDependencie
 		...(args.noTools ? [] : extensionDefaults),
 	];
 	const available = [...new Set([...builtIns, "context_fold", ...extensions.map(({ definition }) => definition.name)])];
-	const tools = args.tools ?? [];
-	const modifierCount = tools.filter((name) => /^[+-]/.test(name)).length;
-	if (modifierCount && modifierCount !== tools.length)
-		throw new Error("--tools cannot mix plain names with +name or -name modifiers.");
-	const selected = new Set(!args.tools || modifierCount ? defaults : []);
+	const { tools, modifiers, matches, isMcpTool } = toolSelection(args);
+	const selected = new Set(!args.tools || modifiers ? defaults : []);
 	for (const tool of tools) {
-		const name = modifierCount ? tool.slice(1) : tool;
-		if (!available.includes(name)) throw new Error(`--tools: no tool matches "${tool}".`);
-		if (tool.startsWith("-")) selected.delete(name);
-		else selected.add(name);
+		const name = modifiers ? tool.slice(1) : tool;
+		const matching = available.filter((candidate) => (modifiers ? candidate === name : matches(name, candidate)));
+		if (!matching.length && (!isMcpTool(name) || (modifiers && name.includes("*"))))
+			throw new Error(`--tools: no tool matches "${tool}".`);
+		for (const candidate of matching) {
+			if (tool.startsWith("-")) selected.delete(candidate);
+			else selected.add(candidate);
+		}
 	}
-	for (const pattern of args.excludeTools ?? []) {
-		const match = new Minimatch(pattern, { nonegate: true, nocomment: true });
-		for (const name of selected) if (match.match(name)) selected.delete(name);
-	}
+	const excluded = toolExclusions(args);
+	for (const name of selected) if (excluded(name)) selected.delete(name);
 	suppressDefaultTools(extensions, selected);
 	return [...selected];
 }
@@ -391,7 +408,7 @@ export async function getProjectTrust(
 	ui?: ProjectTrustContext["ui"],
 	prompt?: () => Promise<boolean | undefined>,
 ) {
-	const { agentDir, args, mode, report } = startup;
+	const { agentDir, args, mode, report, loadTrustExtensions = true } = startup;
 	let global: Promise<SettingsManager> | undefined;
 	const globalSettings = () => (global ??= loadSettings(cwd, agentDir, null));
 	let preloaded: PreloadedExtensions | undefined;
@@ -403,6 +420,7 @@ export async function getProjectTrust(
 			hasResources: await hasTrustRequiringProjectResources(cwd, agentDir),
 			trustOverride: args.trust,
 			decideWithExtensions: async () => {
+				if (!loadTrustExtensions) return;
 				signal.throwIfAborted();
 				if (
 					args.noExtensions &&

@@ -110,6 +110,7 @@ export interface HostedExtensionRuntime extends ExtensionRuntime {
 	versions: { commands: number };
 	createContext(owner?: string): ReturnType<ExtensionRuntime["createContext"]>;
 	modelRegistryFor(owner?: string): ModelRegistry;
+	modelPreparers: Map<string, () => Promise<void>>;
 	toolChanged(owner: string, name: string): void;
 }
 
@@ -146,6 +147,7 @@ export function createExtensionRuntime(bus: EventBus = createEventBus()): Hosted
 		baselineFlags: new Map(),
 		versions: { commands: 0 },
 		modelRegistryFor: notInitialized,
+		modelPreparers: new Map(),
 		toolChanged: () => undefined,
 		get pendingProviderRegistrations() {
 			return providers.pending.flatMap(({ owner: extensionPath, value }) =>

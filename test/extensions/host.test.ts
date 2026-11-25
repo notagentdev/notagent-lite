@@ -921,3 +921,34 @@ it("Validates virtual models against the session catalog before publishing their
 	expect(loaded.errors).toMatchObject([{ path: "<inline:1>", error: expect.stringContaining("conflicts") }]);
 	expect(loaded.extensions.map(({ commands }) => [...commands.keys()])).toEqual([["survives"]]);
 });
+
+it("replaces an owner's tool set in one refresh and restores the next owner of a withdrawn name", async () => {
+	const replace = Promise.withResolvers<(tools: readonly ReturnType<typeof tool>[]) => void>();
+	const loaded = await inline(
+		(pi) => {
+			if (!("replaceRegisteredTools" in pi) || typeof pi.replaceRegisteredTools !== "function") {
+				throw new Error("Missing hosted tool registration");
+			}
+			const replaceTools = pi.replaceRegisteredTools;
+			replace.resolve((tools) => replaceTools(tools));
+			pi.registerTool(tool("shared", "first owner"));
+			pi.registerTool(tool("obsolete"));
+		},
+		(pi) => pi.registerTool(tool("shared", "second owner")),
+	);
+	expect(loaded.errors).toEqual([]);
+	const refreshTools = vi.fn();
+	const runner = await bindHost(loaded, cwd, { refreshTools });
+	const replaceTools = await replace.promise;
+	expect(runner.getToolDefinition("shared")?.label).toBe("first owner");
+	replaceTools([tool("replacement"), tool("another")]);
+	expect(runner.getToolDefinition("shared")?.label).toBe("second owner");
+	expect(runner.getToolDefinition("obsolete")).toBeUndefined();
+	expect(runner.getAllRegisteredTools().map(({ definition }) => definition.name)).toEqual([
+		"replacement",
+		"another",
+		"shared",
+	]);
+	await flush();
+	expect(refreshTools).toHaveBeenCalledOnce();
+});

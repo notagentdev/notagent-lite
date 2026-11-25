@@ -214,6 +214,7 @@ export class SessionOperations {
 	) {
 		const model = generation.model;
 		if (!model) throw new Error("No model selected for branch summary");
+		await generation.prepareModelRequests(signal);
 		generation.machine.move("compacting");
 		try {
 			const existing = new Set(entries.map(({ id }) => id));

@@ -54,6 +54,7 @@ export async function runCompaction(
 ): Promise<CompactionResult | undefined> {
 	const phase = generation.machine.phase;
 	if (phase !== "preflight" && phase !== "running") throw new Error(`Unexpected compaction entry phase ${phase}`);
+	await generation.prepareModelRequests(parentSignal);
 	const settings = generation.settings.getCompactionSettings(model);
 	const session = generation.session;
 	await generation.writes.flush();
@@ -69,7 +70,7 @@ export async function runCompaction(
 		})),
 	};
 	// The size the user sees in the footer: provider usage, system prompt and tools included.
-	const tokensBefore = measureContext(generation, generation.runSystem ?? generation.system);
+	const tokensBefore = measureContext(generation, generation.requestSystem);
 	const preparation = prepareCompaction(branch, settings, {
 		projection,
 		foldedRanges: generation.foldReplacements(),

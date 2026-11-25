@@ -100,31 +100,41 @@ mode APIs only redirect JavaScript console and stream writes when they acquire a
 ## MCP, code mode and tool search
 
 Put an `mcpServers` object in the agent directory’s `mcp.json` or in a trusted project’s
-`.notagent-lite/mcp.json`. For example:
+`.notagent-lite/mcp.json`.
 
 ```json
 {
   "mcpServers": {
     "docs": {
       "url": "https://docs.example.com/mcp",
-      "description": "Search project documentation",
-      "exposure": "codemode"
+      "description": "Search project documentation"
     }
   }
 }
 ```
 
-`codemode` is the default. Scripts can discover tools with `searchTools()` and inspect a
-server with `describeNamespace("mcp__docs")`. Use `deferred` to expose tools on demand through
-`tool_search`, `direct` to include tools in the initial request, or `hidden` to keep tools
-out of reach. `toolExposure` overrides individual remote tool names or `*` patterns.
-The first request waits up to ten seconds for direct servers, then uses a fixed declaration
-snapshot. Use `/mcp reconnect <server>` or `/reload` to take a new snapshot.
+For a local server, use `"command": "program"` and an `"args"` array in place of `"url"`.
+Use `/mcp` for status, exposure changes and OAuth sign-in, or run
+`notagent-lite mcp <add|remove|list|login|logout>` from the terminal.
 
-Use `/mcp` for status, logs, exposure changes and OAuth sign-in. The terminal subcommands
-are `notagent-lite mcp add`, `remove`, `list`, `login` and `logout`. Use `--no-mcp`
-to disable the built-in for one run. MCP supports stdio and Streamable HTTP. Configured
-headers and tokens require HTTPS or a loopback HTTP URL.
+With the default `codemode` exposure, the model gets the `codemode` tool and scripts discover
+the live server catalogue through `searchTools()`. Use `deferred` to let `tool_search` add
+tools on demand, `direct` to declare tools up front, or `hidden` to keep them unreachable.
+`toolExposure` overrides exposure by remote tool name or `*` pattern. The first request waits up
+to 10 seconds for direct servers. Late connections, catalogue changes and automatic reconnects preserve
+the snapshot and the system prompt bytes. An explicit tool-set change such as loading a tool
+through `tool_search`, reconnecting or changing exposure in `/mcp`, or running `/reload` can change the cache prefix.
+
+Use `--no-mcp` to disable built-in MCP for one run. Put `"-builtin:mcp"`,
+`"-builtin:codemode"` or `"-builtin:tool-search"` in the `extensions` setting to disable each
+built-in by name. `--no-extensions` disables automatic loading. Use `-e builtin:<name>` to load
+an individual built-in explicitly. Set `"autoEnableCodemode": false` alongside `mcpServers` to stop
+MCP from enabling code mode automatically.
+
+MCP supports stdio and Streamable HTTP through protocol version 2025-11-25. Legacy SSE transport,
+server prompts, sampling, elicitation and MCP Apps are unsupported. Configured HTTP credentials
+require HTTPS or loopback. A cancelled HTTP call may leave its response draining in the underlying
+transport, whose size limits apply to individual frames. See the [MCP audit](docs/audit/05-mcp-pi.md).
 
 ## Repository
 

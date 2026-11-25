@@ -185,9 +185,11 @@ function selectEntries(
 ) {
 	const inline = inlineExtensions.map((entry, index) => inlineEntry(entry, index, cwd));
 	const available = new Map(inline.filter((entry) => entry.builtin).map((entry) => [entry.path, entry]));
+	const excluded = new Set(entries.filter(({ path }) => path.startsWith("-builtin:")).map(({ path }) => path.slice(1)));
 	const selected = new Set<string>();
 	const requested = entries.flatMap<DiscoveredExtension | ReturnType<typeof inlineEntry>>((entry) => {
 		if (preTrust && entry.sourceInfo.scope === "project") return [];
+		if (entry.path.startsWith("-builtin:") || excluded.has(entry.path)) return [];
 		if (!entry.resolvedPath.startsWith("builtin:")) return [entry];
 		if (preTrust || selected.has(entry.path)) return [];
 		const builtin = available.get(entry.path);
@@ -201,7 +203,11 @@ function selectEntries(
 	const remaining = inline.filter(
 		(entry) =>
 			!entry.builtin ||
-			(!preTrust && autoloadBuiltins && available.get(entry.path) === entry && !selected.has(entry.path)),
+			(!preTrust &&
+				autoloadBuiltins &&
+				!excluded.has(entry.path) &&
+				available.get(entry.path) === entry &&
+				!selected.has(entry.path)),
 	);
 	return [...requested, ...remaining];
 }
@@ -265,12 +271,18 @@ function createExtensionLoader(options: LoadExtensionOptions) {
 		entries: readonly DiscoveredExtension[],
 		preTrust: boolean,
 		validate?: ReturnType<typeof modelValidation>["validate"],
+		inlineExtensions = options.inlineExtensions,
 	) {
 		const staged: StagedExtension[] = [];
 		const visibleMcp = new McpServers();
 		currentFlags.clear();
 		try {
-			for (const entry of selectEntries(entries, options, preTrust || options.preTrust === true, errors)) {
+			for (const entry of selectEntries(
+				entries,
+				{ ...options, inlineExtensions },
+				preTrust || options.preTrust === true,
+				errors,
+			)) {
 				runtime.assertActive();
 				const key = extensionPathKey(entry.resolvedPath);
 				const loaded = preloaded.get(key);
@@ -381,14 +393,18 @@ function createExtensionLoader(options: LoadExtensionOptions) {
 				},
 			};
 		},
-		async load(entries: readonly DiscoveredExtension[], modelRuntime?: LoadExtensionOptions["modelRuntime"]) {
+		async load(
+			entries: readonly DiscoveredExtension[],
+			modelRuntime?: LoadExtensionOptions["modelRuntime"],
+			inlineExtensions?: LoadExtensionOptions["inlineExtensions"],
+		) {
 			if (finalized) throw new Error("This extension generation has already been loaded.");
 			finalized = true;
 			const models = modelValidation(options.agentDir, modelRuntime);
 			let staged: StagedExtension[] = [];
 			try {
 				try {
-					staged = await stageEntries(entries, false, models.validate);
+					staged = await stageEntries(entries, false, models.validate, inlineExtensions);
 					discardPreloaded();
 					await commitExtensions(staged, models.validate);
 				} finally {

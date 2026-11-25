@@ -46,6 +46,7 @@ export class ExtensionRunner implements RunnerContract {
 	readonly createReplacedSessionContext: ReturnType<typeof createContexts>["createReplacedSessionContext"];
 	private readonly bindContext: ReturnType<typeof createContexts>["bindCore"];
 
+	private modelPreparation?: Promise<void>;
 	private executionScope?: <T>(run: () => T) => T;
 
 	readonly emit: RunnerContract["emit"];
@@ -297,18 +298,39 @@ export class ExtensionRunner implements RunnerContract {
 		return this.extensions.filter((extension) => !extension.hidden).map((extension) => extension.path);
 	}
 
+	prepareModelRequests(): Promise<void> {
+		this.modelPreparation ??= Promise.all(
+			[...this.runtime.modelPreparers.values()].map((prepare) => this.runInScope(prepare)),
+		).then(() => undefined);
+		return this.modelPreparation;
+	}
+
 	private updateTool(owner: string, name: string): void {
 		const entry = this.toolOwners.get(owner);
 		const registration = entry?.extension.tools.get(name);
 		const previous = this.tools.get(name);
-		if (!entry || !registration || (previous && previous.rank < entry.rank)) return;
+		if (!entry) return;
+		if (!registration) {
+			if (previous?.owner !== owner) return;
+			entry.winners.delete(name);
+			this.tools.delete(name);
+			for (const [candidate, { extension }] of this.toolOwners) {
+				if (!extension.tools.has(name)) continue;
+				this.updateTool(candidate, name);
+				break;
+			}
+			return;
+		}
+		if (previous && previous.rank < entry.rank) return;
 		if (previous && previous.rank !== entry.rank) this.toolOwners.get(previous.owner)?.winners.delete(name);
 		entry.winners.set(name, registration);
 		this.tools.set(name, { rank: entry.rank, owner, registration });
 	}
 
 	getAllRegisteredTools() {
-		return [...this.toolOwners.values()].flatMap(({ winners }) => [...winners.values()]);
+		return [...this.toolOwners.values()].flatMap(({ extension, winners }) =>
+			[...extension.tools.keys()].flatMap((name) => winners.get(name) ?? []),
+		);
 	}
 
 	getToolDefinition(name: string) {

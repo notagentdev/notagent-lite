@@ -24,8 +24,8 @@ import {
 	type ThinkingLevelMap,
 } from "@earendil-works/pi-ai";
 import { type ConfigValueOptions, ConfigValueResolver } from "../config/index.ts";
-import { builtinProviderFactories, hasAmbientCredential } from "./builtins.ts";
-import { loadModelConfig, type ModelConfig, validateModelProvider } from "./config.ts";
+import { builtinProviderFactories, credentialNames, hasAmbientCredential } from "./builtins.ts";
+import { loadModelConfig, type ModelConfig, providerCredentialEnvironment, validateModelProvider } from "./config.ts";
 import { runtimeCredentials } from "./credentials.ts";
 import { loginInteraction, oauthProviders } from "./login.ts";
 import {
@@ -146,6 +146,19 @@ export class ModelRuntime implements Runtime {
 		return runtime;
 	}
 
+	credentialEnvironment(): string[] {
+		const providers = new Set([...Object.keys(builtinProviderFactories), ...this.getProviderIds()]);
+		return [
+			...new Set([
+				...[...providers].flatMap(credentialNames),
+				...(this.#config.credentialEnvironment ?? []),
+				...[...this.#extensions.values()].flatMap(({ config }) =>
+					config ? providerCredentialEnvironment(config) : [],
+				),
+			]),
+		];
+	}
+
 	getProviderIds(): readonly string[] {
 		return [
 			...new Set([
@@ -193,8 +206,13 @@ export class ModelRuntime implements Runtime {
 			if (extension) this.#checkPhysicalConflicts(id, composition);
 		} catch (error) {
 			if (!(error instanceof InvalidUserModel) || !this.#inScope(id)) throw error;
-			const { providers, deferred } = this.#config;
-			this.#config = { providers: new Map(), deferred, error: `Invalid models.json (${this.#path}): ${error.message}` };
+			const { providers, deferred, credentialEnvironment } = this.#config;
+			this.#config = {
+				providers: new Map(),
+				deferred,
+				credentialEnvironment,
+				error: `Invalid models.json (${this.#path}): ${error.message}`,
+			};
 			for (const provider of providers.keys()) this.#publish(provider, undefined);
 			composition = this.#compose(id);
 		}

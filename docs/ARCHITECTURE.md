@@ -38,13 +38,13 @@ src/
   models/       model runtime on pi-ai: providers, custom providers, model resolution, thinking levels
   resources/    system prompt, context files, skills, prompt templates
   packages/     pi packages: install, remove, list, update; manifest resolution
-  mcp/          built-in MCP extension on pi-mcp: configuration, connections, tools, resources, OAuth, /mcp
+  mcp/          built-in MCP extension and subcommand on pi-mcp: config, connections, tools, resources, OAuth
   codemode/     built-in code mode and tool search extensions on pi-codemode: scripts that call tools
   extensions/   pi extension host: API types, discovery, loader, runner
   core/         SessionRuntime: the single owner of a session's lifecycle
   modes/        print, json, rpc, interactive
   ui/           chat components and theme of the interactive mode
-  cli/          argument parsing and main
+  cli/          argument parsing, subcommands and composition of built-in extensions and session services
   compat/       adapters that give pi's signatures where ours differ (used only by index.ts)
   index.ts      the public package entry: what pi extensions import (see COMPATIBILITY.md)
   cli.ts        the bin entry

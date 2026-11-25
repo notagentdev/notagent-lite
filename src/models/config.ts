@@ -84,6 +84,7 @@ export type ModelOverride = Static<typeof override>;
 export interface ModelConfig {
 	providers: Map<string, UserProvider>;
 	deferred?: Map<string, unknown>;
+	credentialEnvironment?: readonly string[];
 	error?: string;
 }
 
@@ -100,6 +101,23 @@ export function validateModelProvider(id: string, entry: unknown, hasBuiltin: bo
 		}
 	}
 	return entry;
+}
+
+export function providerCredentialEnvironment(
+	provider: Pick<UserProvider, "apiKey" | "headers"> & {
+		models?: readonly Pick<ModelOverride, "headers">[];
+		modelOverrides?: Record<string, ModelOverride>;
+	},
+): string[] {
+	const headers = [provider, ...(provider.models ?? []), ...Object.values(provider.modelOverrides ?? {})];
+	const values = [provider.apiKey, ...headers.flatMap(({ headers }) => Object.values(headers ?? {}))];
+	return values.flatMap((value) =>
+		!value || value.startsWith("!")
+			? []
+			: [...value.matchAll(/\$([$!])|\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g)].flatMap(
+					(match) => match[2] ?? match[3] ?? [],
+				),
+	);
 }
 
 export async function loadModelConfig(
@@ -122,12 +140,16 @@ export async function loadModelConfig(
 			throw new Error(errors.join("; "));
 		}
 		const providers = new Map<string, UserProvider>();
+		const credentialEnvironment = new Set<string>();
 		const deferred = selectedProvider === undefined ? undefined : new Map<string, unknown>();
 		for (const [id, entry] of Object.entries(parsed.providers)) {
+			if (providerSchema.Check(entry)) {
+				for (const name of providerCredentialEnvironment(entry)) credentialEnvironment.add(name);
+			}
 			if (deferred && id.toLowerCase() !== selectedProvider) deferred.set(id, entry);
 			else providers.set(id, validateModelProvider(id, entry, hasBuiltin(id)));
 		}
-		return { providers, deferred };
+		return { providers, deferred, credentialEnvironment: [...credentialEnvironment] };
 	} catch (error) {
 		if (error instanceof Error && "code" in error && error.code === "ENOENT") return { providers: new Map() };
 		return {

@@ -13,7 +13,7 @@ const authUsage =
 
 export function isSubcommand(argv: readonly string[]): boolean {
 	const command = argv[0];
-	return command !== undefined && (command === "auth" || packageCommands.has(command));
+	return command !== undefined && (command === "auth" || command === "mcp" || packageCommands.has(command));
 }
 
 interface SubcommandOptions
@@ -32,6 +32,7 @@ interface SubcommandOptions
 export async function runSubcommand(argv: readonly string[], options: SubcommandOptions): Promise<number> {
 	const [command, ...rest] = argv;
 	const write = (line: string) => options.output.write(`${line}\n`);
+	if (command === "mcp") return runMcp(rest, options, write);
 	if (command === "auth") return runAuth(rest, options, write);
 	if (rest.includes("--help") || rest.includes("-h")) {
 		await write(packageUsage);
@@ -118,6 +119,50 @@ export async function runSubcommand(argv: readonly string[], options: Subcommand
 	if (result.message) report(result.message);
 	await write(`${result.status}\t${result.source}`);
 	return Number(result.status === "error" || result.status === "offline");
+}
+
+async function runMcp(
+	args: string[],
+	options: SubcommandOptions,
+	write: (line: string) => Promise<void>,
+): Promise<number> {
+	const { cwd, agentDir, signal, report, output } = options;
+	const { loadMcpCommand } = await import("../mcp/index.ts");
+	const { runMcpCommand } = await loadMcpCommand();
+	const command = args[0];
+	const needsModels = command === "list" || command === "login";
+	let models: Awaited<ReturnType<typeof import("./startup.ts")["createModels"]>> | undefined;
+	try {
+		if (needsModels && !args.includes("--help") && !args.includes("-h")) {
+			const { configuredShell, createModels, getProjectTrust } = await import("./startup.ts");
+			const startup = {
+				...options,
+				args: parseArgs([]),
+				argv: [],
+				mode: "print" as const,
+				loadTrustExtensions: false,
+				modelOptions: { ...options.modelOptions, allowModelNetwork: false, refreshOnCreate: false },
+			};
+			const { settings } = await getProjectTrust(cwd, startup, signal);
+			models = await createModels(startup, cwd, signal, configuredShell(startup, cwd, settings.getShellPath()));
+		}
+		const code = await runMcpCommand(args, {
+			cwd,
+			agentDir,
+			signal,
+			log: (line) => {
+				// The channel reports the first write failure when drained below.
+				void write(line).catch(() => undefined);
+			},
+			error: report,
+			credentialEnvironment: models?.credentialEnvironment(),
+			providerToken: async (provider) => (await models?.getAuth(provider, { signal }))?.auth.apiKey,
+		});
+		await output.drain();
+		return code;
+	} finally {
+		await models?.close();
+	}
 }
 
 async function runAuth(

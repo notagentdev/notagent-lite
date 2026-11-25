@@ -96,14 +96,17 @@ export async function hasAmbientCredential(
 	provider: string,
 	env: (name: string) => Promise<string | undefined>,
 ): Promise<boolean> {
+	for (const name of credentialNames(provider)) if (await env(name)) return true;
+	return false;
+}
+
+export function credentialNames(provider: string): string[] {
 	const prefix = provider.toUpperCase().replaceAll("-", "_");
-	const names = [
+	return [
 		`${prefix}_API_KEY`,
 		`${prefix}_TOKEN`,
 		...(Object.hasOwn(authAliases, provider) ? (authAliases[provider] ?? []) : []),
 	];
-	for (const name of names) if (await env(name)) return true;
-	return false;
 }
 
 const qwen = ["QWEN_TOKEN_PLAN_TEAM_API_KEY", "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY", "QWEN_TOKEN_PLAN_API_KEY"];

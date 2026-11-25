@@ -196,7 +196,7 @@ export function createExtensionDiscovery(options: ExtensionDiscoveryOptions, fs 
 	const piAgentDir = options.piAgentDir ? locationPath(options.piAgentDir, cwd) : getPiAgentDir();
 	const candidates: Candidate[] = [];
 	function add(location: ExtensionLocation, scope: SourceInfo["scope"], source: string) {
-		const builtin = source === "cli" && location.path.startsWith("builtin:");
+		const builtin = /^(?:-)?builtin:/.test(location.path);
 		let path = location.path;
 		let error: string | undefined;
 		try {
