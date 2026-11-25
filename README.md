@@ -9,9 +9,8 @@ pi’s audit findings in `docs/audit/`.
 
 ## Status
 
-Version 0.1.0. Built and tested on macOS with Node 26. Tests use faux providers without API keys.
+Version 0.1.0. Built and tested on macOS with Node 26. Model tests use faux providers or intercept requests locally without real API keys.
 The isolated npm install check uses the local npm cache.
-Every model test uses pi-ai's faux provider.
 
 ### Windows
 
@@ -35,6 +34,10 @@ then `node src/cli.ts`. Node 22.19 or newer. `npm pack` builds the CLI, declarat
 
 API keys come from the environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, … as in pi-ai) or from
 `notagent-lite auth` / `/login`; they are stored in `~/.notagent-lite/agent/auth.json`.
+
+The built-in ClinePass provider (`cline-pass`) uses `CLINE_API_KEY` or a Cline API key entered through
+`/login`. View its eight models with `notagent-lite --list-models cline-pass` or select one with
+`notagent-lite --provider cline-pass --model cline-pass/kimi-k3`.
 
 ## What it does
 

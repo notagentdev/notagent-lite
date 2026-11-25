@@ -8,6 +8,11 @@ where notagent-lite exposes its native implementation with a caller-visible diff
 TypeScript consumers use the notagent-lite declarations for host-specific types. The pi `questionnaire.ts`
 example needs to handle an unavailable `custom<T>()` result before reading its fields.
 
+## Providers
+
+notagent-lite adds ClinePass (`cline-pass`) to the pi 1.6.0 provider catalog. It uses the
+OpenAI chat-completions API and authenticates with `CLINE_API_KEY` or a key saved through `/login`.
+
 ## Package exports
 
 | Export | Compatibility |

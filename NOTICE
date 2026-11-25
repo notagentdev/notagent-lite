@@ -34,3 +34,6 @@ notagent
 Context folding, the hook system and the look of the chat are ports of the
 corresponding parts of notagent (Copyright (c) 2026 notagent.dev, MIT License),
 made from the specifications under `docs/spec`.
+
+The ClinePass model catalog in `src/models/cline-pass.models.ts` is from
+`crates/notagent-ai/data/cline-pass.json` in notagent.

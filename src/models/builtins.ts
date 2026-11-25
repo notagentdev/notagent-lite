@@ -42,8 +42,9 @@ import { xiaomiTokenPlanCnProvider } from "@earendil-works/pi-ai/providers/xiaom
 import { xiaomiTokenPlanSgpProvider } from "@earendil-works/pi-ai/providers/xiaomi-token-plan-sgp";
 import { zaiProvider } from "@earendil-works/pi-ai/providers/zai";
 import { zaiCodingCnProvider } from "@earendil-works/pi-ai/providers/zai-coding-cn";
+import { CLINE_API_KEY, clinePassProvider } from "./cline-pass.ts";
 
-// pi-ai exposes the same factories through builtinProviders(), which calls all of them eagerly.
+// Keep factories lazy, including those pi-ai calls eagerly in builtinProviders().
 export const builtinProviderFactories: Readonly<Record<string, () => Provider>> = {
 	"amazon-bedrock": amazonBedrockProvider,
 	"ant-ling": antLingProvider,
@@ -51,6 +52,7 @@ export const builtinProviderFactories: Readonly<Record<string, () => Provider>> 
 	azure: azureProvider,
 	baseten: basetenProvider,
 	cerebras: cerebrasProvider,
+	"cline-pass": clinePassProvider,
 	"cloudflare-ai-gateway": cloudflareAIGatewayProvider,
 	"cloudflare-workers-ai": cloudflareWorkersAIProvider,
 	deepseek: deepseekProvider,
@@ -120,6 +122,7 @@ const authAliases: Readonly<Record<string, string[]>> = {
 	"amazon-bedrock": ["AWS_PROFILE", "AWS_ACCESS_KEY_ID", "AWS_BEARER_TOKEN_BEDROCK"],
 	anthropic: ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_IDENTITY_TOKEN_FILE"],
 	azure: ["AZURE_OPENAI_API_KEY"],
+	"cline-pass": [CLINE_API_KEY],
 	"cloudflare-workers-ai": ["CLOUDFLARE_API_KEY"],
 	"cloudflare-ai-gateway": ["CLOUDFLARE_API_KEY"],
 	"github-copilot": ["COPILOT_GITHUB_TOKEN"],

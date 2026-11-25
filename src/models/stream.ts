@@ -68,11 +68,10 @@ export function dispatchStream(
 		model,
 		async () => {
 			request.signal?.throwIfAborted();
+			// The agent supplies an undefined reasoning value when thinking is off.
+			const reasoning = "reasoning" in request ? (request.reasoning ?? "off") : undefined;
 			const thinkingLevel = effectiveThinkingLevel(model, {
-				explicit:
-					"reasoning" in request && typeof request.reasoning === "string" && isThinkingLevel(request.reasoning)
-						? request.reasoning
-						: undefined,
+				explicit: typeof reasoning === "string" && isThinkingLevel(reasoning) ? reasoning : undefined,
 			});
 			const selected =
 				model.api === VIRTUAL_MODEL_API

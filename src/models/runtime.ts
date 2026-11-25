@@ -62,6 +62,8 @@ import type {
 type ExtensionProvider = { native?: Provider; config?: ProviderConfigInput };
 type Composition = ReturnType<typeof composeProvider>;
 
+const apiKeySubscriptionProviders = new Set(["kimi-coding", "cline-pass", "zai", "zai-coding-cn"]);
+
 export interface ModelRuntimeOptions extends CreateModelRuntimeOptions {
 	providerFactories?: Readonly<Record<string, () => Provider>>;
 	authContext?: NonNullable<Parameters<typeof createModels>[0]>["authContext"];
@@ -394,7 +396,8 @@ export class ModelRuntime implements Runtime {
 		);
 	}
 	isUsingSubscription(id: string): boolean {
-		return this.isUsingOAuth(id) && this.getProvider(id)?.auth.oauth?.isSubscription === true;
+		if (this.isUsingOAuth(id)) return this.getProvider(id)?.auth.oauth?.isSubscription === true;
+		return apiKeySubscriptionProviders.has(id) && this.hasConfiguredAuth(id);
 	}
 
 	getCompatibilityRequestConfig(model: Model<Api>): ReturnType<Runtime["getCompatibilityRequestConfig"]> {
