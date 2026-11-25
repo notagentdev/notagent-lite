@@ -42,6 +42,7 @@ export { EditorDialog, type EditorDialogOptions, type ExternalEditResult } from 
 export { InputDialog, type InputDialogOptions } from "./dialogs/input-dialog.ts";
 export { ListSelector, type ListSelectorOptions } from "./dialogs/list-selector.ts";
 export { LoginDialog, type LoginDialogOptions } from "./dialogs/login-dialog.ts";
+export { mcpToolRenderer, showMcpLogin, showMcpMenu } from "./dialogs/mcp.ts";
 export { type ModelOption, ModelSelector, type ModelSelectorOptions } from "./dialogs/model-selector.ts";
 export { ScrollList, type ScrollListStats } from "./dialogs/scroll-list.ts";
 export {

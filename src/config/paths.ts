@@ -53,6 +53,7 @@ function configPaths(dir: string, paths: typeof path) {
 		trust: paths.join(dir, "trust.json"),
 		models: paths.join(dir, "models.json"),
 		hooks: paths.join(dir, "hooks.json"),
+		mcp: paths.join(dir, "mcp.json"),
 		sessions: paths.join(dir, "sessions"),
 		...resourcePaths(dir, paths),
 	};
@@ -74,7 +75,11 @@ export function getPiAgentDir(home = homedir(), paths = path): string {
 export function getPiCompatibilityPaths(options: ConfigPathOptions = {}) {
 	const { homedir: home = homedir(), cwd = process.cwd(), path: paths = path } = options;
 	return [
-		{ scope: "user", ...resourcePaths(getPiAgentDir(home, paths), paths) },
-		{ scope: "project", ...resourcePaths(paths.join(cwd, ".pi"), paths) },
+		{
+			scope: "user",
+			mcp: paths.join(getPiAgentDir(home, paths), "mcp.json"),
+			...resourcePaths(getPiAgentDir(home, paths), paths),
+		},
+		{ scope: "project", mcp: paths.join(cwd, ".pi", "mcp.json"), ...resourcePaths(paths.join(cwd, ".pi"), paths) },
 	] as const;
 }

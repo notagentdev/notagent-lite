@@ -97,6 +97,35 @@ In the `notagent-lite` binary, print, JSON and RPC reserve stdout for mode outpu
 and stream writes, native writes to file descriptor 1, and inherited child stdout to stderr. Embedded
 mode APIs only redirect JavaScript console and stream writes when they acquire an output channel.
 
+## MCP, code mode and tool search
+
+Put an `mcpServers` object in the agent directory’s `mcp.json` or in a trusted project’s
+`.notagent-lite/mcp.json`. For example:
+
+```json
+{
+  "mcpServers": {
+    "docs": {
+      "url": "https://docs.example.com/mcp",
+      "description": "Search project documentation",
+      "exposure": "codemode"
+    }
+  }
+}
+```
+
+`codemode` is the default. Scripts can discover tools with `searchTools()` and inspect a
+server with `describeNamespace("mcp__docs")`. Use `deferred` to expose tools on demand through
+`tool_search`, `direct` to include tools in the initial request, or `hidden` to keep tools
+out of reach. `toolExposure` overrides individual remote tool names or `*` patterns.
+The first request waits up to ten seconds for direct servers, then uses a fixed declaration
+snapshot. Use `/mcp reconnect <server>` or `/reload` to take a new snapshot.
+
+Use `/mcp` for status, logs, exposure changes and OAuth sign-in. The terminal subcommands
+are `notagent-lite mcp add`, `remove`, `list`, `login` and `logout`. Use `--no-mcp`
+to disable the built-in for one run. MCP supports stdio and Streamable HTTP. Configured
+headers and tokens require HTTPS or a loopback HTTP URL.
+
 ## Repository
 
 ```

@@ -28,6 +28,7 @@ it("uses the package version and resolves POSIX configuration and compatibility 
 		trust: `${agentDir}/trust.json`,
 		models: `${agentDir}/models.json`,
 		hooks: `${agentDir}/hooks.json`,
+		mcp: `${agentDir}/mcp.json`,
 		sessions: `${agentDir}/sessions`,
 		extensions: `${agentDir}/extensions`,
 		skills: `${agentDir}/skills`,
@@ -38,6 +39,7 @@ it("uses the package version and resolves POSIX configuration and compatibility 
 	expect(getPiCompatibilityPaths(options)).toEqual([
 		{
 			scope: "user",
+			mcp: "/home/dev/.pi/agent/mcp.json",
 			extensions: "/home/dev/.pi/agent/extensions",
 			skills: "/home/dev/.pi/agent/skills",
 			prompts: "/home/dev/.pi/agent/prompts",
@@ -45,6 +47,7 @@ it("uses the package version and resolves POSIX configuration and compatibility 
 		},
 		{
 			scope: "project",
+			mcp: "/code/project/.pi/mcp.json",
 			extensions: "/code/project/.pi/extensions",
 			skills: "/code/project/.pi/skills",
 			prompts: "/code/project/.pi/prompts",

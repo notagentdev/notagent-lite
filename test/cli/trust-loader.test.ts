@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import { basename, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { expect, it, vi } from "vitest";
+import { loadMcpConfig } from "../../src/mcp/config.ts";
 import * as modes from "../../src/modes/index.ts";
 import { getProjectTrustPaths } from "../../src/resources/index.ts";
 import { start } from "../modes/interactive/harness.ts";
@@ -45,12 +46,24 @@ it("keeps the trust probe in step with the filesystem paths the project loaders 
 	await mkdir(join(projectDir, "prompts"), { recursive: true });
 	await writeFile(join(projectDir, "prompts", "fixture.md"), "A prompt");
 	await writeFile(join(projectDir, "settings.json"), "{}");
+	const nativeMcp = join(projectDir, "mcp.json");
+	const piMcp = join(workDir, ".pi", "mcp.json");
+	await mkdir(dirname(piMcp), { recursive: true });
+	await writeFile(nativeMcp, '{"mcpServers":{"native":{"command":"fixture"}}}');
+	await writeFile(piMcp, '{"mcpServers":{"legacy":{"command":"fixture"}}}');
 	await writeFile(ancestorContext, "Ancestor context");
 	await writeFile(leafContext, "Leaf context");
 	const reads = async (trusted: boolean) => {
 		const host = vi.spyOn(modes, "runInteractiveMode").mockImplementationOnce(async (runtime, options) => {
 			const app = await start(runtime, options);
 			try {
+				const mcp = await loadMcpConfig({
+					cwd: workDir,
+					agentDir,
+					homedir: cwd,
+					projectTrusted: runtime.projectTrusted,
+				});
+				expect(mcp.servers.map(({ name }) => name)).toEqual(trusted ? ["legacy", "native"] : []);
 				const paths = runtime.resourceLoader.getContextFiles().map(({ path }) => path);
 				for (const path of [ancestorContext, leafContext]) expect(paths.includes(path)).toBe(trusted);
 				expect(runtime.resourceLoader.getPrompts().prompts.map(({ name }) => name)).toEqual(trusted ? ["fixture"] : []);
@@ -69,7 +82,7 @@ it("keeps the trust probe in step with the filesystem paths the project loaders 
 				stdout: Object.assign(capture().stream, { isTTY: true }),
 			});
 			expect(await result.done, result.stderr.text()).toBe(0);
-			for (const path of [ancestorContext, leafContext]) expect(contentReads.has(path)).toBe(trusted);
+			for (const path of [ancestorContext, leafContext, nativeMcp, piMcp]) expect(contentReads.has(path)).toBe(trusted);
 			return new Set([...projectReads].filter((path) => inside(cwd, path) && !inside(agentDir, path)));
 		} finally {
 			stdin.destroy();
@@ -81,7 +94,7 @@ it("keeps the trust probe in step with the filesystem paths the project loaders 
 	// Git worktree markers are metadata for trusted context resolution and do not trigger trust.
 	const gated = [...trusted].filter((path) => !untrusted.has(path) && basename(path) !== ".git");
 	const catalog = await getProjectTrustPaths(workDir, agentDir);
-	expect(catalog).toEqual(expect.arrayContaining([ancestorContext, leafContext]));
+	expect(catalog).toEqual(expect.arrayContaining([ancestorContext, leafContext, nativeMcp, piMcp]));
 	expect(gated).toContain(join(projectDir, "prompts", "fixture.md"));
 	expect(gated.filter((path) => !catalog.some((entry) => inside(entry, path)))).toEqual([]);
 });

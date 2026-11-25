@@ -1,0 +1,564 @@
+import { resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+import {
+	type AuthProvider,
+	type CallToolResult,
+	McpAuthRequiredError,
+	McpClient,
+	type McpFetch,
+	McpHttpError,
+	type McpRequestOptions,
+	McpSessionExpiredError,
+	type McpTransport,
+	PipeTransport,
+	StreamableHttpTransport,
+	type Tool,
+} from "@earendil-works/pi-mcp";
+import {
+	McpOAuthAuthorizationRequiredError,
+	type OAuthChallenge,
+	parseWwwAuthenticate,
+} from "@earendil-works/pi-mcp/oauth";
+import { APP_NAME, ConfigValueResolver, expandHome, isRecord, VERSION } from "../config/index.ts";
+import { type OwnedStdioProcess, spawnOwnedStdio } from "../process/index.ts";
+import type { McpServerEntry } from "./config.ts";
+import { inheritedMcpEnvironment } from "./environment.ts";
+import type { createMcpLog } from "./log.ts";
+import { secureFetch, untilAborted } from "./network.ts";
+import {
+	createMcpAuthProvider,
+	type McpOAuthCredentialStore,
+	type McpSignInPrompt,
+	resolveOAuthSettings,
+	signInMcpServer,
+	usesOAuth,
+} from "./oauth.ts";
+
+export { createMcpLog } from "./log.ts";
+export { McpOAuthCredentialStore } from "./oauth.ts";
+
+export type McpTransportFactory = (entry: McpServerEntry, signal: AbortSignal) => McpTransport | Promise<McpTransport>;
+export const MAX_SERVER_TOOLS = 128;
+export const MAX_TOOL_DESCRIPTION = 1024;
+
+type State = "disabled" | "disconnected" | "connecting" | "connected" | "needs-auth" | "failed";
+interface LiveConnection {
+	client: McpClient;
+	close(): Promise<void>;
+}
+interface ConnectionOptions {
+	entry: McpServerEntry;
+	cwd: string;
+	credentials: McpOAuthCredentialStore;
+	log: ReturnType<typeof createMcpLog>;
+	change?: (connection: McpServerConnection) => void;
+	providerToken?: (provider: string) => Promise<string | undefined>;
+	createTransport?: McpTransportFactory;
+	fetch?: McpFetch;
+	startTimeoutMs?: number;
+	credentialEnvironment?: readonly string[];
+}
+
+export function errorMessage(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+export function transient(error: unknown): boolean {
+	return (
+		error instanceof TypeError ||
+		(error instanceof McpHttpError &&
+			(error.status === 408 || error.status === 429 || (error.status >= 500 && error.status !== 501)))
+	);
+}
+
+function listedTool(value: unknown): value is Tool {
+	return isRecord(value) && typeof value.name === "string" && isRecord(value.inputSchema);
+}
+
+async function listTools(client: McpClient, signal: AbortSignal) {
+	const tools = new Map<string, Tool>();
+	const seen = new Set<string>();
+	let cursor: string | undefined;
+	let omitted = false;
+	if (!client.serverCapabilities?.tools) return { tools, omitted };
+	do {
+		const page = await client.request("tools/list", cursor ? { cursor } : undefined, { signal });
+		if (!isRecord(page) || !Array.isArray(page.tools)) throw new Error("Invalid MCP tools/list response");
+		for (const value of page.tools) {
+			if (!listedTool(value)) throw new Error("Invalid MCP tool definition");
+			if (tools.has(value.name)) continue;
+			if (tools.size >= MAX_SERVER_TOOLS) {
+				omitted = true;
+				break;
+			}
+			tools.set(value.name, value);
+		}
+		const next = page.nextCursor;
+		if (next != null && typeof next !== "string") throw new Error("Invalid MCP tools/list cursor");
+		cursor = next || undefined;
+		if (cursor && (seen.has(cursor) || seen.size >= MAX_SERVER_TOOLS))
+			throw new Error("MCP tool pagination did not finish");
+		if (cursor) seen.add(cursor);
+	} while (cursor && !omitted);
+	return { tools, omitted };
+}
+
+export class McpServerConnection {
+	readonly entry: McpServerEntry;
+	readonly timeoutMs: number;
+	readonly #options: ConnectionOptions;
+	readonly #lifetime = new AbortController();
+	readonly #resolver: ConfigValueResolver;
+	#live?: LiveConnection;
+	#opening?: Promise<McpClient>;
+	#refresh?: Promise<void>;
+	#refreshRequested = false;
+	#challenge?: OAuthChallenge;
+	#stderr?: PipeTransport;
+	#cleanup?: Promise<void>;
+	#secrets = new Set<string>();
+	state: State;
+	error?: string;
+	notice?: string;
+	shortened = 0;
+	tools = new Map<string, Tool>();
+	omitted = false;
+
+	constructor(options: ConnectionOptions) {
+		this.#options = options;
+		this.entry = options.entry;
+		this.timeoutMs = Math.max(1, Math.floor((this.entry.config.timeout ?? 60) * 1000));
+		this.state = this.entry.config.enabled === false ? "disabled" : "disconnected";
+		this.#resolver = new ConfigValueResolver({ cwd: options.cwd });
+	}
+
+	get stderr() {
+		return this.#stderr ? this.redact(this.#stderr.stderr).trim() : undefined;
+	}
+	get resources() {
+		return this.#live?.client.serverCapabilities?.resources !== undefined;
+	}
+	get oauthUrl() {
+		const config = this.entry.config;
+		return "url" in config && usesOAuth(config) ? new URL(config.url).href : undefined;
+	}
+
+	private markSecret(value: string) {
+		if (!value) return;
+		this.#secrets.add(value);
+		if (this.#secrets.size > 48) {
+			const oldest = this.#secrets.values().next().value;
+			if (oldest !== undefined) this.#secrets.delete(oldest);
+		}
+	}
+
+	private redact(message: string) {
+		for (const secret of this.#secrets) message = message.replaceAll(secret, "[redacted]");
+		return message;
+	}
+
+	private log(event: string, value: unknown) {
+		this.#options.log.write(this.entry.name, event, this.redact(JSON.stringify(value) ?? String(value)), (error) => {
+			this.notice = `Could not write MCP log: ${errorMessage(error)}`;
+			this.changed();
+		});
+	}
+
+	private changed() {
+		if (!this.#lifetime.signal.aborted) this.#options.change?.(this);
+	}
+
+	private async resolveValue(value: string, signal: AbortSignal) {
+		if (!value.startsWith("!")) return this.#resolver.resolve(value, signal);
+		const inherited = await inheritedMcpEnvironment(process.env, signal, this.#options.credentialEnvironment);
+		const filtered = Object.fromEntries(
+			Object.keys(process.env)
+				.filter((name) => !Object.hasOwn(inherited, name))
+				.map((name) => [name, undefined]),
+		);
+		return this.#resolver.resolve(value, signal, filtered);
+	}
+
+	private async resolved(values: Record<string, string>, signal: AbortSignal) {
+		return Object.fromEntries(
+			await Promise.all(
+				Object.entries(values).map(async ([name, value]) => {
+					const resolved = await this.resolveValue(value, signal);
+					if (resolved === undefined) throw new Error(`Could not resolve MCP setting "${name}"`);
+					if (resolved) {
+						this.markSecret(resolved);
+						if (/^Bearer /i.test(resolved)) this.markSecret(resolved.slice(7));
+					}
+					return [name, resolved];
+				}),
+			),
+		);
+	}
+
+	private oauthOptions(signal: AbortSignal) {
+		const config = this.entry.config;
+		const url = this.oauthUrl;
+		if (!url || !("url" in config)) throw new Error(`MCP server "${this.entry.name}" does not use OAuth`);
+		return {
+			url,
+			signal,
+			store: this.#options.credentials.forServer(this.entry.name, url),
+			settings: async (signal: AbortSignal) => {
+				const settings = await resolveOAuthSettings(
+					config,
+					(value, signal) => this.resolveValue(value, signal),
+					signal,
+				);
+				if (settings.clientSecret) this.markSecret(settings.clientSecret);
+				return settings;
+			},
+			fetch: this.#options.fetch ?? fetch,
+		};
+	}
+
+	signIn(prompt: McpSignInPrompt, signal: AbortSignal) {
+		return signInMcpServer({
+			...this.oauthOptions(AbortSignal.any([signal, this.#lifetime.signal])),
+			prompt,
+			challenge: this.#challenge,
+		});
+	}
+
+	async signOut() {
+		return this.oauthOptions(this.#lifetime.signal).store.remove();
+	}
+
+	private async transport(signal: AbortSignal, owner: AbortSignal) {
+		const { entry, cwd, createTransport } = this.#options;
+		if (createTransport) return { transport: await createTransport(entry, signal) };
+		const { config } = entry;
+		if ("url" in config) {
+			const headers = await this.resolved(config.headers ?? {}, signal);
+			let authProvider: AuthProvider | undefined;
+			let settled: (() => Promise<void>) | undefined;
+			if (config.auth) {
+				const provider = config.auth.provider;
+				authProvider = {
+					token: async () => {
+						const token = await this.#options.providerToken?.(provider);
+						if (!token) throw new Error(`MCP server "${entry.name}" needs credentials for provider "${provider}"`);
+						this.markSecret(token);
+						return token;
+					},
+				};
+			} else if (usesOAuth(config)) {
+				const auth = createMcpAuthProvider(this.oauthOptions(owner), (challenge) => {
+					this.#challenge = challenge;
+				});
+				settled = auth.settled;
+				authProvider = {
+					token: async () => {
+						const token = await auth.token();
+						if (token) this.markSecret(token);
+						return token;
+					},
+					onUnauthorized: auth.onUnauthorized,
+				};
+			}
+			return {
+				transport: new StreamableHttpTransport({
+					url: config.url,
+					headers,
+					authProvider,
+					fetch: secureFetch(this.#options.fetch ?? fetch),
+				}),
+				settled,
+			};
+		}
+		const env = {
+			...(await inheritedMcpEnvironment(process.env, signal, this.#options.credentialEnvironment)),
+			...(await this.resolved(config.env ?? {}, signal)),
+		};
+		let child: OwnedStdioProcess | undefined;
+		const transport = new PipeTransport({
+			maxStderrBytes: 8192,
+			closeTimeoutMs: 100,
+			open: async (handlers) => {
+				const running = await spawnOwnedStdio(
+					expandHome(config.command),
+					(config.args ?? []).map((arg) => expandHome(arg)),
+					{
+						cwd: resolve(cwd, expandHome(config.cwd ?? ".")),
+						env,
+						signal: owner,
+						graceMs: 100,
+						drainMs: 500,
+					},
+				);
+				child = running;
+				running.stdout.on("data", handlers.onStdout);
+				running.stderr.on("data", handlers.onStderr);
+				return {
+					write: (data) => {
+						running.stdin.write(data);
+					},
+					closeStdin: () => {
+						running.stdin.end();
+					},
+					close: () => {
+						void running.stop();
+					},
+					exited: running.done.then((outcome) => {
+						if (outcome.kind === "spawn-error") throw outcome.error;
+						return outcome;
+					}),
+				};
+			},
+		});
+		this.#stderr = transport;
+		return {
+			transport,
+			settled: async () => {
+				const result = await child?.stop();
+				if (result?.kind === "incomplete")
+					throw result.terminationError ?? new Error("MCP process tree cleanup was incomplete");
+			},
+		};
+	}
+
+	private async connectOnce(startSignal: AbortSignal): Promise<McpClient> {
+		const owner = new AbortController();
+		const signal = AbortSignal.any([startSignal, owner.signal]);
+		const config = this.entry.config;
+		const client = new McpClient({
+			name: APP_NAME,
+			version: VERSION,
+			requestTimeoutMs: this.timeoutMs,
+			...("command" in config ? { roots: [{ uri: pathToFileURL(this.#options.cwd).href, name: "Workspace" }] } : {}),
+		});
+		let open: Awaited<ReturnType<McpServerConnection["transport"]>> | undefined;
+		let closing: Promise<void> | undefined;
+		const close = () => {
+			closing ??= (async () => {
+				const deadline = AbortSignal.timeout(2500);
+				const results = await Promise.allSettled([
+					untilAborted(client.close(), deadline),
+					untilAborted(open?.settled?.() ?? Promise.resolve(), deadline),
+				]);
+				owner.abort();
+				for (const result of results) {
+					if (result.status === "rejected") this.log("cleanup", errorMessage(result.reason));
+				}
+			})();
+			return closing;
+		};
+		const live = { client, close };
+		const transport = this.transport(signal, owner.signal);
+		try {
+			open = await untilAborted(transport, signal);
+			client.onError((error) => {
+				const message = this.redact(errorMessage(error));
+				this.log("client", message);
+				if (this.#live === live) {
+					this.notice = `Transport diagnostic: ${message}`;
+					this.changed();
+				}
+			});
+			client.onNotification("notifications/message", (params) => this.log("server", params));
+			client.onNotification("notifications/tools/list_changed", () => {
+				this.#refreshRequested = true;
+				if (this.#live === live) this.refresh(live);
+			});
+			client.onClose(() => {
+				if (this.#live !== live) return;
+				this.#live = undefined;
+				this.state = "disconnected";
+				this.notice = "Connection closed";
+				this.#cleanup = close();
+				this.changed();
+			});
+			await untilAborted(client.connect(open.transport), signal);
+			this.#refreshRequested = false;
+			const catalogue = await untilAborted(listTools(client, signal), signal);
+			if (client.connectionState !== "connected") throw new Error("MCP connection closed during startup");
+			this.publishCatalogue(catalogue);
+			this.#live = live;
+			this.state = "connected";
+			this.error = undefined;
+			this.notice = undefined;
+			if (this.#refreshRequested) this.refresh(live);
+			this.changed();
+			return client;
+		} catch (error) {
+			if (error instanceof McpAuthRequiredError) this.#challenge = parseWwwAuthenticate(error.wwwAuthenticate);
+			owner.abort();
+			if (!open) {
+				void transport
+					.then(async (late) => {
+						await Promise.all([late.transport.close(), late.settled?.()]);
+					})
+					.catch((error) => this.log("transport", errorMessage(error)));
+			}
+			this.#cleanup = close();
+			throw error;
+		}
+	}
+
+	private publishCatalogue(catalogue: Awaited<ReturnType<typeof listTools>>) {
+		this.tools = catalogue.tools;
+		this.omitted = catalogue.omitted;
+		this.shortened = [...catalogue.tools.values()].filter(({ description, title, annotations }) => {
+			const text = [description, title, annotations?.title].find((value) => typeof value === "string" && value.trim());
+			return (text?.trim().length ?? 0) > MAX_TOOL_DESCRIPTION;
+		}).length;
+	}
+
+	private refresh(live: LiveConnection) {
+		if (this.#refresh) return;
+		this.#refresh = (async () => {
+			let catalogue: Awaited<ReturnType<typeof listTools>>;
+			const signal = AbortSignal.any([this.#lifetime.signal, AbortSignal.timeout(this.timeoutMs)]);
+			do {
+				this.#refreshRequested = false;
+				catalogue = await listTools(live.client, signal);
+				if (this.#live !== live) return;
+			} while (this.#refreshRequested);
+			this.publishCatalogue(catalogue);
+			this.notice = "Server refreshed its tools";
+			this.changed();
+		})()
+			.catch((error) => {
+				if (this.#live !== live) return;
+				this.notice = `Could not refresh tools: ${this.redact(errorMessage(error))}`;
+				this.changed();
+			})
+			.finally(() => {
+				this.#refresh = undefined;
+				if (this.#refreshRequested && this.#live && this.#live !== live) this.refresh(this.#live);
+			});
+	}
+
+	private needsAuthentication(error: unknown) {
+		const config = this.entry.config;
+		return (
+			(this.oauthUrl || ("url" in config && config.auth)) &&
+			(error instanceof McpOAuthAuthorizationRequiredError || error instanceof McpAuthRequiredError)
+		);
+	}
+
+	open(): Promise<McpClient> {
+		this.#lifetime.signal.throwIfAborted();
+		if (this.state === "disabled") return Promise.reject(new Error(`MCP server "${this.entry.name}" is disabled`));
+		if (this.#live) return Promise.resolve(this.#live.client);
+		if (this.#opening) return this.#opening;
+		this.state = "connecting";
+		this.changed();
+		this.#opening = (async () => {
+			const signal = AbortSignal.any([
+				this.#lifetime.signal,
+				AbortSignal.timeout(this.#options.startTimeoutMs ?? this.timeoutMs),
+			]);
+			await this.#cleanup;
+			for (const wait of [250, 1000, undefined]) {
+				signal.throwIfAborted();
+				try {
+					return await this.connectOnce(signal);
+				} catch (error) {
+					if (wait === undefined || !("url" in this.entry.config) || !transient(error)) throw error;
+					await untilAborted(Promise.all([this.#cleanup, delay(wait, undefined, { signal })]), signal);
+				}
+			}
+			throw new Error("MCP connection attempts exhausted");
+		})()
+			.catch((error) => {
+				this.state = this.needsAuthentication(error) ? "needs-auth" : "failed";
+				this.error = this.redact(errorMessage(error));
+				this.log("startup", this.error);
+				this.changed();
+				throw new Error(this.error, { cause: error });
+			})
+			.finally(() => {
+				this.#opening = undefined;
+			});
+		return this.#opening;
+	}
+
+	async reconnect() {
+		await this.retire();
+		return this.open();
+	}
+
+	private async retire(client?: McpClient) {
+		const live = this.#live;
+		if (!live || (client && client !== live.client)) {
+			await this.#cleanup;
+			return;
+		}
+		this.#live = undefined;
+		this.state = "disconnected";
+		this.#cleanup = live.close();
+		await this.#cleanup;
+	}
+
+	async withClient<T>(
+		operation: (client: McpClient, options: McpRequestOptions) => Promise<T>,
+		options: McpRequestOptions,
+		toolCall = false,
+	): Promise<T> {
+		const signal = AbortSignal.any([
+			this.#lifetime.signal,
+			AbortSignal.timeout(options.timeoutMs ?? this.timeoutMs),
+			...(options.signal ? [options.signal] : []),
+		]);
+		const client = await untilAborted(this.open(), signal);
+		try {
+			return await operation(client, { ...options, signal });
+		} catch (error) {
+			signal.throwIfAborted();
+			if (error instanceof McpSessionExpiredError) {
+				await untilAborted(this.retire(client), signal);
+				const next = await untilAborted(this.open(), signal);
+				return operation(next, { ...options, signal });
+			}
+			if (
+				this.oauthUrl &&
+				(error instanceof McpOAuthAuthorizationRequiredError || error instanceof McpAuthRequiredError)
+			) {
+				this.state = "needs-auth";
+				this.error = this.redact(errorMessage(error));
+				this.changed();
+			}
+			if (!toolCall && transient(error)) return operation(client, { ...options, signal });
+			throw error;
+		}
+	}
+
+	async callTool(
+		name: string,
+		args: Record<string, unknown>,
+		options: McpRequestOptions,
+	): Promise<{ result: CallToolResult; repeated: boolean }> {
+		let dispatched = false;
+		let repeated = false;
+		try {
+			const result = await this.withClient(
+				(client, request) => {
+					if (!this.tools.has(name)) throw new Error(`MCP tool "${this.entry.name}/${name}" is no longer available`);
+					repeated = dispatched;
+					dispatched = true;
+					return client.callTool(name, args, request);
+				},
+				options,
+				true,
+			);
+			return { result, repeated };
+		} catch (error) {
+			const message = this.redact(errorMessage(error));
+			throw new Error(repeated ? `${message}\nThe MCP tool may have run twice.` : message, { cause: error });
+		}
+	}
+
+	async close() {
+		this.#lifetime.abort(new Error("MCP generation closed"));
+		const opening = this.#opening;
+		await this.retire();
+		await opening?.catch((error) => this.log("shutdown", errorMessage(error)));
+		await this.#cleanup;
+	}
+}

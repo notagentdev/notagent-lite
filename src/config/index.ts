@@ -1,5 +1,6 @@
 export { type AtomicWriteOptions, writeFileAtomic } from "../fs/index.ts";
-export { FileCredentialStore } from "./credentials.ts";
+export { FileCredentialStore, readPrivateFile } from "./credentials.ts";
+export { formatJson, isRecord, parseJsonObject, readOptionalFile, withFileLock } from "./files.ts";
 export {
 	APP_NAME,
 	CONFIG_DIR_NAME,

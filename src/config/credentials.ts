@@ -25,12 +25,12 @@ function isCredential(value: unknown): value is Credential {
 	);
 }
 
-async function readPrivateFile(path: string, signal?: AbortSignal): Promise<string | undefined> {
+export async function readPrivateFile(path: string, signal?: AbortSignal): Promise<string | undefined> {
 	signal?.throwIfAborted();
 	try {
 		const file = await open(path, "r");
 		try {
-			if (process.platform !== "win32" && ((await file.stat()).mode & 0o044) !== 0) {
+			if (process.platform !== "win32" && ((await file.stat()).mode & 0o077) !== 0) {
 				await file.chmod(0o600);
 				process.emitWarning(`Made readable credential file private: ${path}`, {
 					code: "NOTAGENT_LITE_AUTH_PERMISSIONS",

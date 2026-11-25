@@ -21,6 +21,9 @@ several parts over from it:
   The sandbox uses the unmodified MIT-licensed npm package
   `@earendil-works/pi-codemode` 1.6.0, which depends on `quickjs-wasi` 3.6.2.
 
+- `src/mcp` ports pi’s built-in MCP extension and uses the unmodified MIT-licensed
+  npm package `@earendil-works/pi-mcp` 1.6.0.
+
     pi
     Copyright (c) 2025 Mario Zechner
     MIT License (see packages/tui/LICENSE)

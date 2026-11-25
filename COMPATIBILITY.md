@@ -274,3 +274,24 @@ requests replay a schema-shaped argument object with the same call ID so an inva
 not prevent the next request. Code mode runs on the unchanged `@earendil-works/pi-codemode`
 1.6.0 package. The worker limit uses `NOTAGENT_LITE_CODEMODE_MAX_WORKERS`, with
 `PI_CODEMODE_MAX_WORKERS` accepted for compatibility.
+
+## MCP
+
+MCP accepts pi’s `mcpServers` format. Files are applied in ascending precedence from
+`~/.pi/agent/mcp.json`, trusted `.pi/mcp.json`, the notagent-lite agent directory’s
+`mcp.json`, and trusted `.notagent-lite/mcp.json`. Project entries can override
+`enabled`, `exposure` and `toolExposure` without declaring a new transport. Files take
+precedence over session registrations from `registerMcpServer()`. Use the native files
+for changes and `mcp-auth.json` in the notagent-lite agent directory for OAuth state.
+
+Direct declarations are sorted and fixed for the generation after the first request’s
+readiness budget. The manager continues reporting live catalogue changes. Tools that
+withdraw return an availability error if called through an existing declaration.
+Code mode and tool search can discover newly connected indirect tools. The system prompt
+lists configured server descriptions. Remote initialization instructions stay out of it.
+
+The client uses pi-mcp 1.6.0. It supports stdio, Streamable HTTP and resource operations.
+The host owns stdio process trees, applies a 128-tool cap per server and limits tool
+descriptions to 1,024 characters. OAuth sign-in is available as a user action in the
+terminal. Explicit `cimd` uses pi’s documents for compatibility. Automatic registration
+uses notagent-lite’s client identity and dynamic registration.

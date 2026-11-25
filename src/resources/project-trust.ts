@@ -16,6 +16,8 @@ export async function getProjectTrustPaths(cwd: string, agentDir = getAgentDir()
 	return [
 		notagentLite.settings,
 		notagentLite.hooks,
+		notagentLite.mcp,
+		pi.mcp,
 		notagentLite.extensions,
 		notagentLite.skills,
 		notagentLite.prompts,

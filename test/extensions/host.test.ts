@@ -683,7 +683,7 @@ it("validates MCP transports, rejects foreign owners, and returns copies of regi
 	);
 	expect(() =>
 		second?.registerMcpServer("remote", { url: "http://example.invalid", auth: { provider: "provider" } }),
-	).toThrow("auth requires");
+	).toThrow("headers and authentication require HTTPS or a loopback HTTP URL");
 	expect(() =>
 		second?.registerMcpServer("remote", {
 			url: "https://example.invalid",
