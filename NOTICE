@@ -1,0 +1,30 @@
+Third-party notices
+===================
+
+pi
+--
+
+better-pi is modelled on pi (https://github.com/earendil-works/pi) and takes
+several parts over from it:
+
+- `packages/tui` is a fork of `@earendil-works/pi-tui` 1.6.0; its changes are
+  listed in `packages/tui/PATCHES.md`.
+- `src/extensions/types.ts` and the `types.ts` files of the other modules mirror
+  pi's public extension API so that pi extensions run unchanged.
+- The model-facing contracts of the built-in tools, the session file format, the
+  RPC protocol, the summarization prompts and the base of the system prompt
+  follow pi.
+- The example extensions under `test/extensions/fixtures/pi-examples` are copies
+  of pi's examples, used as a compatibility test corpus.
+- The provider layer is the unmodified npm package `@earendil-works/pi-ai`.
+
+    pi
+    Copyright (c) 2025 Mario Zechner
+    MIT License (see packages/tui/LICENSE)
+
+notagent
+--------
+
+Context folding, the hook system and the look of the chat are ports of the
+corresponding parts of notagent (Copyright (c) 2026 notagent.dev, MIT License),
+made from the specifications under `docs/spec`.
