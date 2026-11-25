@@ -1,32 +1,32 @@
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
-	contentText,
 	getCurrentSystemMessage,
+	getSystemMessageText,
 	getToolStateChanges,
 	type Model,
 	type SystemMessage,
+	type Tool,
 } from "@earendil-works/pi-ai";
 import { InputQueue } from "../agent/index.ts";
 import type { SettingsManagerContract } from "../config/index.ts";
 import { createExtensionRuntime, ExtensionRunner } from "../extensions/index.ts";
 import { createContextFoldToolDefinition } from "../fold/index.ts";
 import { HookDispatcher, type HookEvent, type HookInvocation } from "../hooks/index.ts";
-import { effectiveThinkingLevel, isThinkingLevel, ModelRegistry } from "../models/index.ts";
+import { effectiveThinkingLevel, isThinkingLevel, keepsSystemMessagesInPlace, ModelRegistry } from "../models/index.ts";
 import {
 	type BuildSystemPromptOptions,
-	buildSystemPrompt,
 	buildSystemPromptSections,
 	diffSystemPromptSections,
 	type ResourceExtensionPaths,
 	type ResourceLoader,
 } from "../resources/index.ts";
-import type { SessionManager } from "../session/index.ts";
+import { estimateTokens, type SessionManager } from "../session/index.ts";
 import type { CreateSessionRuntimeOptions, SessionDependencies } from "./create.ts";
 import type { RuntimeEvent, SessionEvents } from "./events.ts";
 import { foldHost } from "./fold-host.ts";
 import { SessionFoldIndex } from "./fold-index.ts";
 import { awaitPolicy } from "./policy.ts";
-import { projectSystemMessage } from "./request.ts";
+import { forcedSystemHead, projectSystemMessage } from "./request.ts";
 import { RequestProjection } from "./request-projection.ts";
 import type { RuntimeState } from "./state.ts";
 import { ToolCatalog } from "./tool-catalog.ts";
@@ -67,7 +67,14 @@ export class Generation {
 	readonly hooks?: HookDispatcher;
 	private readonly foldIndex: SessionFoldIndex;
 	private readonly requestProjection = new RequestProjection();
+	readonly forcedUsage = new Map<string, number>();
+	private replacedPatch?: {
+		state: ReturnType<SessionManager["getSystemState"]>;
+		sections: ReturnType<typeof buildSystemPromptSections>;
+		tools: readonly Tool[];
+	};
 	model?: Model<string>;
+	dispatchedModel?: Model<string>;
 	thinking: ThinkingLevel = "off";
 	runSystemOptions?: BuildSystemPromptOptions;
 	private promptOptions: BuildSystemPromptOptions;
@@ -131,7 +138,8 @@ export class Generation {
 			folding: this.folding,
 		});
 		this.promptOptions = this.buildSystemOptions();
-		if (options.activeTools === undefined) this.restoreTools();
+		if (options.usesDefaultTools ?? dependencies.usesDefaultTools ?? options.activeTools === undefined)
+			this.restoreTools();
 		this.restoreSelection();
 		this.requestOptionProvider = options.model?.provider ?? this.model?.provider;
 	}
@@ -155,29 +163,22 @@ export class Generation {
 	}
 
 	systemSnapshot(): SystemMessage {
-		const prior = getCurrentSystemMessage(this.session.getProjectionView().messages);
-		const options = this.requestSystemOptions;
-		return {
-			role: "system",
-			content: prior ? contentText(prior.content) : "",
-			sections: buildSystemPromptSections(options),
-			...(this.inventory.declarations.length ? { toolsAdded: this.inventory.declarations } : {}),
-			timestamp: prior?.timestamp ?? 0,
-		};
+		const head = this.session.getSystemState().head();
+		const patch = this.promptPatch()?.message;
+		return (patch && getCurrentSystemMessage([head, patch])) ?? head;
 	}
 
 	checkpointSystem(): SystemMessage {
 		const system = this.systemSnapshot();
+		const hidden = this.catalog.hiddenNames;
 		const forced = this.runSystemOptions?.forceSystemPrompt;
-		const { sections, ...header } = system;
-		return projectSystemMessage(
-			forced === undefined ? system : { ...header, content: forced },
-			this.catalog.hiddenNames,
-		);
+		return forced === undefined
+			? projectSystemMessage(system, hidden)
+			: forcedSystemHead(forced, system.toolsAdded ?? [], system.timestamp, hidden);
 	}
 
 	get requestSystemPrompt(): string {
-		return buildSystemPrompt(this.requestSystemOptions);
+		return this.runSystemOptions?.forceSystemPrompt ?? getSystemMessageText(this.systemSnapshot());
 	}
 
 	requestView() {
@@ -187,23 +188,26 @@ export class Generation {
 	forcedHead(): SystemMessage | undefined {
 		const forced = this.runSystemOptions?.forceSystemPrompt;
 		if (forced === undefined) return undefined;
-		const hidden = this.catalog.hiddenNames;
 		const { tools, timestamp } = this.session.getSystemState();
-		const toolsAdded = [...tools.values()].filter(({ name }) => !hidden.has(name));
-		return {
-			role: "system",
-			content: forced,
-			...(toolsAdded.length ? { toolsAdded } : {}),
-			timestamp: timestamp ?? Date.now(),
-		};
+		return forcedSystemHead(forced, tools.values(), timestamp ?? Date.now(), this.catalog.hiddenNames);
 	}
 
-	promptPatch(): SystemMessage | undefined {
-		const { sections, tools } = this.session.getSystemState();
-		const patch = diffSystemPromptSections(sections, buildSystemPromptSections(this.requestSystemOptions));
-		const { toolsAdded, toolsRemoved } = getToolStateChanges([...tools.values()], this.inventory.declarations);
+	promptPatch() {
+		const state = this.session.getSystemState();
+		const options = this.requestSystemOptions;
+		const sections = buildSystemPromptSections(options);
+		const tools = this.inventory.declarations;
+		const baseline = this.replacedPatch?.state === state ? this.replacedPatch : undefined;
+		const patch = diffSystemPromptSections(baseline?.sections ?? state.sections, sections);
+		const configuredChanges =
+			baseline && baseline.tools !== tools ? getToolStateChanges(baseline.tools.slice(), tools) : undefined;
+		const toolConfigurationChanged =
+			!baseline || configuredChanges?.toolsAdded.length || configuredChanges?.toolsRemoved.length;
+		const { toolsAdded, toolsRemoved } = toolConfigurationChanged
+			? getToolStateChanges([...state.tools.values()], tools)
+			: { toolsAdded: [], toolsRemoved: [] };
 		if (!patch && !toolsAdded.length && !toolsRemoved.length) return undefined;
-		return {
+		const message: SystemMessage = {
 			role: "system",
 			content: "",
 			...(patch ? { sections: patch } : {}),
@@ -211,6 +215,26 @@ export class Generation {
 			...(toolsRemoved.length ? { toolsRemoved } : {}),
 			timestamp: Date.now(),
 		};
+		return { message, sections, tools };
+	}
+
+	async commitPromptPatch(plan: NonNullable<ReturnType<Generation["promptPatch"]>>, signal: AbortSignal) {
+		const hasHandlers = this.extensions.hasHandlers("message_end");
+		const candidate = hasHandlers ? structuredClone(plan.message) : plan.message;
+		const finalized = hasHandlers ? await this.finalize(candidate, signal) : candidate;
+		signal.throwIfAborted();
+		const message = await this.appendFinalized(finalized);
+		const state = this.session.getSystemState();
+		// Keep the configured baseline separate from the journaled result so an unchanged
+		// configuration cannot immediately undo a replacement on the next preparation.
+		if (
+			this.replacedPatch?.state === state ||
+			finalized !== candidate ||
+			(hasHandlers && JSON.stringify(finalized) !== JSON.stringify(plan.message))
+		) {
+			this.replacedPatch = { state, sections: plan.sections, tools: plan.tools };
+		}
+		return message;
 	}
 
 	get systemOptions(): BuildSystemPromptOptions {
@@ -278,7 +302,12 @@ export class Generation {
 		);
 		// Tools registered since the recorded loadout keep their default activation.
 		const catalog = this.catalog;
-		catalog.restoreActive([...state.tools.keys()], mentioned);
+		catalog.restoreActive(
+			[...state.tools.keys()],
+			mentioned,
+			this.dependencies.defaultToolModifiers,
+			this.dependencies.excludeRestoredTool,
+		);
 		this.rebuildSystem();
 	}
 
@@ -325,19 +354,27 @@ export class Generation {
 		this.rebuildSystem();
 	}
 
-	foldAnalysis() {
-		this.foldIndex.setSystemProjection(
-			this.catalog.hiddenNames,
-			this.runSystemOptions?.forceSystemPrompt !== undefined,
-		);
+	foldAnalysis(model = this.dispatchedModel ?? this.model) {
+		this.syncFoldSystem(model);
 		return this.foldIndex.analysis();
 	}
 
+	private syncFoldSystem(model = this.dispatchedModel ?? this.model): void {
+		const forced = this.forcedHead();
+		this.foldIndex.setSystemProjection(
+			this.catalog.hiddenNames,
+			keepsSystemMessagesInPlace(model),
+			forced ? estimateTokens(forced) : undefined,
+		);
+	}
+
 	foldReplacements() {
+		this.syncFoldSystem();
 		return this.folding ? this.foldIndex.replacements() : [];
 	}
 
 	project() {
+		this.syncFoldSystem();
 		return this.folding ? this.foldIndex.project() : this.foldIndex.unfolded();
 	}
 

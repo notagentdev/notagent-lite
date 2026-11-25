@@ -122,7 +122,9 @@ when its transport accepts the corresponding system and tool updates in place.
   registration order. Replay preserves the recorded order and applies each delta at its position.
 - Compaction consolidates the current state into its system snapshot. Forced prompts and hidden tool
   declarations are projected after the extension context handlers. Providers without in-place support
-  collapse the relevant state when forming the request.
+  collapse the relevant state when forming the request. The shipped catalog leaves the in-place
+  compatibility flags unset. Token estimates count the replayed head and current declarations once
+  for collapsing adapters and count the projected messages in order for in-place adapters.
 - The projection is deterministic: the same entries give the same bytes, across processes.
 - Folding (`docs/spec/context-folding.md`) starts with the oldest eligible range and preserves its
   prefix. User and system messages inside that range stay in order. A reminder inside the range leaves

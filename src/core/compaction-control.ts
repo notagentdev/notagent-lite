@@ -70,7 +70,7 @@ export async function runCompaction(
 		})),
 	};
 	// The size the user sees in the footer: provider usage, system prompt and tools included.
-	const tokensBefore = measureContext(generation);
+	const tokensBefore = measureContext(generation, model);
 	const planned = prepareCompaction(branch, settings, {
 		projection,
 		foldedRanges: generation.foldReplacements(),

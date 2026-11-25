@@ -185,11 +185,14 @@ These counts are simulated input-token estimates.
 
 ## Prompt and tool updates
 
-`test/cache/prompt-transcript.test.ts` ran the same seven scenarios against the original runtime and
-against the journaled system messages. It used the installed Anthropic adapter with
-`supportsMidConvoSystemMessages` and `supportsMidConvoToolChanges` explicitly enabled, since the
-installed Sonnet 4.6 catalog entry leaves both flags unset. Each scenario warms the cache with six
-turns before the change. Resume opens the same disk journal in a fresh runtime against the same
+No model in the shipped catalog sets the compatibility flags for in-place system messages and tool
+changes. The **After** rows apply to models with the corresponding flags enabled in `models.json`.
+With the flags unset, the adapters collapse the prompt and tool state and the session costs what it
+cost before.
+
+`test/cache/prompt-transcript.test.ts` ran seven scenarios with the installed Anthropic adapter and
+`supportsMidConvoSystemMessages` and `supportsMidConvoToolChanges` enabled. Each scenario warms the
+cache with six turns before the change. Resume opens the same disk journal in a fresh runtime against the same
 simulated cache. The MCP scenario disables a configured deferred peer through `/mcp`.
 
 | Scenario | Version | Requests | Cache read | Cache write | Hit rate | Cost |
@@ -214,6 +217,27 @@ input tokens outside cache writes. Tests assert a cache read through every previ
 before each patch. Blocks that arrived in the assistant's preceding response had never been sent as
 request input and become cacheable on the next request. P4 also checks the exact cache frontier
 before the folded range and verifies that the system patch survives inside that range.
+
+### CLI built-ins
+
+`test/cache/cli-builtins.test.ts` runs six turns with Anthropic’s default compatibility settings and
+the same active loadout in both configurations. The clean CLI branch uses the incremental request
+projection. A no-op context handler on the same branch produces an identical serialized request.
+A malformed codemode call activates the repair handler, which preserves the call ID and validation
+result. Navigating back to a clean branch removes the handler.
+
+| Configuration | Requests | Cache read | Cache write | Uncached input | Hit rate | Cost |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Without built-ins | 6 | 25,890 | 8,334 | 0 | 75.6% | 13,007 |
+| With CLI built-ins | 6 | 25,890 | 8,334 | 0 | 75.6% | 13,007 |
+
+The local faux-provider timing probe uses 20 prompts after priming each padded journal, with folding
+disabled. Times are milliseconds per prompt, including request preparation and the faux provider.
+
+| Prior exchanges | Without built-ins | With CLI built-ins | With CLI built-ins and a no-op context handler |
+| ---: | ---: | ---: | ---: |
+| 500 | 0.48 | 0.51 | 2.59 |
+| 2,500 | 1.11 | 1.28 | 12.08 |
 
 ### Provider behavior from the installed pi-ai adapter code
 

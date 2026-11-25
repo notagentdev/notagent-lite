@@ -1,7 +1,7 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { SystemMessage } from "@earendil-works/pi-ai";
 import type { ContextEditEntry, SessionEntry } from "../session/index.ts";
-import { estimateTokens, projectContextEntry } from "../session/index.ts";
+import { estimateTokens, legacyCheckpoint, projectContextEntry, SystemTokenCounter } from "../session/index.ts";
 import { foldMessage } from "./message.ts";
 import { FOLD_REMINDER_TYPE, type FoldRecord, readFoldRecord, readUnfoldTarget } from "./records.ts";
 
@@ -121,9 +121,11 @@ function stepPreview(messages: readonly AgentMessage[]): string {
 export class FoldAnalysis {
 	readonly stats: FoldAnalysisStats = { estimates: 0, rebuilds: 0, entriesProcessed: 0 };
 	private readonly estimateCache = new Map<string, number>();
-	private systemEstimate: (message: SystemMessage) => number = estimateTokens;
-	private systemEntries: { index: number; message: SystemMessage; through: number }[] = [];
-	private forcedSystem = false;
+	private projectSystem: (message: SystemMessage) => SystemMessage = (message) => message;
+	private system = new SystemTokenCounter();
+	private inPlaceSystem = true;
+	private systemEntries: { index: number; message: SystemMessage; patches: number }[] = [];
+	private forcedSystemTokens?: number;
 	private entries: SessionEntry[] = [];
 	private boundary = 0;
 	private edits = new Map<string, ContextEditEntry>();
@@ -144,23 +146,28 @@ export class FoldAnalysis {
 	private foldEvents: FoldEvent[] = [];
 	private mark = 0;
 
-	setSystemEstimator(estimator: (message: SystemMessage) => number): void {
-		this.systemEstimate = estimator;
-		let through = 0;
+	setSystemProjection(project: (message: SystemMessage) => SystemMessage): void {
+		this.projectSystem = project;
+		this.system = new SystemTokenCounter();
 		for (const entry of this.systemEntries) {
-			through += estimator(entry.message);
-			entry.through = through;
+			this.system.append(project(entry.message));
+			entry.patches = this.system.patches;
 		}
 	}
 
-	setForcedSystem(forced: boolean): void {
-		this.forcedSystem = forced;
+	setSystemMode(inPlace: boolean, forcedTokens?: number): void {
+		this.inPlaceSystem = inPlace;
+		this.forcedSystemTokens = forcedTokens;
 	}
 
 	private systemTokensThrough(index: number): number {
+		const headIndex = Math.max(0, this.boundary - 1);
+		// A single head leads the request even when the journal's first declaration is late.
+		if (this.forcedSystemTokens !== undefined || !this.inPlaceSystem)
+			return index >= headIndex ? (this.forcedSystemTokens ?? this.system.collapsed) : 0;
 		const last = this.systemEntries.at(-1);
-		if (this.forcedSystem || !last) return 0;
-		if (index >= last.index) return last.through;
+		if (!last) return 0;
+		if (index >= last.index) return last.patches;
 		let low = 0;
 		let high = this.systemEntries.length;
 		while (low < high) {
@@ -168,7 +175,7 @@ export class FoldAnalysis {
 			if ((this.systemEntries[mid]?.index ?? Infinity) <= index) low = mid + 1;
 			else high = mid;
 		}
-		return this.systemEntries[low - 1]?.through ?? 0;
+		return this.systemEntries[low - 1]?.patches ?? 0;
 	}
 
 	/** Brings the analysis up to date with `branch` and returns it. */
@@ -353,6 +360,7 @@ export class FoldAnalysis {
 		}
 		this.positions = new Map();
 		this.systemEntries = [];
+		this.system = new SystemTokenCounter();
 		this.rawPrefix = [0];
 		this.removablePrefix = [0];
 		this.allSteps = [];
@@ -391,10 +399,10 @@ export class FoldAnalysis {
 		this.positions.set(entry.id, index);
 		const counted = index >= this.boundary;
 		const messages = counted ? projectContextEntry(entry, this.edits.get(entry.id)) : [];
-		const system = counted && entry.type === "message" && entry.message.role === "system" ? entry.message : undefined;
+		const system = this.systemMessage(entry, index);
 		if (system) {
-			const through = (this.systemEntries.at(-1)?.through ?? 0) + this.systemEstimate(system);
-			this.systemEntries.push({ index, message: system, through });
+			this.system.append(this.projectSystem(system));
+			this.systemEntries.push({ index, message: system, patches: this.system.patches });
 			this.stats.estimates++;
 		}
 		const tokens = counted && !system ? this.estimate(entry, messages) : 0;
@@ -415,6 +423,12 @@ export class FoldAnalysis {
 				this.stepAtEnd.set(index, newest);
 			}
 		}
+	}
+
+	private systemMessage(entry: SessionEntry, index: number): SystemMessage | undefined {
+		if (index >= this.boundary && entry.type === "message" && entry.message.role === "system") return entry.message;
+		if (index === this.boundary - 1 && entry.type === "compaction")
+			return entry.systemMessage ?? legacyCheckpoint(this.entries, index);
 	}
 
 	private trackSteps(entry: SessionEntry, index: number, messages: readonly AgentMessage[], tokens: number): void {

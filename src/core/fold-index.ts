@@ -1,8 +1,7 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { FOLD_REMINDER_TYPE, FoldAnalysis, foldReplacements } from "../fold/index.ts";
 import type { SessionEntry, SessionManager, SessionProjection, SessionProjectionView } from "../session/index.ts";
-import { estimateTokens } from "../session/index.ts";
-import { projectSystemMessage } from "./request.ts";
+import { projectSystemMessage, sameNames } from "./request.ts";
 
 export function withoutContextFolding(messages: readonly AgentMessage[]): AgentMessage[] {
 	return messages.filter((message) => message.role !== "custom" || message.customType !== FOLD_REMINDER_TYPE);
@@ -38,15 +37,11 @@ export class SessionFoldIndex {
 		this.session = session;
 	}
 
-	setSystemProjection(hidden: ReadonlySet<string>, forced: boolean): void {
-		this.index.setForcedSystem(forced);
-		if (
-			this.hidden === hidden ||
-			(this.hidden.size === hidden.size && [...hidden].every((name) => this.hidden.has(name)))
-		)
-			return;
+	setSystemProjection(hidden: ReadonlySet<string>, inPlace: boolean, forcedTokens?: number): void {
+		this.index.setSystemMode(inPlace, forcedTokens);
+		if (sameNames(this.hidden, hidden)) return;
 		this.hidden = hidden;
-		this.index.setSystemEstimator((message) => estimateTokens(projectSystemMessage(message, hidden)));
+		this.index.setSystemProjection((message) => projectSystemMessage(message, hidden));
 	}
 
 	analysis(): FoldAnalysis {

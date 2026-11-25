@@ -2,7 +2,8 @@ import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core"
 import { type AssistantMessage, type Context, getCurrentSystemMessage, getCurrentTools } from "@earendil-works/pi-ai";
 import type { InputReservation, RunEvent, RunHost, RunTurn } from "../agent/index.ts";
 import { estimateRequestTokens, shouldCompact } from "../compaction/index.ts";
-import { effectiveThinkingLevel, type StreamOptions } from "../models/index.ts";
+import { effectiveThinkingLevel, keepsSystemMessagesInPlace, type StreamOptions } from "../models/index.ts";
+import { estimateTokens } from "../session/index.ts";
 import { applyBoundary, dispatchBoundary } from "./boundary.ts";
 import { runCompaction } from "./compaction-control.ts";
 import type { CreateSessionRuntimeOptions } from "./create.ts";
@@ -36,6 +37,7 @@ export class SessionRunHost implements RunHost {
 	lastModel?: NonNullable<Generation["model"]>;
 	private physicalThinkingLevel?: ThinkingLevel;
 	private exposedTools = new Set<string>();
+	private sentForcedTokens?: number;
 
 	constructor(
 		generation: Generation,
@@ -115,20 +117,17 @@ export class SessionRunHost implements RunHost {
 		generation.applyPendingFolding();
 		return generation.writes.run(async () => {
 			signal.throwIfAborted();
-			const patch = generation.promptPatch();
-			if (!patch) return undefined;
-			this.startMessage(patch);
+			const plan = generation.promptPatch();
+			if (!plan) return undefined;
+			this.startMessage(plan.message);
 			try {
-				// The loadout diff owns these fields. Extensions can change the following request through context.
-				await generation.finalize(structuredClone(patch), signal);
-				signal.throwIfAborted();
-				const message = await generation.appendFinalized(patch);
+				const message = await generation.commitPromptPatch(plan, signal);
 				this.started.add(message);
 				this.publishedEnds.add(message);
 				generation.publishMessage({ type: "message_end", message });
 				return message;
 			} catch (error) {
-				generation.publishMessage({ type: "message_end", message: patch, uncommitted: true });
+				generation.publishMessage({ type: "message_end", message: plan.message, uncommitted: true });
 				throw error;
 			}
 		});
@@ -162,30 +161,18 @@ export class SessionRunHost implements RunHost {
 			beforeDispatch: async ({ model, thinkingLevel }, request) => {
 				signal.throwIfAborted();
 				this.lastModel = model;
+				generation.dispatchedModel = model;
 				this.physicalThinkingLevel = thinkingLevel;
 				let sending = request;
 				const customContext =
 					selection?.messages !== undefined ||
 					generation.extensions.hasHandlers("context") ||
 					generation.extensions.hasHandlers("context_with_system");
-				if (
-					await this.ownMaintenance(
-						applyReminder(
-							generation,
-							model.contextWindow,
-							signal,
-							customContext && generation.folding ? estimateRequestTokens(sending) : undefined,
-						),
-					)
-				)
+				if (await this.ownMaintenance(applyReminder(generation, model, signal)))
 					sending = await this.requestContext(signal, selection?.messages);
-				const measure = (context: Context) => {
-					if (customContext) return estimateRequestTokens(context);
-					const measured = measureContext(generation);
-					return generation.runSystemOptions?.forceSystemPrompt !== undefined
-						? measured
-						: Math.max(generation.requestView().tokens, measured);
-				};
+				const inPlace = keepsSystemMessagesInPlace(model);
+				const measure = (context: Context) =>
+					customContext ? estimateRequestTokens(context, inPlace) : measureContext(generation, model, true);
 				const settings = generation.settings.getCompactionSettings(model);
 				const exceedsBudget = (context: Context) =>
 					settings.enabled && model.contextWindow > 0 && shouldCompact(measure(context), model.contextWindow, settings);
@@ -210,6 +197,11 @@ export class SessionRunHost implements RunHost {
 							({ name }) => !generation.catalog.hiddenNames.has(name),
 						);
 				this.exposedTools = new Set(tools.map(({ name }) => name));
+				const head = sending.messages[0];
+				this.sentForcedTokens =
+					generation.runSystemOptions?.forceSystemPrompt !== undefined && head?.role === "system"
+						? estimateTokens(head)
+						: undefined;
 				return sending;
 			},
 		};
@@ -276,8 +268,11 @@ export class SessionRunHost implements RunHost {
 			committed.stopReason !== "aborted" &&
 			committed.stopReason !== "error" &&
 			!this.generation.signal?.aborted
-		)
+		) {
+			const id = this.generation.messageIds.get(committed);
+			if (id && this.sentForcedTokens !== undefined) this.generation.forcedUsage.set(id, this.sentForcedTokens);
 			this.onResponseCommitted();
+		}
 		return committed;
 	};
 

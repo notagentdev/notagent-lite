@@ -3,11 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+	collapseSystemMessages,
 	type FauxModelDefinition,
 	type FauxResponseStep,
 	fauxProvider,
 	lazyStream,
 	type Message,
+	type Model,
 } from "@earendil-works/pi-ai";
 import { afterEach } from "vitest";
 import { type Settings, SettingsManager } from "../../src/config/index.ts";
@@ -41,6 +43,8 @@ interface FixtureOptions
 	persist?: boolean;
 	tokensPerSecond?: number;
 	payload?: boolean;
+	collapsingAdapter?: boolean;
+	loadInlineExtensions?: (cwd: string, models: ModelRuntime) => Promise<InlineExtension[]>;
 }
 
 export async function fixture(responses: FauxResponseStep[] = [], options: FixtureOptions = {}) {
@@ -55,21 +59,27 @@ export async function fixture(responses: FauxResponseStep[] = [], options: Fixtu
 	const payloads: Message[][] = [];
 	// Faux has no wire format or onPayload callback. Give its adapter a logical payload
 	// at the same provider port so the test exercises the real runtime forwarding path.
-	const provider = options.payload
-		? {
-				...faux.provider,
-				streamSimple: (...args: Parameters<typeof faux.provider.streamSimple>) =>
-					lazyStream(
-						args[0],
-						async () => {
-							await args[2]?.onPayload?.(args[1], args[0]);
-							return faux.provider.streamSimple(...args);
-						},
-						undefined,
-						args[2]?.signal,
-					),
-			}
-		: faux.provider;
+	const listModels = (): readonly Model<string>[] =>
+		faux.models.map((model) => (options.collapsingAdapter ? { ...model, api: "anthropic-messages" } : model));
+	const provider =
+		options.payload || options.collapsingAdapter
+			? {
+					...faux.provider,
+					getModels: listModels,
+					getAllModels: listModels,
+					streamSimple: (...args: Parameters<typeof faux.provider.streamSimple>) =>
+						lazyStream(
+							args[0],
+							async () => {
+								const context = options.collapsingAdapter ? collapseSystemMessages(args[1]) : args[1];
+								await args[2]?.onPayload?.(context, args[0]);
+								return faux.provider.streamSimple(args[0], context, args[2]);
+							},
+							undefined,
+							args[2]?.signal,
+						),
+				}
+			: faux.provider;
 	const models = await ModelRuntime.create({ providerFactories: { [provider.id]: () => provider } });
 	const model = required(models.getModel(provider.id, faux.getModel().id));
 	const settings = SettingsManager.inMemory({ compaction: { enabled: false }, ...options.settings });
@@ -100,17 +110,25 @@ export async function fixture(responses: FauxResponseStep[] = [], options: Fixtu
 		if (load.errors.length) throw new Error(load.errors.map(({ error }) => error).join("\n"));
 		return new ExtensionRunner(load.extensions, load.runtime, cwd, journal, new ModelRegistry(registryRuntime));
 	};
+	const {
+		extensions,
+		settings: settingOptions,
+		models: modelOptions,
+		loadInlineExtensions,
+		...runtimeOptions
+	} = options;
+	const inline = [...((await loadInlineExtensions?.(cwd, models)) ?? []), ...(extensions ?? [])];
+	const runner = await makeRunner(session, inline);
 	const buildGeneration = async (journal: SessionManager) => ({
 		...base,
 		resources: new ResourceLoader({ cwd, agentDir: cwd }),
-		extensions: await makeRunner(journal),
+		extensions: await makeRunner(journal, inline),
 	});
-	const { extensions, settings: settingOptions, models: modelOptions, ...runtimeOptions } = options;
 	const runtime = await createSessionRuntime({
 		...base,
 		...runtimeOptions,
 		session,
-		extensions: await makeRunner(session),
+		extensions: runner,
 		buildGeneration: options.buildGeneration ?? buildGeneration,
 		streamOptions: {
 			onPayload: (payload) => {
@@ -127,7 +145,7 @@ export async function fixture(responses: FauxResponseStep[] = [], options: Fixtu
 		},
 	});
 	sessions.push(runtime);
-	return { runtime, session, cwd, faux, model, models, payloads, settings, shell, buildGeneration };
+	return { runtime, session, cwd, faux, model, models, payloads, settings, shell, buildGeneration, runner };
 }
 
 export function text(message: Message | undefined): string {

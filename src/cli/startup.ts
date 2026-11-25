@@ -322,7 +322,11 @@ export async function buildServices(options: GenerationOptions) {
 			? { ...hookShell, run: (script, spawn) => hookShell.run(`${prefix}\n${script}`, spawn) }
 			: hookShell;
 		signal.throwIfAborted();
+		const { tools, modifiers } = toolSelection(parsed);
 		const dependencies: SessionDependencies = {
+			...(modifiers
+				? { usesDefaultTools: true, defaultToolModifiers: tools, excludeRestoredTool: toolExclusions(parsed) }
+				: {}),
 			settings,
 			models,
 			resources,

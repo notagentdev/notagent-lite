@@ -1,3 +1,5 @@
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { ToolCall } from "@earendil-works/pi-ai";
 import type { CodemodeMode } from "../config/index.ts";
 import type { ExtensionContext, ExtensionFactory } from "../extensions/index.ts";
 import { applyCodemodeStoreWrites, readCodemodeStore } from "./store.ts";
@@ -9,11 +11,52 @@ export interface CodemodeExtensionOptions {
 	models?: boolean;
 }
 
+function needsRepair(block: ToolCall): boolean {
+	if (block.name !== CODEMODE_TOOL_NAME) return false;
+	const args = block.arguments;
+	return typeof args?.code !== "string" || Object.keys(args).length !== 1;
+}
+
+function malformedCall(message: AgentMessage): boolean {
+	return (
+		message.role === "assistant" && message.content.some((block) => block.type === "toolCall" && needsRepair(block))
+	);
+}
+
+function repairCalls(messages: AgentMessage[]): { messages: AgentMessage[] } | undefined {
+	let changed = false;
+	const projected = messages.map((message) => {
+		if (!malformedCall(message) || message.role !== "assistant") return message;
+		changed = true;
+		// Keep the call/result identity and the journaled validation error. Bedrock
+		// rejects malformed historical input before the model can see that error.
+		return {
+			...message,
+			content: message.content.map((block) =>
+				block.type === "toolCall" && needsRepair(block)
+					? { ...block, arguments: { code: typeof block.arguments?.code === "string" ? block.arguments.code : "" } }
+					: block,
+			),
+		};
+	});
+	return changed ? { messages: projected } : undefined;
+}
+
 export function createCodemodeExtension(options: CodemodeExtensionOptions = {}): ExtensionFactory {
 	return (pi) => {
 		let store = new Map<string, unknown>();
-		const restoreStore = (ctx: ExtensionContext) => {
-			store = readCodemodeStore(ctx.sessionManager.getBranch());
+		let removeRepair: (() => void) | undefined;
+		const setRepair = (needed: boolean) => {
+			if (needed) removeRepair ??= pi.on("context_with_system", ({ messages }) => repairCalls(messages));
+			else if (removeRepair) {
+				removeRepair();
+				removeRepair = undefined;
+			}
+		};
+		const restoreBranch = (ctx: ExtensionContext) => {
+			const branch = ctx.sessionManager.getBranch();
+			store = readCodemodeStore(branch);
+			setRepair(branch.some((entry) => entry.type === "message" && malformedCall(entry.message)));
 		};
 		const register = (mode?: CodemodeMode, inlineBudget?: number) =>
 			pi.registerTool({
@@ -32,32 +75,14 @@ export function createCodemodeExtension(options: CodemodeExtensionOptions = {}):
 			});
 		register();
 		pi.on("session_start", (event, ctx) => {
-			restoreStore(ctx);
+			restoreBranch(ctx);
 			const settings = pi.getSettings().codemode;
 			register(settings?.mode, settings?.inlineBudget);
 		});
 
-		pi.on("session_tree", (event, ctx) => restoreStore(ctx));
-
-		pi.on("context_with_system", ({ messages }) => {
-			let changed = false;
-			const projected = messages.map((message) => {
-				if (message.role !== "assistant") return message;
-				let repaired = false;
-				const content = message.content.map((block) => {
-					if (block.type !== "toolCall" || block.name !== CODEMODE_TOOL_NAME) return block;
-					const args = block.arguments;
-					if (typeof args?.code === "string" && Object.keys(args).length === 1) return block;
-					repaired = true;
-					// Keep the call/result identity and the journaled validation error. Bedrock
-					// rejects malformed historical input before the model can see that error.
-					return { ...block, arguments: { code: typeof args?.code === "string" ? args.code : "" } };
-				});
-				if (!repaired) return message;
-				changed = true;
-				return { ...message, content };
-			});
-			return changed ? { messages: projected } : undefined;
+		pi.on("session_tree", (event, ctx) => restoreBranch(ctx));
+		pi.on("message_end", ({ message }) => {
+			if (malformedCall(message)) setRepair(true);
 		});
 	};
 }

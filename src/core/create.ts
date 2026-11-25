@@ -17,6 +17,11 @@ import { SessionRuntime } from "./runtime.ts";
 
 export interface SessionDependencies {
 	settings: SettingsManagerContract;
+	/** Whether tool selection starts from defaults and restores the branch's recorded loadout. */
+	usesDefaultTools?: boolean;
+	/** CLI modifiers and exclusions applied when restoring the branch's recorded loadout. */
+	defaultToolModifiers?: readonly string[];
+	excludeRestoredTool?: (name: string) => boolean;
 	models: ModelRuntime;
 	resources: ResourceLoader;
 	shell: ShellRunner;

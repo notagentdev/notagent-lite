@@ -1,6 +1,6 @@
 import type { Usage } from "@earendil-works/pi-ai";
 import { calculateContextTokens } from "../session/index.ts";
-import { type FoldInput, toAnalysis } from "./folds.ts";
+import { type FoldAnalysis, type FoldInput, toAnalysis } from "./folds.ts";
 
 /**
  * The estimated size of the context now, anchored on the provider usage reported for the assistant entry
@@ -17,7 +17,13 @@ export function contextTokensSinceUsage(input: FoldInput, assistantEntryId: stri
 	const index = analysis.indexOf(assistantEntryId);
 	const reported = calculateContextTokens(usage);
 	if (index === undefined || index < analysis.first || reported <= 0) return undefined;
-	const now = analysis.contextUpTo(analysis.branch.length - 1);
-	const then = analysis.contextUpTo(index, analysis.foldsBefore(index));
-	return Math.max(0, reported + now - then);
+	const tail = analysis.contextFrom(index + 1);
+	return Math.max(0, reported + tail + foldTokenCorrection(analysis, index));
+}
+
+/** Correct only folds written after the usage-bearing response. */
+export function foldTokenCorrection(analysis: FoldAnalysis, assistantIndex: number): number {
+	return (
+		analysis.contextUpTo(assistantIndex) - analysis.contextUpTo(assistantIndex, analysis.foldsBefore(assistantIndex))
+	);
 }

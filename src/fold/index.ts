@@ -34,4 +34,4 @@ export { foldReplacements } from "./replacements.ts";
 export { FOLD_SEARCH_LIMIT, type FoldHit, searchFolds } from "./search.ts";
 export { type ContextFill, foldStatus } from "./status.ts";
 export { type ContextFoldHost, createContextFoldToolDefinition, type FoldEntryAppend } from "./tool.ts";
-export { contextTokensSinceUsage } from "./usage.ts";
+export { contextTokensSinceUsage, foldTokenCorrection } from "./usage.ts";

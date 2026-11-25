@@ -396,6 +396,7 @@ export class SessionRuntime {
 					}
 				} finally {
 					generation.runSystemOptions = undefined;
+					generation.dispatchedModel = undefined;
 					await this.flushBash(generation);
 					shellFlushed = true;
 				}
@@ -708,7 +709,10 @@ export class SessionRuntime {
 			const sharesModels = dependencies.models === old.models;
 			if (sharesModels && old.registeredProviders)
 				throw new Error("Session replacement requires isolated extension provider registrations");
-			const options = reason === "reload" ? { ...this.options, activeTools: old.catalog.requestedTools } : this.options;
+			const options =
+				reason === "reload"
+					? { ...this.options, activeTools: old.catalog.requestedTools, usesDefaultTools: false }
+					: this.options;
 			const crossWorkspace = session.getCwd() !== old.cwd;
 			if (
 				crossWorkspace &&

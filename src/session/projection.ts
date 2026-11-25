@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { getCurrentSystemMessage } from "@earendil-works/pi-ai";
+import { getCurrentSystemMessage, type SystemMessage } from "@earendil-works/pi-ai";
 import { SessionProjectionError } from "./errors.ts";
 import { ToolPairing } from "./pairing.ts";
 import { isEditableEntry, validateBranch } from "./structure.ts";
@@ -151,7 +151,7 @@ export function buildContextEntries(
 }
 
 /** Reconstruct a complete checkpoint for legacy compactions without a saved system snapshot. */
-function legacyCheckpoint(path: SessionEntry[], end: number): AgentMessage | undefined {
+export function legacyCheckpoint(path: readonly SessionEntry[], end: number): SystemMessage | undefined {
 	const system: AgentMessage[] = [];
 	for (let index = end - 1; index >= 0; index--) {
 		const entry = path[index];

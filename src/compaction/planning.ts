@@ -30,17 +30,21 @@ export interface CompactionRequest {
 }
 
 /** Count the final request, including its request-local prompt, tools and admitted input. */
-export function estimateRequestTokens({ systemPrompt, tools, messages }: CompactionRequest): number {
-	const leading =
+export function estimateRequestTokens({ systemPrompt, tools, messages }: CompactionRequest, inPlace = false): number {
+	const leading: SystemMessage | undefined =
 		systemPrompt?.length || tools?.length
-			? estimateTokens({
-					role: "system",
-					content: systemPrompt ?? "",
-					toolsAdded: tools?.length ? tools : undefined,
-					timestamp: 0,
-				})
-			: 0;
-	return messages.reduce((tokens, message) => tokens + estimateTokens(message), leading);
+			? { role: "system", content: systemPrompt ?? "", toolsAdded: tools?.length ? tools : undefined, timestamp: 0 }
+			: undefined;
+	if (inPlace)
+		return messages.reduce(
+			(tokens, message) => tokens + estimateTokens(message),
+			leading ? estimateTokens(leading) : 0,
+		);
+	const head = getCurrentSystemMessage(leading ? [leading, ...messages] : messages);
+	return messages.reduce(
+		(tokens, message) => tokens + (message.role === "system" ? 0 : estimateTokens(message)),
+		head ? estimateTokens(head) : 0,
+	);
 }
 
 export function shouldCompactRequest(

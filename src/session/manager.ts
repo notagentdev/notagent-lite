@@ -7,6 +7,7 @@ import { SessionProjectionError } from "./errors.ts";
 import { readSession, SessionJournal } from "./journal.ts";
 import { CURRENT_SESSION_VERSION, decodeSession, encodeEntries } from "./migrate.ts";
 import { type ProjectionReplacement, projectBranch } from "./projection.ts";
+import type { SystemState } from "./system-state.ts";
 import { SessionTree } from "./tree.ts";
 import type {
 	BashExecutionMessage,
@@ -493,6 +494,7 @@ export class SessionManager implements SessionManagerContract {
 		readonly timestamp?: number;
 		readonly sections: Readonly<Record<string, string>>;
 		readonly tools: ReadonlyMap<string, Tool>;
+		head: SystemState["head"];
 	} {
 		return this.activeCache().system;
 	}

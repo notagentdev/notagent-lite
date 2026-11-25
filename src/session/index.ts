@@ -8,12 +8,14 @@ export {
 	buildSessionContext,
 	buildSessionProjection,
 	getLatestCompactionEntry,
+	legacyCheckpoint,
 	type ProjectionReplacement,
 	ProjectionReplacementError,
 	projectContextEntry,
 	sessionEntryToContextMessages,
 } from "./projection.ts";
 export { type CompactionFloor, inspectCompactionRetention, validateSummarySuffix } from "./structure.ts";
+export { SystemTokenCounter } from "./system-tokens.ts";
 export { type ContextUsageEstimate, calculateContextTokens, estimateContextTokens, estimateTokens } from "./tokens.ts";
 export { SessionFormatError } from "./tree.ts";
 export type {

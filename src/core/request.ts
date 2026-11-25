@@ -5,6 +5,7 @@ import {
 	type Message,
 	type Model,
 	type SystemMessage,
+	type Tool,
 } from "@earendil-works/pi-ai";
 import { pinFoldFrontier } from "../fold/index.ts";
 import type { StreamOptions } from "../models/index.ts";
@@ -80,6 +81,20 @@ export function projectSystemMessage(message: SystemMessage, hidden: ReadonlySet
 	};
 }
 
+export function sameNames(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+	return left === right || (left.size === right.size && [...left].every((name) => right.has(name)));
+}
+
+export function forcedSystemHead(
+	content: string,
+	tools: Iterable<Tool>,
+	timestamp: number,
+	hidden: ReadonlySet<string>,
+): SystemMessage {
+	const toolsAdded = [...tools].filter(({ name }) => !hidden.has(name));
+	return { role: "system", content, timestamp, ...(toolsAdded.length ? { toolsAdded } : {}) };
+}
+
 export function projectRequestSystem(
 	messages: readonly AgentMessage[],
 	hidden: ReadonlySet<string>,
@@ -87,10 +102,7 @@ export function projectRequestSystem(
 ): readonly AgentMessage[] {
 	if (forced !== undefined) {
 		const system = getCurrentSystemMessage(messages);
-		const head = projectSystemMessage(
-			{ role: "system", content: forced, toolsAdded: system?.toolsAdded, timestamp: system?.timestamp ?? Date.now() },
-			hidden,
-		);
+		const head = forcedSystemHead(forced, system?.toolsAdded ?? [], system?.timestamp ?? Date.now(), hidden);
 		return [head, ...messages.filter(({ role }) => role !== "system")];
 	}
 	return hidden.size

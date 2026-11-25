@@ -18,6 +18,8 @@ import {
 	type ToolsOptions,
 } from "../tools/index.ts";
 
+import { sameNames } from "./request.ts";
+
 interface CatalogEntry {
 	registration: RegisteredTool;
 	tool: ExecutableTool;
@@ -52,6 +54,7 @@ export class ToolCatalog {
 	private initialized = false;
 	private readonly initialActive: string[];
 	private readonly restoredPending = new Set<string>();
+	private restoreExcluded?: (name: string) => boolean;
 	// Explicit discovery and namespace snapshots retain declared metadata through disconnects.
 	private readonly discoveryDeclarations = new Map<string, CatalogEntry>();
 	declarations: Tool[] = [];
@@ -154,13 +157,13 @@ export class ToolCatalog {
 	setActive(names: readonly string[]): boolean {
 		const requested = new Set(
 			names.filter((name) => {
+				if (this.restoreExcluded?.(name)) return false;
 				if (name === this.fold.definition.name) return true;
 				const definition = this.getDefinition(name);
 				return (definition !== undefined && definition.exposure !== "hidden") || this.discoveryDeclarations.has(name);
 			}),
 		);
-		if (requested.size === this.requested.size && [...requested].every((name) => this.requested.has(name)))
-			return false;
+		if (sameNames(requested, this.requested)) return false;
 		this.requested = requested;
 		for (const name of this.discoveryDeclarations.keys()) {
 			if (!requested.has(name)) this.discoveryDeclarations.delete(name);
@@ -169,18 +172,41 @@ export class ToolCatalog {
 		return true;
 	}
 
-	restoreActive(recorded: string[], mentioned: ReadonlySet<string>): void {
-		this.restoredPending.clear();
-		for (const name of recorded)
-			if (!this.entries.has(name) && name !== this.fold.definition.name) this.restoredPending.add(name);
+	restoreActive(
+		recorded: string[],
+		mentioned: ReadonlySet<string>,
+		modifiers: readonly string[] = [],
+		excluded?: (name: string) => boolean,
+	): void {
 		const builtIns = new Set(this.builtIns.map(({ definition }) => definition.name));
 		builtIns.add(this.fold.definition.name);
-		const added = this.initialActive.filter((name) => !builtIns.has(name) && !mentioned.has(name));
-		this.setActive([...recorded, ...added]);
+		const names = new Set([
+			...recorded,
+			...this.initialActive.filter((name) => !builtIns.has(name) && !mentioned.has(name)),
+		]);
+		const removed = new Set<string>();
+		for (const modifier of modifiers) {
+			const name = modifier.slice(1);
+			if (modifier.startsWith("+")) {
+				names.add(name);
+				removed.delete(name);
+			} else {
+				names.delete(name);
+				removed.add(name);
+			}
+		}
+		// Startup and tree hooks can restore their own loadouts, such as tool-search history.
+		this.restoreExcluded = (name) => removed.has(name) || (excluded?.(name) ?? false);
+		for (const name of names) if (this.restoreExcluded(name)) names.delete(name);
+		this.restoredPending.clear();
+		for (const name of names)
+			if (!this.entries.has(name) && name !== this.fold.definition.name) this.restoredPending.add(name);
+		this.setActive([...names]);
 	}
 
 	finishRestoration(): void {
 		this.restoredPending.clear();
+		this.restoreExcluded = undefined;
 	}
 
 	getAll(): ToolInfo[] {

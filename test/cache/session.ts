@@ -40,6 +40,7 @@ export interface SimulatedSessionOptions {
 	persist?: boolean;
 	transcriptChanges?: boolean;
 	ui?: ExtensionUIContext;
+	loadInlineExtensions?: (cwd: string, models: ModelRuntime) => Promise<InlineExtension[]>;
 }
 
 /**
@@ -82,17 +83,22 @@ export async function simulatedSession(options: SimulatedSessionOptions) {
 		run: (command, spawnOptions) => spawnOwned(process.execPath, ["-e", command], spawnOptions),
 	};
 	const session = options.persist ? SessionManager.create(cwd, cwd) : SessionManager.inMemory(cwd);
+	const inlineExtensions = [
+		...((await options.loadInlineExtensions?.(cwd, models)) ?? []),
+		...(options.extensions ?? []),
+	];
 	const extensionsFor = async (journal: SessionManager) => {
 		const load = await loadExtensions([], {
 			cwd,
-			inlineExtensions: options.extensions ?? [],
+			inlineExtensions,
 			codingAgentEntry: fileURLToPath(new URL("../../src/core/index.ts", import.meta.url)),
 		});
 		if (load.errors.length) throw new Error(load.errors.map(({ error }) => error).join("\n"));
 		return new ExtensionRunner(load.extensions, load.runtime, cwd, journal, new ModelRegistry(models));
 	};
 	const base = { models, settings, shell, model };
-	const createRuntime = async (journal: SessionManager) => {
+	const create = async (journal: SessionManager) => {
+		const runner = await extensionsFor(journal);
 		const resources = () => new ResourceLoader({ cwd, agentDir: cwd, appendSystemPrompt: options.appendSystemPrompt });
 		const runtime = await createSessionRuntime({
 			...base,
@@ -101,7 +107,7 @@ export async function simulatedSession(options: SimulatedSessionOptions) {
 			ui: options.ui,
 			mode: options.ui ? "tui" : undefined,
 			resources: resources(),
-			extensions: await extensionsFor(journal),
+			extensions: runner,
 			buildGeneration: async (next: SessionManager) => ({
 				...base,
 				resources: resources(),
@@ -109,8 +115,9 @@ export async function simulatedSession(options: SimulatedSessionOptions) {
 			}),
 		});
 		cleanups.push(() => runtime.dispose());
-		return runtime;
+		return { runtime, runner };
 	};
-	const runtime = await createRuntime(session);
-	return { runtime, session, simulator, createRuntime, model };
+	const createRuntime = async (journal: SessionManager) => (await create(journal)).runtime;
+	const { runtime, runner } = await create(session);
+	return { runtime, runner, session, simulator, createRuntime, model };
 }

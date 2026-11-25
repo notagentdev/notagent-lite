@@ -1,0 +1,167 @@
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { expect, it, vi } from "vitest";
+import { parseArgs } from "../../src/cli/args.ts";
+import { startupBuiltins } from "../../src/cli/builtins.ts";
+import type { ExtensionAPI } from "../../src/extensions/index.ts";
+import type { ModelRuntime } from "../../src/models/index.ts";
+import { fixture, required } from "../core/fixture.ts";
+import { formatRow, totals } from "./metrics.ts";
+import { simulatedSession } from "./session.ts";
+
+function bundled(cwd: string, models: ModelRuntime) {
+	return startupBuiltins(
+		{
+			mode: "print",
+			argv: [],
+			args: parseArgs(["--no-mcp"]),
+			agentDir: cwd,
+			cwd,
+			env: {},
+			report: (error) => {
+				throw new Error(error);
+			},
+		},
+		models,
+	);
+}
+
+it("keeps the same Anthropic cache rate with the CLI built-ins and sends identical bytes through both request paths", async () => {
+	const measure = async (withBuiltins: boolean) => {
+		let api: ExtensionAPI | undefined;
+		const { runtime, simulator, session, runner } = await simulatedSession({
+			files: {},
+			folding: false,
+			activeTools: ["read"],
+			appendSystemPrompt: ["Stable cached prefix. ".repeat(500)],
+			loadInlineExtensions: withBuiltins ? bundled : undefined,
+			extensions: [
+				(pi) => {
+					api = pi;
+				},
+			],
+			persist: true,
+			script: () => ({ text: "Stable reply. ".repeat(300) }),
+		});
+		const context = vi.spyOn(runner, "emitContext");
+		for (let turn = 0; turn < 6; turn++) await runtime.prompt(`Turn ${turn}`);
+		expect(context).not.toHaveBeenCalled();
+		const result = totals(simulator.requests);
+		if (withBuiltins) {
+			const leaf = required(session.getLeafId());
+			await runtime.prompt("Same request after the branch point");
+			const fast = JSON.stringify(required(simulator.requests.at(-1)).body);
+			await runtime.navigateTree(leaf);
+			const remove = required(api).on("context_with_system", () => undefined);
+			await runtime.prompt("Same request after the branch point");
+			const transformed = JSON.stringify(required(simulator.requests.at(-1)).body);
+			expect(context).toHaveBeenCalledTimes(1);
+			expect(transformed).toBe(fast);
+			remove();
+		}
+		expect(simulator.errors).toEqual([]);
+		console.log(formatRow(withBuiltins ? "CLI built-ins" : "No built-ins", result));
+		return result;
+	};
+	const baseline = await measure(false);
+	const builtins = await measure(true);
+	expect(builtins).toEqual(baseline);
+});
+
+it("repairs a malformed codemode call after it arrives and removes the handler when navigating away", async () => {
+	const malformed = fauxToolCall("codemode", { code: 17, extra: true }, { id: "malformed_call" });
+	const { runtime, runner, session, payloads } = await fixture(
+		[
+			fauxAssistantMessage("baseline"),
+			fauxAssistantMessage(malformed),
+			fauxAssistantMessage("recovered"),
+			fauxAssistantMessage("clean branch"),
+		],
+		{
+			payload: true,
+			loadInlineExtensions: bundled,
+		},
+	);
+	const context = vi.spyOn(runner, "emitContext");
+	await runtime.prompt("Create a branch point");
+	const leaf = required(session.getLeafId());
+	await runtime.prompt("Try the malformed call");
+	const malformedBranch = required(session.getLeafId());
+	expect(context).toHaveBeenCalledTimes(1);
+	const sent = required(payloads[2]);
+	expect(sent).toContainEqual(
+		expect.objectContaining({
+			role: "assistant",
+			content: [expect.objectContaining({ id: malformed.id, arguments: { code: "" } })],
+		}),
+	);
+	expect(sent).toContainEqual(expect.objectContaining({ role: "toolResult", isError: true, toolCallId: malformed.id }));
+	expect(session.getProjectionView().messages).toContainEqual(
+		expect.objectContaining({
+			role: "assistant",
+			content: [malformed],
+		}),
+	);
+	await runtime.navigateTree(leaf);
+	expect(runner.hasHandlers("context_with_system")).toBe(false);
+	await runtime.prompt("Use the clean branch");
+	expect(context).toHaveBeenCalledTimes(1);
+	await runtime.navigateTree(malformedBranch);
+	expect(runner.hasHandlers("context_with_system")).toBe(true);
+});
+
+it.each([500, 2500])(
+	"measures incremental CLI request cost after %i padded exchanges",
+	async (exchanges) => {
+		const results = [];
+		for (const variant of ["no built-ins", "CLI built-ins", "context handler"]) {
+			const { runtime, session, runner } = await fixture(
+				Array.from({ length: 22 }, () => fauxAssistantMessage("ok")),
+				{
+					folding: false,
+					loadInlineExtensions: variant === "no built-ins" ? undefined : bundled,
+					extensions:
+						variant === "context handler"
+							? [
+									(pi) => {
+										pi.on("context_with_system", () => undefined);
+									},
+								]
+							: undefined,
+				},
+			);
+			const context = vi.spyOn(runner, "emitContext");
+			await runtime.prompt("warm");
+			for (let i = 0; i < exchanges; i++) {
+				await session.appendMessage({ role: "user", content: "q".repeat(400), timestamp: Date.now() });
+				await session.appendMessage(fauxAssistantMessage("x".repeat(400)));
+			}
+			await runtime.prompt("prime");
+			const start = performance.now();
+			for (let i = 0; i < 20; i++) await runtime.prompt(`p${i}`);
+			results.push(`${variant} ${((performance.now() - start) / 20).toFixed(2)} ms`);
+			expect(context).toHaveBeenCalledTimes(variant === "context handler" ? 22 : 0);
+		}
+		console.log(`Request cost with ${exchanges} exchanges: ${results.join(", ")}`);
+	},
+	120_000,
+);
+
+it("repairs a malformed codemode call already on the resumed branch", async () => {
+	const malformed = fauxToolCall("codemode", { code: "return 1", extra: true }, { id: "historical_call" });
+	const { runtime, runner, session, payloads } = await fixture(
+		[fauxAssistantMessage(malformed), fauxAssistantMessage("original"), fauxAssistantMessage("resumed")],
+		{ payload: true, persist: true, loadInlineExtensions: bundled },
+	);
+	await runtime.prompt("Record a malformed call");
+	const file = required(session.getSessionFile());
+	expect(runner.hasHandlers("context_with_system")).toBe(true);
+	await runtime.newSession();
+	await runtime.switchSession(file);
+	await runtime.prompt("Resume the malformed branch");
+	expect(payloads.at(-1)).toContainEqual(
+		expect.objectContaining({
+			role: "assistant",
+			content: [expect.objectContaining({ id: malformed.id, arguments: { code: "return 1" } })],
+		}),
+	);
+});
