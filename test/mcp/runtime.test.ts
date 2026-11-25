@@ -36,7 +36,8 @@ it("drains flooded stderr, keeps its tail and strips provider credentials before
 		await connection.open();
 		const { result } = await connection.callTool("fixture", {}, {});
 		expect(result.content).toEqual([{ type: "text", text: '{"providerSecret":null,"configured":"explicit-fixture"}' }]);
-		expect(connection.stderr).toContain("tail marker");
+		// The answer on stdout can arrive before the flooded stderr is read to its end.
+		await vi.waitFor(() => expect(connection.stderr).toContain("tail marker"));
 		expect(connection.stderr?.length).toBeLessThanOrEqual(8192);
 	} finally {
 		await dispose();

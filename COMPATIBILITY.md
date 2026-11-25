@@ -57,7 +57,7 @@ example needs to handle an unavailable `custom<T>()` result before reading its f
 | `createReadTool` | adapter (difference: supports notagent-lite’s paged reads, image handling and structured output) |
 | `createReadToolDefinition` | adapter (difference: supports notagent-lite’s paged reads, image handling and structured output) |
 | `createSyntheticSourceInfo` | same |
-| `createToolSearchExtension` | not available (the tool-search extension is absent) |
+| `createToolSearchExtension` | adapter (difference: notagent-lite's tool search factory; activating a found tool is an explicit tool-set change) |
 | `createWriteTool` | adapter (difference: uses atomic writes and notagent-lite’s structured output) |
 | `createWriteToolDefinition` | adapter (difference: uses atomic writes and notagent-lite’s structured output) |
 | `CredentialSynchronizationError` | not available (the model runtime reports credential synchronization diagnostics through its own contract) |
