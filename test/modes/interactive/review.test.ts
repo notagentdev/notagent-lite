@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
-import { getKeybindings, Text } from "@notagent-lite/tui";
+import { getKeybindings, Text, visibleWidth } from "@notagent-lite/tui";
 import { afterEach, expect, it, vi } from "vitest";
 import { prepareInitialMessage } from "../../../src/cli/initial-message.ts";
 import { SettingsManager } from "../../../src/config/index.ts";
@@ -14,7 +14,7 @@ import { ResourceLoader } from "../../../src/resources/index.ts";
 import { SessionManager } from "../../../src/session/index.ts";
 import { DARK_THEME } from "../../../src/ui/index.ts";
 import { fixture, required } from "../../core/fixture.ts";
-import { start } from "./harness.ts";
+import { start, wrappedText } from "./harness.ts";
 
 let stop: AbortController | undefined;
 let closed: Promise<number> | undefined;
@@ -115,6 +115,8 @@ it.each(["built-in", "extension"] as const)(
 		await ui.see("Image attached");
 		if (entryPoint === "extension") ui.terminal.enter("/other-workspace");
 		else {
+			// The selector truncates titles to reserve space for the workspace path.
+			ui.terminal.columns = Math.max(ui.terminal.columns, visibleWidth(workspace) + 60);
 			ui.terminal.key("Unsubmitted old draft");
 			ui.terminal.key("\x12");
 			await ui.see("Resume session");
@@ -196,8 +198,8 @@ it("Shows loaded hook sources and load diagnostics together in /hooks", async ()
 	const loaded = await loadHooks({ cwd, agentDir: cwd, projectTrusted: false });
 	const ui = await launch(runtime, { hooks: () => loaded.hooks, hookDiagnostics: () => loaded.diagnostics });
 	ui.terminal.enter("/hooks");
-	await ui.see(/UserPromptSubmit · .*hooks\.json · echo\s+watching/);
-	expect(ui.screen().match(/unknown event "not-a-hook"/g)).toHaveLength(2);
+	await ui.seeWrapped(`UserPromptSubmit · ${join(cwd, "hooks.json")} · echo watching`);
+	expect(ui.screen().match(new RegExp(wrappedText('unknown event "not-a-hook"'), "g"))).toHaveLength(2);
 	await ui.quit();
 });
 

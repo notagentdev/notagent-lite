@@ -4,6 +4,7 @@ import type { AgentTool, AgentToolCall, AgentToolCallOutcome } from "@earendil-w
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import type { AfterToolContext, RunHost } from "../agent/index.ts";
 import type { ExecuteToolOptions, ToolCallEvent, ToolResultEvent } from "../extensions/index.ts";
+import { ShellToolError } from "../tools/index.ts";
 import type { Generation } from "./generation.ts";
 import { awaitPolicy } from "./policy.ts";
 import { errorText } from "./retry.ts";
@@ -178,6 +179,9 @@ export class ToolWork {
 				this.children.set(id, pending);
 				try {
 					return await tool.execute(id, ...args);
+				} catch (error) {
+					if (error instanceof ShellToolError) return error.result;
+					throw error;
 				} finally {
 					try {
 						while (pending.size) await Promise.allSettled(pending);

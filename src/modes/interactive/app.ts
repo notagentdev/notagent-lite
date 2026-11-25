@@ -14,7 +14,7 @@ import {
 	TuiMainScreen,
 	VStack,
 } from "@notagent-lite/tui";
-import { getAgentDir, VERSION } from "../../config/index.ts";
+import { getAgentDir, SettingsManager, type SettingsManagerContract, VERSION } from "../../config/index.ts";
 import type { RuntimeEvent, SessionRuntime } from "../../core/index.ts";
 import type { EditorFactory } from "../../extensions/index.ts";
 import { bindShutdownSignals, openBrowser } from "../../process/index.ts";
@@ -112,6 +112,8 @@ export class InteractiveApp {
 	private programStatus = "";
 	private focused = true;
 	private readonly cleanupErrors: unknown[] = [];
+	private settingsWatcher?: { settings: SettingsManagerContract; unsubscribe?: () => void };
+	private readonly settingsWrites = new Set<Promise<void>>();
 	private readonly failures: unknown[] = [];
 	private providerCount = 0;
 	private themeLoad = 0;
@@ -619,6 +621,39 @@ export class InteractiveApp {
 		});
 	}
 
+	private watchSettings(): void {
+		const settings = this.runtime.settingsManager;
+		const previous = this.settingsWatcher;
+		if (settings === previous?.settings) return;
+		if (previous) {
+			const writes = this.flushSettings(previous);
+			this.settingsWrites.add(writes);
+			void writes.then(() => this.settingsWrites.delete(writes));
+		}
+		const unsubscribe =
+			settings instanceof SettingsManager
+				? settings.onSaveError((error) => {
+						try {
+							this.notices.show(error.message, "warning");
+							this.tui.requestRender();
+						} catch (failure) {
+							this.cleanupErrors.push(failure);
+						}
+					})
+				: undefined;
+		this.settingsWatcher = { settings, unsubscribe };
+	}
+
+	private async flushSettings({ settings, unsubscribe }: NonNullable<InteractiveApp["settingsWatcher"]>) {
+		try {
+			await settings.flush();
+		} catch (error) {
+			this.cleanupErrors.push(error);
+		} finally {
+			unsubscribe?.();
+		}
+	}
+
 	private syncGeneration(): void {
 		const generation = this.runtime.extensionRunner;
 		if (generation === this.generation) return;
@@ -644,6 +679,7 @@ export class InteractiveApp {
 		this.startupRows.clear();
 		this.startupNotices.reset();
 		this.showStartupWarnings();
+		this.watchSettings();
 		this.startupDiagnostics = false;
 		this.refreshPending();
 		if (previousSession.getCwd() !== this.session.getCwd()) this.themes.clearFiles();
@@ -1126,6 +1162,7 @@ export class InteractiveApp {
 			this.showStartupWarnings();
 			for (const { error } of this.runtime.settingsManager.drainErrors())
 				this.startupNotices.show(error.message, "warning");
+			this.watchSettings();
 			const events = this.options.startupEvents ?? [];
 			for (const event of events) this.showStartupEvent(event);
 			const recovery = this.session.getTailRecovery();
@@ -1181,11 +1218,8 @@ export class InteractiveApp {
 				} catch (error) {
 					this.cleanupErrors.push(error);
 				}
-				try {
-					await this.runtime.settingsManager.flush();
-				} catch (error) {
-					this.cleanupErrors.push(error);
-				}
+				if (this.settingsWatcher) await this.flushSettings(this.settingsWatcher);
+				await Promise.all(this.settingsWrites);
 			} finally {
 				try {
 					this.extension.reset();

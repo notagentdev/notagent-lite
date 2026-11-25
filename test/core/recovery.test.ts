@@ -163,24 +163,26 @@ it("explains when a two-message session is too small to compact", async () => {
 });
 
 it.each([
-	{ source: "provider", fromExtension: false },
-	{ source: "extension", fromExtension: true },
-])("records the measured context size for a compaction summary from the $source", async ({ fromExtension }) => {
+	{ source: "provider", reportedTokens: undefined },
+	{ source: "extension", reportedTokens: 1234 },
+	{ source: "extension reporting zero", reportedTokens: 0 },
+])("records the context size for a compaction summary from the $source", async ({ reportedTokens }) => {
 	const { runtime, session } = await fixture([...history, fauxAssistantMessage("checkpoint")], {
 		settings: { compaction },
-		extensions: fromExtension
-			? [
-					(pi) => {
-						pi.on("session_before_compact", ({ preparation }) => ({
-							compaction: {
-								summary: "extension checkpoint",
-								firstKeptEntryId: preparation.firstKeptEntryId,
-								tokensBefore: 1,
-							},
-						}));
-					},
-				]
-			: [],
+		extensions:
+			reportedTokens !== undefined
+				? [
+						(pi) => {
+							pi.on("session_before_compact", ({ preparation }) => ({
+								compaction: {
+									summary: "extension checkpoint",
+									firstKeptEntryId: preparation.firstKeptEntryId,
+									tokensBefore: reportedTokens,
+								},
+							}));
+						},
+					]
+				: [],
 	});
 	await runtime.prompt("first");
 	await runtime.prompt("second");
@@ -188,8 +190,9 @@ it.each([
 	if (reply?.role !== "assistant") throw new Error("Expected a provider reply");
 	expect(reply.usage.totalTokens).toBeGreaterThan(0);
 	await session.appendMessage({ role: "user", content: "one more request", timestamp: Date.now() });
-	const tokensBefore = required(runtime.getContextUsage()).tokens;
-	expect(tokensBefore).toBeGreaterThan(reply.usage.totalTokens);
+	const measuredTokens = required(runtime.getContextUsage()).tokens;
+	expect(measuredTokens).toBeGreaterThan(reply.usage.totalTokens);
+	const tokensBefore = reportedTokens ?? measuredTokens;
 	expect((await runtime.compact()).tokensBefore).toBe(tokensBefore);
 	expect(session.getBranch().at(-1)).toMatchObject({ type: "compaction", tokensBefore });
 });

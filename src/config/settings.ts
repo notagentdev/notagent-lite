@@ -176,7 +176,8 @@ export class SettingsManager implements SettingsManagerContract {
 	private readonly snapshots: Record<SettingsScope, StoredSettings> = { global: {}, project: {} };
 	private readonly pending: Record<SettingsScope, Set<UpdateSettings>> = { global: new Set(), project: new Set() };
 	private readonly errors: SettingsError[] = [];
-	private readonly writeFailures: Error[] = [];
+	private readonly writeFailures = new Set<Error>();
+	private readonly saveErrorListeners = new Set<(error: Error) => void>();
 	private readonly flushes = new Map<Promise<void>, Promise<void>>();
 	private queue: Promise<void> = Promise.resolve();
 	private readonly overrides: StoredSettings[] = [];
@@ -236,11 +237,13 @@ export class SettingsManager implements SettingsManagerContract {
 	private recordError(operation: "load" | "save", scope: SettingsScope, cause: unknown): void {
 		const path = this.backends[scope].path;
 		const detail = cause instanceof Error ? cause.message : String(cause);
-		const error = new Error(`Unable to ${operation} ${scope} settings${path ? ` (${path})` : ""}: ${detail}`, {
-			cause,
-		});
+		const location = path && !detail.includes(path) ? ` (${path})` : "";
+		const error = new Error(`Unable to ${operation} ${scope} settings${location}: ${detail}`, { cause });
 		this.errors.push({ scope, path, error });
-		if (operation === "save") this.writeFailures.push(error);
+		if (operation === "save") {
+			this.writeFailures.add(error);
+			for (const listener of this.saveErrorListeners) listener(error);
+		}
 	}
 
 	private enqueue(operation: "load" | "save", scope: SettingsScope, action: () => Promise<void>): void {
@@ -352,7 +355,12 @@ export class SettingsManager implements SettingsManagerContract {
 		if (current) return current;
 
 		const flush = tail.then(() => {
-			const failures = this.writeFailures.splice(0);
+			const failures = [...this.writeFailures];
+			if (failures.length) {
+				const remaining = this.errors.filter(({ error }) => !this.writeFailures.has(error));
+				this.errors.splice(0, this.errors.length, ...remaining);
+				this.writeFailures.clear();
+			}
 			if (failures.length === 1) throw failures[0];
 			if (failures.length) throw new AggregateError(failures, "Settings operations failed");
 		});
@@ -360,6 +368,11 @@ export class SettingsManager implements SettingsManagerContract {
 		const settled = () => this.flushes.delete(tail);
 		void flush.then(settled, settled);
 		return flush;
+	}
+
+	onSaveError(listener: (error: Error) => void): () => void {
+		this.saveErrorListeners.add(listener);
+		return () => this.saveErrorListeners.delete(listener);
 	}
 
 	drainErrors(): SettingsError[] {

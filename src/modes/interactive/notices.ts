@@ -32,9 +32,11 @@ export class Notices {
 		});
 	}
 
-	error(error: unknown): void {
-		if (error instanceof SessionBusyError) this.show(`Session is open in another process: ${error.path}`, "warning");
-		else this.show(errorText(error), "error");
+	error(error: unknown, options?: { restoredDraft: boolean }): void {
+		const suffix = options?.restoredDraft ? " (text back in editor)" : "";
+		if (error instanceof SessionBusyError)
+			this.show(`Session is open in another process: ${error.path}${suffix}`, "warning");
+		else this.show(errorText(error) + suffix, "error");
 	}
 
 	noModel(): void {

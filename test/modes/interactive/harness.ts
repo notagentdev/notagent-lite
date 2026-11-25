@@ -34,6 +34,14 @@ export class RecordingTerminal extends TestTerminal {
 	}
 }
 
+// A soft wrap replaces a space between words or splits a long word without adding a space.
+export function wrappedText(text: string): RegExp {
+	const escapeRegex = (character: string) => character.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const wrap = "\n +";
+	const words = text.split(" ").map((word) => [...word].map(escapeRegex).join(`(?:${wrap})?`));
+	return new RegExp(words.join(`(?: |${wrap})`));
+}
+
 export async function start(runtime: SessionRuntime, options: InteractiveModeOptions = {}, waitTimeoutMs?: number) {
 	const terminal = options.terminal instanceof RecordingTerminal ? options.terminal : new RecordingTerminal();
 	terminal.columns = 110;
@@ -61,6 +69,7 @@ export async function start(runtime: SessionRuntime, options: InteractiveModeOpt
 		closed,
 		screen,
 		see,
+		seeWrapped: (text: string) => see(wrappedText(text)),
 		async quit() {
 			terminal.key("\x15");
 			terminal.enter("/quit");

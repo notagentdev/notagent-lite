@@ -2,12 +2,14 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, expect, it, vi } from "vitest";
+import { parseArgs } from "../../src/cli/args.ts";
+import { getProjectTrust } from "../../src/cli/startup.ts";
 import { getAgentPaths, TrustStore } from "../../src/config/index.ts";
 import { SessionRuntime } from "../../src/core/index.ts";
-import type { ExtensionAPI } from "../../src/extensions/index.ts";
+import type { ExtensionAPI, ProjectTrustEventResult } from "../../src/extensions/index.ts";
 import * as modes from "../../src/modes/index.ts";
 import { DARK_THEME } from "../../src/ui/index.ts";
-import { start } from "../modes/interactive/harness.ts";
+import { start, wrappedText } from "../modes/interactive/harness.ts";
 import { fixture as baseFixture, capture, piped } from "./fixture.ts";
 
 afterEach(() => {
@@ -78,9 +80,9 @@ it("renders startup failures as warnings and quits successfully with malformed s
 	const result = f.launch(["-e", brokenExtension]);
 	const ui = await f.ready;
 	try {
-		expect(ui.screen()).toMatch(/Warning: Extension [^\n]*broken-extension\.ts/);
-		expect(ui.screen()).toMatch(/Warning: [^\n]*settings\.json/);
-		expect(ui.screen()).toContain("Cannot load the fixture extension");
+		await ui.seeWrapped(`Warning: Extension ${brokenExtension}: Cannot load the fixture extension`);
+		await ui.seeWrapped(`Warning: Unable to load global settings (${settings}):`);
+		expect(ui.screen().match(new RegExp(wrappedText(settings), "g"))).toHaveLength(1);
 	} finally {
 		await ui.quit();
 		f.stdin.destroy();
@@ -110,22 +112,124 @@ it("renders one startup warning for a missing configured package", async () => {
 	}
 });
 
-it("prints the cause when an actual settings write makes interactive cleanup fail", async () => {
+it("warns when a theme change cannot be saved and reports the cause once at exit", async () => {
 	const f = await interactiveFixture();
 	const settings = getAgentPaths(f.agentDir).settings;
+	const broken = '{"theme": oops';
+	await save(settings, broken);
 	const result = f.launch();
 	const ui = await f.ready;
 	try {
-		await save(settings, '{"theme": oops');
-		ui.terminal.enter("/theme light");
+		ui.terminal.enter("/theme");
+		await ui.see(/^ +Theme$/m);
+		ui.terminal.key("\x1b[B");
+		ui.terminal.key("\r");
+		await ui.seeWrapped(`Warning: Unable to save global settings (${settings}): Unexpected token 'o'`);
+		expect(ui.screen().match(/Unable to save global settings/g)).toHaveLength(1);
 		ui.terminal.enter("/quit");
 		expect(await result.done).toBe(1);
-		expect(result.stderr.text()).toContain(
-			`Interactive mode cleanup failed (Unable to save global settings (${settings})`,
-		);
+		const lines = result.stderr.text().trim().split("\n");
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain(`Unable to save global settings (${settings})`);
+		expect(lines[0]?.split(settings)).toHaveLength(2);
+		expect(lines[0]?.match(/Unexpected token 'o'/g)).toHaveLength(1);
+		expect(await readFile(settings, "utf8")).toBe(broken);
 	} finally {
 		f.stdin.destroy();
 	}
+});
+
+it.each(["saved", "undecided", "invocation"] as const)(
+	"runs the same inline factory once per generation with %s trust",
+	async (decision) => {
+		const f = await interactiveFixture();
+		await save(join(f.cwd, "AGENTS.md"), "Project context");
+		if (decision === "saved") await new TrustStore(f.agentDir).setProjectTrust(f.cwd, true);
+		const decide = vi.fn();
+		const started = vi.fn();
+		const factory = vi.fn((pi: ExtensionAPI) => {
+			pi.on("project_trust", (): ProjectTrustEventResult => {
+				decide();
+				return { trusted: decision === "undecided" ? "yes" : "undecided" };
+			});
+			pi.on("session_start", ({ reason }) => started(reason));
+		});
+		const result = f.launch(decision === "invocation" ? ["--trust"] : [], { extensionFactories: [factory] });
+		const ui = await f.ready;
+		try {
+			expect(factory).toHaveBeenCalledTimes(1);
+			expect(started.mock.calls).toEqual([["startup"]]);
+			ui.terminal.enter("/new");
+			await vi.waitFor(() => expect(started.mock.calls).toEqual([["startup"], ["new"]]));
+			expect(factory).toHaveBeenCalledTimes(2);
+			expect(decide).toHaveBeenCalledTimes(decision === "invocation" ? 0 : 2);
+		} finally {
+			await ui.quit();
+			expect(await result.done, result.stderr.text()).toBe(0);
+			f.stdin.destroy();
+		}
+	},
+);
+
+it("loads each extension once and reports a missing package once in undecided print mode", async () => {
+	const f = await fixture([fauxAssistantMessage("Print response")]);
+	await save(join(f.cwd, "AGENTS.md"), "Project context");
+	await save(getAgentPaths(f.agentDir).settings, '{"packages":["./missing-package"]}');
+	const started = vi.fn();
+	const factory = vi.fn((pi: ExtensionAPI) => {
+		pi.on("session_start", () => {
+			started();
+		});
+	});
+	const result = f.run([...f.baseArgs, "--offline", "--no-session", "-p", "hello"], {
+		extensionFactories: [factory],
+	});
+	expect(await result.done, result.stderr.text()).toBe(0);
+	expect(factory).toHaveBeenCalledTimes(1);
+	expect(started).toHaveBeenCalledTimes(1);
+	expect(result.stderr.text().match(/Configured package is missing/g)).toHaveLength(1);
+	expect(result.stdout.text()).toContain("Print response");
+});
+
+it.each(["throws", "aborts"] as const)("releases the bootstrap API when trust resolution %s", async (failure) => {
+	const f = await fixture();
+	await save(join(f.cwd, "AGENTS.md"), "Project context");
+	const controller = new AbortController();
+	const { signal } = controller;
+	const started = Promise.withResolvers<void>();
+	const reason = new Error("Trust interrupted");
+	const factory = vi.fn((pi: ExtensionAPI) => {
+		pi.on("project_trust", async (): Promise<ProjectTrustEventResult> => {
+			started.resolve();
+			if (failure === "aborts")
+				await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+			return { trusted: "undecided" };
+		});
+	});
+	const resolution = getProjectTrust(
+		f.cwd,
+		{
+			argv: [],
+			args: parseArgs([]),
+			cwd: f.cwd,
+			agentDir: f.agentDir,
+			env: process.env,
+			extensionFactories: [factory],
+			report: vi.fn(),
+			mode: "interactive",
+		},
+		signal,
+		undefined,
+		async () => {
+			throw reason;
+		},
+	);
+	await started.promise;
+	if (failure === "aborts") controller.abort(reason);
+	await expect(resolution).rejects.toBe(reason);
+	const api = factory.mock.calls[0]?.[0];
+	expect(api).toBeDefined();
+	expect(() => api?.registerCommand("stale", { handler: async () => undefined })).toThrow("stale");
 });
 
 const conventional: readonly { name: string; parts: readonly string[]; directory: boolean; contents?: string }[] = [
@@ -169,7 +273,7 @@ it.each(conventional)(
 			const ui = await f.ready;
 			await ui.see("Project-local resources skipped");
 			if (parts[0] === "AGENTS.md")
-				await ui.see(/AGENTS\.md: Skipped automatic\s+context because the project is untrusted/);
+				await ui.seeWrapped(`${path}: Skipped automatic context because the project is untrusted`);
 			expect(f.output.text().match(/Trust project resources/g)).toHaveLength(1);
 			await ui.quit();
 			expect(await result.done, result.stderr.text()).toBe(0);

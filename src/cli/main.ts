@@ -239,6 +239,7 @@ async function start({
 		getProjectTrust,
 		loadExtensionsFor,
 		loadSettings,
+		reportSettings,
 		selectedTools,
 		terminalTrustUI,
 	} = await import("./startup.ts");
@@ -251,16 +252,17 @@ async function start({
 	if (args.help || args.listModels !== undefined) {
 		if (!output) throw new Error("Model listing requires an output channel.");
 		const trust = await getProjectTrust(cwd, startup, signal);
-		const settings = await loadSettings(cwd, agentDir, trust.decision);
-		for (const { path, scope, error } of settings.drainErrors()) report(`${path ?? scope}: ${error.message}`);
-		const models = await createModels(startup, cwd, signal, configuredShell(startup, cwd, settings.getShellPath()));
+		const { settings, preloaded } = trust;
+		let models: Awaited<ReturnType<typeof createModels>> | undefined;
 		try {
+			reportSettings(settings, report);
+			models = await createModels(startup, cwd, signal, configuredShell(startup, cwd, settings.getShellPath()));
 			const extensions =
 				args.noExtensions &&
 				!args.extensions?.length &&
 				!startup.extensionFactories?.some((entry) => typeof entry === "function" || !entry.builtin)
 					? undefined
-					: await loadExtensionsFor(startup, cwd, settings, models, trust.extensionScope);
+					: await loadExtensionsFor(startup, cwd, settings, models, preloaded);
 			if (!extensions && !args.help) {
 				const diagnostics = parseArgs(argv, new Map()).diagnostics;
 				if (diagnostics.length) throw new Error(diagnostics.join("\n"));
@@ -276,7 +278,8 @@ async function start({
 			}
 			return 0;
 		} finally {
-			await models.close();
+			preloaded?.loader.invalidate();
+			await models?.close();
 		}
 	}
 
@@ -318,7 +321,7 @@ async function start({
 	// A resume picker can select a different workspace. Defer its trust decision until that cwd is known.
 	const resolveBeforeSelection = !args.session && !args.resume;
 	let trust = resolveBeforeSelection ? await resolveTrust(cwd, signal, reportStartupWarning, startupUI) : undefined;
-	let settings = await loadSettings(cwd, agentDir, trust ? trust.decision : (args.trust ?? null));
+	let settings = trust?.settings ?? (await loadSettings(cwd, agentDir, args.trust ?? null));
 	const session = await openSession(
 		args,
 		cwd,
@@ -326,8 +329,14 @@ async function start({
 		env.NOTAGENT_LITE_SESSION_DIR ?? settings.getSessionDir(),
 		pickerTerminal,
 		signal,
-	);
-	if (!session) return 0;
+	).catch((error: unknown) => {
+		trust?.preloaded?.loader.invalidate();
+		throw error;
+	});
+	if (!session) {
+		trust?.preloaded?.loader.invalidate();
+		return 0;
+	}
 
 	let dependencies: SessionDependencies | undefined;
 	let runtime: SessionRuntime | undefined;
@@ -339,15 +348,15 @@ async function start({
 		if (sessionCwd !== cwd && !(await stat(sessionCwd)).isDirectory())
 			throw new Error(`Session working directory is not a directory: ${sessionCwd}`);
 		if (sessionCwd !== cwd || !trust) {
+			trust?.preloaded?.loader.invalidate();
 			trust = await resolveTrust(sessionCwd, signal, reportStartupWarning, startupUI);
-			settings = await loadSettings(sessionCwd, agentDir, trust.decision);
+			settings = trust.settings;
 		}
 		signal.throwIfAborted();
 		const services = await buildServices({
 			...startup,
 			report: reportStartupWarning,
 			session,
-			settings,
 			trust,
 			signal,
 		});
@@ -428,12 +437,10 @@ async function start({
 				const warnings = new Set<string>();
 				const reportWarning = terminal ? (message: string) => warnings.add(message) : report;
 				const nextTrust = await resolveTrust(nextCwd, generationSignal, reportWarning, generationUI);
-				const nextSettings = await loadSettings(nextCwd, agentDir, nextTrust.decision);
 				const generation = await buildServices({
 					...startup,
 					report: reportWarning,
 					session: next,
-					settings: nextSettings,
 					trust: nextTrust,
 					signal: generationSignal,
 				});
@@ -443,7 +450,7 @@ async function start({
 							signal: generationSignal,
 						});
 					await selectedTools(parsed, generation.dependencies);
-					generationResources.set(nextSettings, {
+					generationResources.set(nextTrust.settings, {
 						hooks: generation.dependencies.hooks ?? [],
 						diagnostics: generation.hookDiagnostics,
 						warnings,
@@ -542,12 +549,13 @@ async function start({
 			if (runtime) {
 				if (!rpcOwnsRuntime) await runtime.dispose();
 			} else {
+				trust?.preloaded?.loader.invalidate();
 				dependencies?.extensions?.invalidate();
 				await Promise.all([session.close(), dependencies?.models.close()]);
 			}
 		} finally {
 			await settings.flush();
-			for (const { path, scope, error } of settings.drainErrors()) report(`${path ?? scope}: ${error.message}`);
+			reportSettings(settings, report);
 		}
 	}
 }

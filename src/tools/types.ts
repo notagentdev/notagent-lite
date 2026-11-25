@@ -37,6 +37,8 @@ export interface BashToolDetails {
 	descendantsMayBeRunning?: boolean;
 	terminationError?: string;
 	truncation?: TruncationResult;
+	/** Index of the text block that carries the model-facing truncation notice. */
+	truncationNoticeIndex?: number;
 	fullOutputPath?: string;
 	/** Why the full output could not be saved to a temp file, when it could not. */
 	fullOutputError?: string;

@@ -326,7 +326,7 @@ it("restores the original draft and clipboard attachment when a prompt hook deni
 	ui.terminal.key("\x16");
 	await ui.see("Image attached");
 	ui.terminal.enter("denied request");
-	await ui.see("Fixture hook denied the prompt");
+	await ui.see("Fixture hook denied the prompt (text back in editor)");
 	await ui.see(/\n❯ denied request\s*\n/);
 	expect(runtime.messages.some(({ role }) => role === "user")).toBe(false);
 	expect(faux.state.callCount).toBe(0);
@@ -434,3 +434,35 @@ it.each(["new", "resume"] as const)(
 		await ui.quit();
 	},
 );
+
+it("lists shared selection keys once and keeps dialog-specific hotkeys", async () => {
+	const { runtime } = await fixture();
+	const ui = await run(runtime);
+	ui.terminal.enter("/hotkeys");
+	await ui.see("Selection dialogs");
+	const screen = ui.screen();
+	for (const description of [
+		"Move selection up",
+		"Move selection down",
+		"Selection page up",
+		"Selection page down",
+		"Confirm selection",
+		"Cancel selection",
+	]) {
+		expect(screen.split(description)).toHaveLength(2);
+	}
+	expect(screen).toContain("Select model (/model)");
+	expect(screen).toContain("Switch between scoped and all models");
+	expect(screen).toContain("Switch between current directory and all sessions");
+	expect(screen).toContain("Session tree (/tree)");
+	await ui.quit();
+});
+
+it("says the refused prompt is back in the editor when no model is selected", async () => {
+	const { runtime } = await fixture([], { model: undefined });
+	const ui = await run(runtime);
+	ui.terminal.enter("unsent prompt");
+	await ui.see("Error: No model selected (text back in editor)");
+	await ui.see(/\n❯ unsent prompt\s*\n/);
+	await ui.quit();
+});

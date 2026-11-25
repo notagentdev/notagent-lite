@@ -2,7 +2,7 @@ import type { AuthEvent, AuthPrompt, AuthType } from "@earendil-works/pi-ai";
 import type { Component } from "@notagent-lite/tui";
 import type { SessionRuntime } from "../../core/index.ts";
 import type { ExtensionUIContext } from "../../extensions/index.ts";
-import { selectInitialModel } from "../../models/index.ts";
+import { defaultModelPerProvider, resolveModelScopeFromModels } from "../../models/index.ts";
 import {
 	createLoginSelector,
 	type DialogContext,
@@ -85,16 +85,25 @@ async function promptUser(host: AuthHost, dialog: LoginDialog, prompt: AuthPromp
 }
 
 async function completeLogin(runtime: SessionRuntime, provider: string, name: string): Promise<string> {
-	const success = `Logged in to ${name}.`;
+	const action = `Logged in to ${name}`;
+	const success = `${action}.`;
 	if (runtime.model) return success;
 
-	const available = runtime.modelRuntime.getAvailableSnapshot().filter((model) => model.provider === provider);
 	const settings = runtime.settingsManager;
-	const { model } = selectInitialModel(
-		{ defaultProvider: settings.getDefaultProvider(), defaultModelId: settings.getDefaultModel() },
-		available,
-	);
-	if (!model) return `${success} No models are available for this provider. Use /model to select a model.`;
+	const saved = settings.getDefaultProvider() === provider ? settings.getDefaultModel() : undefined;
+	const defaultModel =
+		saved ?? (Object.hasOwn(defaultModelPerProvider, provider) ? defaultModelPerProvider[provider] : undefined);
+	if (!defaultModel)
+		return `${action}, but no default model is configured for provider "${provider}". Use /model to select a model.`;
+	const available = runtime.modelRuntime.getAvailableSnapshot();
+	const patterns = settings.getEnabledModels() ?? [];
+	const scope = patterns.length ? resolveModelScopeFromModels(patterns, available).scopedModels : runtime.scopedModels;
+	const matchesDefault = (model: (typeof available)[number]) =>
+		model.provider === provider && model.id === defaultModel;
+	const scopeAllowsDefault = patterns.length || scope.length ? scope.some(({ model }) => matchesDefault(model)) : true;
+	const model = scopeAllowsDefault ? available.find(matchesDefault) : undefined;
+	if (!model)
+		return `${action}, but its default model "${defaultModel}" is not available. Use /model to select a model.`;
 	try {
 		await runtime.setModel(model, { persist: true });
 		return `${success} Selected ${model.provider}/${model.id}.`;

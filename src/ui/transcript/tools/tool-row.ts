@@ -39,7 +39,7 @@ function renderContextFoldTool(item: ToolItem, state: EntryState, ctx: RenderCon
 	const action = text("action");
 	const detail =
 		action === "fold"
-			? `fold ${text("from")} .. ${text("to")}`
+			? foldDetail(text("from"), text("to"))
 			: action === "unfold"
 				? `unfold ${text("fold_id")}`
 				: action === "search"
@@ -50,4 +50,11 @@ function renderContextFoldTool(item: ToolItem, state: EntryState, ctx: RenderCon
 		call: (width) => wrapRows(detail, width),
 		result: output === "" ? undefined : (width) => wrapRows(output, width),
 	});
+}
+
+function foldDetail(from: string, to: string): string {
+	if (from && to) return `fold ${from} .. ${to}`;
+	if (from) return `fold from ${from}`;
+	if (to) return `fold through ${to}`;
+	return "fold default range";
 }

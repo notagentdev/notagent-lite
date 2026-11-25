@@ -48,15 +48,19 @@ function timeoutSeconds(item: ToolItem, ctx: RenderContext): number | undefined 
 
 function outputRows(item: ToolItem, ctx: RenderContext, width: number): string[] {
 	const { theme } = ctx;
-	const text = resultText(item.result).trim();
-	const fallbackWarning = truncationWarning(item);
-	// The shell tool also includes the notice in its model-facing text.
-	const embeddedWarning = fallbackWarning
-		? /\n\n(\[Showing (?:lines \d+-\d+ of \d+|last [^\n]+ starting at line \d+)[^\n]*?\. (?:Full output: |Could not save the full output)[^\n]*\])$/.exec(
-				text,
-			)
-		: null;
-	const output = embeddedWarning ? text.slice(0, embeddedWarning.index) : text;
+	const { result } = item;
+	const details = result?.details;
+	const index =
+		typeof details === "object" && details !== null && "truncationNoticeIndex" in details
+			? details.truncationNoticeIndex
+			: undefined;
+	const notice = typeof index === "number" ? result?.content[index] : undefined;
+	const warning = notice?.type === "text" ? notice.text : truncationWarning(item);
+	const resultWithoutNotice =
+		result && notice?.type === "text"
+			? { ...result, content: result.content.filter((block) => block !== notice) }
+			: result;
+	const output = resultText(resultWithoutNotice).trim();
 	const visual =
 		output === "" ? [] : output.split("\n").flatMap((line) => wrapRows(theme.fg("toolOutput", line), width));
 	const rows: string[] = [];
@@ -67,7 +71,6 @@ function outputRows(item: ToolItem, ctx: RenderContext, width: number): string[]
 	} else {
 		appendRows(rows, visual);
 	}
-	const warning = embeddedWarning?.[1] ?? fallbackWarning;
 	if (warning !== undefined) appendRows(rows, wrapRows(theme.fg("warning", warning), width));
 	const timing = timingText(item, ctx.frame.now);
 	if (timing !== undefined) rows.push(theme.fg("muted", `(${timing})`));
@@ -88,9 +91,13 @@ function truncationWarning(item: ToolItem): string | undefined {
 	if (typeof details !== "object" || details === null) return undefined;
 	const truncation = "truncation" in details ? details.truncation : undefined;
 	if (!isTruncationInfo(truncation) || !truncation.truncated) return undefined;
+	// Finished shell results saved before notice blocks already include the notice in their text.
+	if (!item.partial && "content" in truncation && typeof truncation.content === "string") return undefined;
 	const parts: string[] = [];
 	const fullOutputPath = "fullOutputPath" in details ? details.fullOutputPath : undefined;
 	if (typeof fullOutputPath === "string") parts.push(`Full output: ${fullOutputPath}`);
+	const fullOutputError = "fullOutputError" in details ? details.fullOutputError : undefined;
+	if (typeof fullOutputError === "string") parts.push(`Could not save the full output: ${fullOutputError}`);
 	parts.push(
 		truncation.truncatedBy === "lines"
 			? `Truncated: showing ${truncation.outputLines} of ${truncation.totalLines} lines`

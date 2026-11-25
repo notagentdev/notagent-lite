@@ -12,8 +12,10 @@ import {
 	defineTool,
 	discoverAndLoadExtensions,
 	type ExtensionAPI,
+	emitProjectTrustEvent,
 	type InlineExtension,
 	loadExtensions,
+	preloadProjectTrustExtensions,
 	wrapRegisteredTools,
 } from "../../src/extensions/index.ts";
 import { type ModelRegistryContract, ModelRuntime } from "../../src/models/index.ts";
@@ -535,7 +537,7 @@ it("allows explicit built-ins when automatic discovery is disabled and skips the
 	expect((await bindHost(loaded, cwd)).getExtensionPaths()).toEqual([]);
 });
 
-it("shares extension imports within a trust transition and builds final registrations in discovery order", async () => {
+it("retains bootstrap factories and errors while giving project registrations their final precedence", async () => {
 	await temporary(async (directory) => {
 		const agentDir = join(directory, "agent");
 		const project = join(directory, "project");
@@ -547,6 +549,7 @@ it("shares extension imports within a trust transition and builds final registra
 			export default function (pi) {
 				pi.registerFlag("activation", { type: "string", default: String(++activations) });
 				pi.registerFlag("shared", { type: "string", default: "user" });
+				pi.on("project_trust", () => ({ trusted: pi.getFlag("shared") === "user" ? "yes" : "no" }));
 			}
 		`,
 		);
@@ -559,29 +562,40 @@ it("shares extension imports within a trust transition and builds final registra
 			}
 		`,
 		);
+		const failing = vi.fn(() => {
+			throw new Error("factory failed in bootstrap");
+		});
+		const scope = createExtensionLoadScope();
 		const options = {
 			cwd: project,
 			agentDir,
 			piAgentDir: join(directory, "pi-agent"),
 			codingAgentEntry,
-			scope: createExtensionLoadScope(),
-			trusted: true,
+			scope,
+			inlineExtensions: [failing],
 		};
-		const pre = await discoverAndLoadExtensions({ ...options, preTrust: true });
+		const discovery = scope.discover(options);
+		const bootstrap = await discovery.discover(false);
+		const pre = await preloadProjectTrustExtensions(bootstrap.entries, options, new AbortController().signal);
 		try {
-			expect(pre.errors).toEqual([]);
-			expect(pre.runtime.flagValues.get("activation")).toBe("1");
-			expect(pre.runtime.flagValues.get("shared")).toBe("user");
-		} finally {
-			pre.runtime.invalidate();
-		}
-		const final = await discoverAndLoadExtensions(options);
-		try {
-			expect(final.errors).toEqual([]);
-			expect(final.runtime.flagValues.get("activation")).toBe("2");
+			expect(pre.extensions.map(({ sourceInfo }) => sourceInfo.scope)).toEqual(["user"]);
+			const trust = await emitProjectTrustEvent(
+				pre,
+				{ type: "project_trust", cwd: project },
+				{ cwd: project, mode: "print", hasUI: false, ui: createNoopUI() },
+			);
+			expect(trust).toEqual({ result: { trusted: "yes" }, errors: [] });
+			const { entries } = await discovery.discover(true);
+			const final = await pre.load(entries);
+			expect(final.runtime).toBe(pre.runtime);
+			expect(final.extensions[1]).toBe(pre.extensions[0]);
+			expect(final.extensions.map(({ sourceInfo }) => sourceInfo.scope)).toEqual(["project", "user"]);
+			expect(final.runtime.flagValues.get("activation")).toBe("1");
 			expect(final.runtime.flagValues.get("shared")).toBe("project");
+			expect(final.errors.map(({ error }) => error)).toEqual(["factory failed in bootstrap"]);
+			expect(failing).toHaveBeenCalledOnce();
 		} finally {
-			final.runtime.invalidate();
+			pre.invalidate();
 		}
 	});
 });

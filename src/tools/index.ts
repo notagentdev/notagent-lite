@@ -32,7 +32,12 @@ export {
 export * from "./powershell.ts";
 export * from "./read.ts";
 export * from "./shell/index.ts";
-export type { ShellDefinition, ShellOperationsOptions, ShellToolOptions } from "./shell/tool.ts";
+export {
+	type ShellDefinition,
+	type ShellOperationsOptions,
+	ShellToolError,
+	type ShellToolOptions,
+} from "./shell/tool.ts";
 export type { BashExecutionResult, Tool, ToolDef, ToolName, ToolsOptions } from "./types.ts";
 export * from "./write.ts";
 

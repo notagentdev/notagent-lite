@@ -98,13 +98,13 @@ export function createInput(host: InputHost) {
 					.catch((error: unknown) => {
 						if (signal.aborted) return;
 						if (!accepted) restore([{ text: raw, images }]);
-						host.notices.error(error);
+						host.notices.error(error, { restoredDraft: !accepted });
 					})
 					.finally(host.changed);
 			} catch (error) {
 				if (signal.aborted) return;
 				restore([{ text: raw, images }]);
-				throw error;
+				host.notices.error(error, { restoredDraft: true });
 			}
 		};
 		preparation = preparation

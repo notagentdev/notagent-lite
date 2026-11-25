@@ -113,7 +113,7 @@ export async function runCompaction(
 		const summarized = {
 			...(override?.compaction ??
 				(await summarize(generation, model, preparation, reason, signal, customInstructions))),
-			tokensBefore,
+			tokensBefore: override?.compaction?.tokensBefore ?? tokensBefore,
 		};
 		const extensionUsage = override?.compaction?.usage;
 		if (extensionUsage)

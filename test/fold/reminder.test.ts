@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { foldableSteps, planFold, reminder } from "../../src/fold/index.ts";
 import {
@@ -55,6 +56,25 @@ describe("fold reminders", () => {
 		expect(planned.plan.data).toMatchObject({ firstEntryId: "a1", lastEntryId: "n1", steps: 3 });
 		addFold(log, "f1", planned.plan.data);
 		expect(foldableSteps(branchOf(log))).toEqual([]);
+	});
+
+	it("uses the exact notagent-lite reminder from the folding specification", async () => {
+		const spec = await readFile(new URL("../../docs/spec/context-folding.md", import.meta.url), "utf8");
+		const template =
+			/\*\*notagent-lite difference\.\*\* Reminder template\.\r?\n\r?\n```text\r?\n([^\r\n]+)\r?\n```/.exec(spec)?.[1];
+		const log = logWithSteps(3);
+		const text = due(log);
+		remind(log, "n1");
+		addStep(log, "a4", "fold call");
+		const mass = foldableSteps(branchOf(log)).reduce((total, step) => total + step.tokens, 0);
+		expect(template).toBeDefined();
+		expect(text).toBe(
+			template
+				?.replace("{count}", "3")
+				.replace("{mass}", String(mass))
+				.replace("{first}", "a1")
+				.replace("{last}", "a3"),
+		);
 	});
 
 	it("waits for a visible newest step before naming the range", () => {

@@ -1,6 +1,9 @@
+import { unlink } from "node:fs/promises";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Text } from "@notagent-lite/tui";
 import { describe, expect, it } from "vitest";
 import type { BashModeItem, ExploreEntry, ExploreItem } from "../../src/ui/transcript/items.ts";
+import { fixture } from "../core/fixture.ts";
 import { darkTheme, frame } from "./helpers.ts";
 import { renderAlone, textResult, tool } from "./transcript-helpers.ts";
 
@@ -111,17 +114,97 @@ describe("bash tool", () => {
 		);
 	});
 
-	it("renders the shell tool's truncation notice once", () => {
+	it("replays an older failed shell result with its embedded notice and exit status", () => {
 		const details = {
 			fullOutputPath: "/tmp/out.log",
-			truncation: { truncated: true, truncatedBy: "lines", outputLines: 1, totalLines: 3, maxBytes: 51200 },
+			truncation: {
+				content: "tail",
+				truncated: true,
+				truncatedBy: "lines",
+				outputLines: 1,
+				totalLines: 3,
+				maxBytes: 51200,
+			},
 		};
 		const notice = "[Showing lines 3-3 of 3. Full output: /tmp/out.log]";
-		const item = tool("bash", { command: "x" }, { result: textResult(`tail\n\n${notice}`, false, details) });
+		const item = tool(
+			"bash",
+			{ command: "x" },
+			{
+				status: "error",
+				result: textResult(`tail\n\n${notice}\n\nCommand exited with code 1`, true, details),
+			},
+		);
 		const screen = frame(renderAlone(item, 90)).join("\n");
 		expect(screen).toContain(notice);
+		expect(screen).toContain("Command exited with code 1");
 		expect(screen.match(/Full output:/g)).toHaveLength(1);
 	});
+
+	it("treats notice-shaped stdout as command output", () => {
+		const stdout = "[Showing lines 3-3 of 3. Full output: example]";
+		const notice = "[Showing lines 3-3 of 3. Full output: /tmp/out.log]";
+		const result = {
+			content: [
+				{ type: "text" as const, text: stdout },
+				{ type: "text" as const, text: notice },
+			],
+			details: { truncationNoticeIndex: 1 },
+			isError: false,
+		};
+		const rows = renderAlone(tool("bash", { command: "x" }, { result }), 90);
+		expect(rows[2]).toContain(theme.fg("toolOutput", stdout));
+		expect(rows[3]).toContain(theme.fg("warning", notice));
+	});
+
+	it.each([
+		{ name: "success", action: "", status: undefined },
+		{ name: "exit code 1", action: "process.exitCode = 1", status: "Command exited with code 1" },
+		{ name: "timeout", action: "setInterval(() => {}, 1000)", status: "Command timed out after 1 seconds" },
+		{ name: "abort", action: 'setInterval(() => process.stdout.write("row\\n"), 100)', status: "Command aborted" },
+	])(
+		"renders one truncation notice and preserves command status on $name",
+		async ({ name, action, status }) => {
+			const command = `process.stdout.write("row\\n".repeat(2500)); ${action}`;
+			const { runtime } = await fixture([
+				fauxAssistantMessage(fauxToolCall("bash", { command, ...(name === "timeout" ? { timeout: 1 } : {}) })),
+				fauxAssistantMessage("Done."),
+			]);
+			let path: string | undefined;
+			let abort: Promise<void> | undefined;
+			runtime.subscribe((event) => {
+				if (event.type !== "tool_execution_update") return;
+				const details = event.partialResult?.details;
+				if (typeof details?.fullOutputPath !== "string") return;
+				path = details.fullOutputPath;
+				if (name === "abort") abort ??= runtime.abort();
+			});
+			try {
+				await runtime.prompt("Run the command");
+				await abort;
+				const result = runtime.messages.find((message) => message.role === "toolResult");
+				if (!result) throw new Error("Missing journaled shell result");
+				const details = result.details;
+				if (
+					details &&
+					typeof details === "object" &&
+					"fullOutputPath" in details &&
+					typeof details.fullOutputPath === "string"
+				) {
+					path ??= details.fullOutputPath;
+				}
+				expect(details).toMatchObject({ fullOutputPath: expect.any(String), truncation: { truncated: true } });
+				if (name === "abort") expect(result.details).toMatchObject({ aborted: true });
+				const item = tool("bash", { command }, { status: status ? "error" : "success", result });
+				const screen = frame(renderAlone(item, 200)).join("\n");
+				expect(screen.match(/Full output:/g)).toHaveLength(1);
+				if (status) expect(screen).toContain(status);
+			} finally {
+				if (path) await unlink(path);
+			}
+		},
+		10000,
+	);
 
 	it("uses the call's own timeout, and shows only the elapsed time without one", () => {
 		const own = tool("bash", { command: "x", timeout: 90 }, { status: "running", startedAt: 0 });
@@ -413,6 +496,15 @@ describe("other tools", () => {
 			{ status: "success", result: textResult("Folded.") },
 		);
 		expect(frame(renderAlone(item, 60))).toEqual(["", "● Context_fold (fold s1 .. s4)", "  Folded."]);
+	});
+
+	it.each([
+		[{}, "fold default range"],
+		[{ from: "s1" }, "fold from s1"],
+		[{ to: "s4" }, "fold through s4"],
+	])("shows a fold with optional bounds as %j (%s)", (bounds, detail) => {
+		const item = tool("context_fold", { action: "fold", summary: "x", ...bounds });
+		expect(frame(renderAlone(item, 60))).toEqual(["", `● Context_fold (${detail})`]);
 	});
 
 	it("hoists the first output line of a tool without a definition and shows its arguments when expanded", () => {

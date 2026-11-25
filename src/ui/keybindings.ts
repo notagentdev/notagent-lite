@@ -256,23 +256,13 @@ const HOTKEY_GROUPS: readonly (readonly [title: string, actions: readonly string
 	["Sessions", ["app.session.new", "app.session.tree", "app.session.fork", "app.session.resume"]],
 	["Display", ["app.tools.expand", "app.thinking.toggle", "app.message.copy"]],
 	["Fullscreen display", fullscreenKeys],
-	["Select model (/model)", [...selectionKeys, "tui.input.tab", "app.models.save"]],
+	["Selection dialogs", selectionKeys],
+	["Select model (/model)", ["tui.input.tab", "app.models.save"]],
 	[
 		"Resume session (/resume)",
-		[
-			...selectionKeys,
-			"tui.input.tab",
-			"app.session.toggleSort",
-			"app.session.toggleNamedFilter",
-			"app.session.togglePath",
-		],
+		["tui.input.tab", "app.session.toggleSort", "app.session.toggleNamedFilter", "app.session.togglePath"],
 	],
-	["Session tree (/tree)", [...selectionKeys, ...treeKeys]],
-	["Thinking level (/thinking)", selectionKeys],
-	["Settings (/settings)", selectionKeys],
-	["Theme (/theme)", selectionKeys],
-	["Fork from message (/fork)", selectionKeys],
-	["Summarize branch?", selectionKeys],
+	["Session tree (/tree)", treeKeys],
 ];
 
 const HOTKEY_DESCRIPTIONS: Readonly<Record<string, string>> = {

@@ -198,6 +198,7 @@ it("reports a queued write failure to every concurrent flush caller", async () =
 		expect(manager.flush()).rejects.toThrow("global settings"),
 		expect(manager.flush()).rejects.toThrow("global settings"),
 	]);
+	expect(manager.drainErrors()).toEqual([]);
 	await manager.flush();
 });
 

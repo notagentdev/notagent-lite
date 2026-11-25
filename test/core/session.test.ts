@@ -228,6 +228,22 @@ it("uses the default reasoning level in a new session after starting without a m
 	expect(runtime.thinkingLevel).toBe("medium");
 });
 
+it("keeps the startup thinking level in new sessions and a stored level on resume", async () => {
+	const { runtime } = await fixture([], {
+		persist: true,
+		models: [{ id: "reasoning", reasoning: true }],
+		thinkingLevel: "high",
+	});
+	expect(runtime.thinkingLevel).toBe("high");
+	await runtime.setThinkingLevel("low");
+	await runtime.sessionManager.appendMessage({ role: "user", content: "Earlier session", timestamp: 1 });
+	const path = required(runtime.sessionFile);
+	expect(await runtime.newSession()).toEqual({ cancelled: false });
+	expect(runtime.thinkingLevel).toBe("high");
+	expect(await runtime.switchSession(path)).toEqual({ cancelled: false });
+	expect(runtime.thinkingLevel).toBe("low");
+});
+
 it("uses the restored model's saved level when the branch records no thinking level", async () => {
 	const { runtime, model, session } = await fixture([], {
 		persist: true,
@@ -243,7 +259,7 @@ it("uses the restored model's saved level when the branch records no thinking le
 	await session.appendMessage({ role: "user", content: "Earlier session", timestamp: 1 });
 	const path = required(runtime.sessionFile);
 	expect(await runtime.newSession()).toEqual({ cancelled: false });
-	expect(runtime.thinkingLevel).toBe("minimal");
+	expect(runtime.thinkingLevel).toBe("high");
 	expect(await runtime.switchSession(path)).toEqual({ cancelled: false });
 	expect(runtime.model?.id).toBe("restored");
 	expect(runtime.thinkingLevel).toBe("low");

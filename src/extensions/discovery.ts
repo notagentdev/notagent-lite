@@ -58,6 +58,10 @@ function missing(error: unknown): boolean {
 
 const extensions = new Set([".js", ".ts", ".mjs", ".cjs", ".mts", ".cts"]);
 const autoExtensions = new Set([".js", ".ts"]);
+export function extensionPathKey(path: string): string {
+	return process.platform === "win32" ? path.toLowerCase() : path;
+}
+
 const lexical = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 export function createExtensionDiscoveryPass() {
@@ -272,7 +276,7 @@ export function createExtensionDiscovery(options: ExtensionDiscoveryOptions, fs 
 				for (const path of result.paths) {
 					try {
 						const resolvedPath = await fs.canonical(path);
-						const key = process.platform === "win32" ? resolvedPath.toLowerCase() : resolvedPath;
+						const key = extensionPathKey(resolvedPath);
 						if (seen.has(key)) continue;
 						seen.add(key);
 						entries.push({ path, resolvedPath, sourceInfo: { ...candidate.sourceInfo, path } });

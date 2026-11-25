@@ -191,9 +191,7 @@ export class Generation {
 		const model = branchModel ?? (provider && id ? this.models.getModel(provider, id) : undefined);
 		const thinkingLevel = stored !== undefined && isThinkingLevel(stored) ? stored : undefined;
 		const sessionModel = selection ? { provider: selection.provider, id: selection.modelId } : model;
-		// The startup option belongs to the original selection, even when a replacement reuses its model.
-		const isStartModel =
-			this.session === this.options.session && model && initial?.provider === model.provider && initial.id === model.id;
+		const isStartModel = model && initial?.provider === model.provider && initial.id === model.id;
 		this.model = model;
 		this.thinking = effectiveThinkingLevel(model, {
 			explicit: isStartModel && thinkingLevel === undefined ? this.options.thinkingLevel : undefined,

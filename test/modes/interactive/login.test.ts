@@ -1,7 +1,12 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { fauxProvider } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { type Settings, SettingsManager } from "../../../src/config/index.ts";
+import { createSessionRuntime } from "../../../src/core/index.ts";
 import { defaultModelPerProvider } from "../../../src/models/index.ts";
+import { ResourceLoader } from "../../../src/resources/index.ts";
+import { SessionManager } from "../../../src/session/index.ts";
 import { fixture, required } from "../../core/fixture.ts";
 import { start } from "./harness.ts";
 import {
@@ -28,10 +33,20 @@ async function setup(
 	provider: ReturnType<typeof oauthFixture>["provider"],
 	browserStarted = true,
 	withoutModel = false,
+	initialSettings: Settings = { compaction: { enabled: false } },
 ) {
-	const { runtime, models, session, settings, model } = await fixture([], {
-		persist: true,
-		...(withoutModel ? { model: undefined } : {}),
+	const { cwd, models, model, shell } = await fixture();
+	const settingsPath = join(cwd, "settings.json");
+	await writeFile(settingsPath, JSON.stringify(initialSettings));
+	const settings = await SettingsManager.create(cwd, cwd);
+	const session = SessionManager.create(cwd, cwd);
+	const runtime = await createSessionRuntime({
+		session,
+		models,
+		shell,
+		settings,
+		resources: new ResourceLoader({ cwd, agentDir: cwd }),
+		model: withoutModel ? undefined : model,
 	});
 	models.registerProvider(provider);
 	await session.appendMessage({ role: "user", content: "Before login", timestamp: Date.now() });
@@ -41,7 +56,7 @@ async function setup(
 	const ui = await start(runtime, { openBrowser, copyText, signal: stop.signal }, loginWaitOptions.timeout);
 	closed = ui.closed;
 	ui.terminal.enter(`/login ${provider.id}`);
-	return { ui, models, runtime, settings, model, openBrowser, copyText };
+	return { ui, models, runtime, settings, settingsPath, model, openBrowser, copyText };
 }
 
 describe("interactive login", { timeout: loginTestTimeoutMs }, () => {
@@ -96,16 +111,63 @@ describe("interactive login", { timeout: loginTestTimeoutMs }, () => {
 		await ui.quit();
 	});
 
-	it("points to the model picker when a successful login has no models to select", async () => {
+	it("leaves the model and settings unchanged when the provider has models but no configured default", async () => {
 		const oauth = oauthFixture();
-		const provider = { ...oauth.provider, getModels: () => [], getAllModels: () => [] };
-		const { ui, runtime, settings } = await setup(provider, false, true);
+		const { ui, runtime, settingsPath } = await setup(oauth.provider, false, true);
+		const before = await readFile(settingsPath, "utf8");
 		await ui.see("paste the code or the full address");
 		ui.terminal.enter("fixture-code");
-		await ui.see(/No models are available for this provider\. Use \/model to select a model\./);
+		await ui.seeWrapped(
+			`no default model is configured for provider "${oauth.provider.id}". Use /model to select a model.`,
+		);
+		expect(runtime.model).toBeUndefined();
+		expect(ui.screen()).toContain("No model selected");
+		await ui.quit();
+		expect(await readFile(settingsPath, "utf8")).toBe(before);
+	});
+
+	it("points to the model picker when the provider default is unavailable", async () => {
+		const oauth = oauthFixture();
+		const provider = "anthropic";
+		const { provider: faux } = fauxProvider({ provider, models: [{ id: "first" }] });
+		const { ui, runtime, settings } = await setup(
+			{ ...faux, name: oauth.provider.name, auth: oauth.provider.auth },
+			false,
+			true,
+		);
+		await ui.see("paste the code or the full address");
+		ui.terminal.enter("fixture-code");
+		await ui.seeWrapped(
+			`its default model "${defaultModelPerProvider[provider]}" is not available. Use /model to select a model.`,
+		);
 		expect(runtime.model).toBeUndefined();
 		expect(settings.getDefaultModel()).toBeUndefined();
 		await ui.quit();
+	});
+
+	it.each([true, false])("honors the login model scope when it admits the saved default: %s", async (allowsDefault) => {
+		const oauth = oauthFixture();
+		const provider = oauth.provider.id;
+		const model = required(oauth.provider.getModels()[0]);
+		const settings = {
+			defaultProvider: provider,
+			defaultModel: model.id,
+			enabledModels: [allowsDefault ? `${provider}/${model.id}` : "another-provider/*"],
+		};
+		const { ui, runtime, settingsPath } = await setup(oauth.provider, false, true, settings);
+		expect(runtime.model).toBeUndefined();
+		expect(runtime.scopedModels).toEqual([]);
+		await ui.see("paste the code or the full address");
+		ui.terminal.enter("fixture-code");
+		if (allowsDefault) {
+			await ui.see(`Selected ${provider}/${model.id}.`);
+			expect(runtime.model).toMatchObject({ provider, id: model.id });
+		} else {
+			await ui.seeWrapped(`its default model "${model.id}" is not available. Use /model to select a model.`);
+			expect(runtime.model).toBeUndefined();
+		}
+		await ui.quit();
+		if (!allowsDefault) expect(await readFile(settingsPath, "utf8")).toBe(JSON.stringify(settings));
 	});
 
 	it("cancels on Escape, stores nothing and immediately reuses the same callback port", async () => {

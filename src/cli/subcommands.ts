@@ -52,7 +52,7 @@ export async function runSubcommand(argv: readonly string[], options: Subcommand
 		throw new Error(packageUsage);
 	if (local && !["install", "remove", "uninstall"].includes(command ?? "")) throw new Error(packageUsage);
 	const { PackageManager } = await import("../packages/index.ts");
-	const { configuredShell, createModels, getProjectTrust, loadSettings } = await import("./startup.ts");
+	const { configuredShell, createModels, getProjectTrust } = await import("./startup.ts");
 	const startup = {
 		args,
 		cwd,
@@ -66,7 +66,8 @@ export async function runSubcommand(argv: readonly string[], options: Subcommand
 		platform: options.platform,
 		shellDiscovery: options.shellDiscovery,
 	};
-	const settings = await loadSettings(cwd, agentDir, (await getProjectTrust(cwd, startup, signal)).decision);
+	const { settings, preloaded } = await getProjectTrust(cwd, startup, signal);
+	preloaded?.loader.invalidate();
 	const manager = new PackageManager({
 		cwd,
 		agentDir,
@@ -153,9 +154,7 @@ async function runAuth(
 		(interactiveAction && (!providerArg || args.model || args.provider))
 	)
 		throw new Error(authUsage);
-	const { configuredShell, createModels, getProjectTrust, loadExtensionsFor, loadSettings } = await import(
-		"./startup.ts"
-	);
+	const { configuredShell, createModels, getProjectTrust, loadExtensionsFor } = await import("./startup.ts");
 	const { resolveCliModel } = await import("../models/index.ts");
 	const { cwd, agentDir, env, signal, report, modelOptions, platform, shellDiscovery } = options;
 	const startup = {
@@ -171,11 +170,12 @@ async function runAuth(
 		platform,
 		shellDiscovery,
 	};
-	const trust = await getProjectTrust(cwd, startup, signal);
-	const settings = await loadSettings(cwd, agentDir, trust.decision);
-	const runtime = await createModels(startup, cwd, signal, configuredShell(startup, cwd, settings.getShellPath()));
+	const { settings, preloaded } = await getProjectTrust(cwd, startup, signal);
+	let models: Awaited<ReturnType<typeof createModels>> | undefined;
 	try {
-		const { loaded } = await loadExtensionsFor(startup, cwd, settings, runtime, trust.extensionScope);
+		const runtime = await createModels(startup, cwd, signal, configuredShell(startup, cwd, settings.getShellPath()));
+		models = runtime;
+		const { loaded } = await loadExtensionsFor(startup, cwd, settings, runtime, preloaded);
 		try {
 			const selection = args.model
 				? await resolveCliModel({ cliProvider: providerArg, cliModel: args.model, modelRuntime: runtime })
@@ -219,7 +219,8 @@ async function runAuth(
 			loaded.runtime.invalidate();
 		}
 	} finally {
-		await runtime.close();
+		preloaded?.loader.invalidate();
+		await models?.close();
 	}
 }
 

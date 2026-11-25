@@ -49,6 +49,17 @@ const outputSchema = Type.Object({
 type Details = BashToolDetails | undefined;
 type Definition = ToolDefinition<typeof parameters, Details>;
 type Execute = Definition["execute"];
+
+/** Direct callers receive a rejection, while the runtime can journal the captured output. */
+export class ShellToolError extends Error {
+	readonly result: Awaited<ReturnType<Execute>> & { details: BashToolDetails & { aborted?: true } };
+
+	constructor(text: string, result: ShellToolError["result"], cause?: unknown) {
+		super(text, { cause });
+		this.name = "ShellToolError";
+		this.result = result;
+	}
+}
 export type ShellDefinition = Omit<Definition, "execute"> & {
 	execute(
 		toolCallId: string,
@@ -173,10 +184,8 @@ function outputDetails(snapshot: OutputSnapshot): Details {
 	};
 }
 
-function formatOutput(snapshot: OutputSnapshot, emptyText: string): string {
-	const text = snapshot.content || emptyText;
+function truncationNotice(snapshot: OutputSnapshot): string {
 	const truncation = snapshot.truncation;
-	if (!truncation.truncated) return text;
 	const file = snapshot.fullOutputFile;
 	const location =
 		file?.kind === "saved"
@@ -187,7 +196,34 @@ function formatOutput(snapshot: OutputSnapshot, emptyText: string): string {
 	const shown = truncation.lastLinePartial
 		? `Showing last ${formatSize(truncation.outputBytes)} starting at line ${start}`
 		: `Showing lines ${start}-${truncation.totalLines} of ${truncation.totalLines}${limit}`;
-	return `${text}\n\n[${shown}. ${location}]`;
+	return `[${shown}. ${location}]`;
+}
+
+function shellOutput(snapshot: OutputSnapshot, text: string) {
+	const details = outputDetails(snapshot);
+	const content = [{ type: "text" as const, text }];
+	if (!details) return { content, details };
+	content.push({ type: "text", text: truncationNotice(snapshot) });
+	return { content, details: { ...details, truncationNoticeIndex: 1 } };
+}
+
+function shellFailure(
+	snapshot: OutputSnapshot,
+	output: string,
+	status: string,
+	options?: { cause?: unknown; aborted?: boolean },
+) {
+	const { content, details } = shellOutput(snapshot, withStatus(output, status));
+	const notice = content[1]?.text;
+	return new ShellToolError(
+		withStatus(notice ? withStatus(output, notice) : output, status),
+		{
+			content,
+			details: { ...details, ...(options?.aborted ? { aborted: true } : {}) },
+			isError: true,
+		},
+		options?.cause,
+	);
 }
 
 function metadata(name: ToolName, cwd: string, options: ShellToolOptions, backend?: ShellRunner) {
@@ -289,11 +325,12 @@ function define(
 			} catch (error) {
 				await output.finish();
 				emit();
-				const text = formatOutput(output.snapshot(), "");
-				if (error instanceof Error && error.message === "aborted")
-					throw new Error(withStatus(text, "Command aborted"), { cause: error.cause });
+				const snapshot = output.snapshot();
+				if (error instanceof Error && error.message === "aborted") {
+					throw shellFailure(snapshot, snapshot.content, "Command aborted", { cause: error.cause, aborted: true });
+				}
 				if (error instanceof Error && error.message.startsWith("timeout:")) {
-					throw new Error(withStatus(text, `Command timed out after ${error.message.slice(8)} seconds`), {
+					throw shellFailure(snapshot, snapshot.content, `Command timed out after ${error.message.slice(8)} seconds`, {
 						cause: error.cause,
 					});
 				}
@@ -303,7 +340,7 @@ function define(
 			emit();
 			const snapshot = output.snapshot();
 			const { exitCode, outputIncomplete, descendantsMayBeRunning, terminationError } = execution;
-			let text = formatOutput(snapshot, "(no output)");
+			let text = snapshot.content || "(no output)";
 			if (outputIncomplete) {
 				text = withStatus(
 					text,
@@ -311,13 +348,18 @@ function define(
 				);
 			}
 			if (terminationError) text = withStatus(text, `[Process cleanup failed: ${terminationError}]`);
-			const details = outputDetails(snapshot);
 			const cleanup = {
 				...(outputIncomplete ? { outputIncomplete } : {}),
 				...(descendantsMayBeRunning ? { descendantsMayBeRunning } : {}),
 				...(terminationError ? { terminationError } : {}),
 			};
-			if (exitCode === null) throw new Error(withStatus(text, "Command terminated without an exit code"));
+			if (exitCode === null) {
+				throw shellFailure(snapshot, text, "Command terminated without an exit code");
+			}
+			const { content, details } = shellOutput(
+				snapshot,
+				exitCode === 0 ? text : withStatus(text, `Command exited with code ${exitCode}`),
+			);
 
 			const full = output.readFullOutput();
 			const file = snapshot.fullOutputFile;
@@ -333,9 +375,7 @@ function define(
 				wall_time_seconds: Math.round((performance.now() - started) / 100) / 10,
 			};
 			return {
-				content: [
-					{ type: "text", text: exitCode === 0 ? text : withStatus(text, `Command exited with code ${exitCode}`) },
-				],
+				content,
 				details: details || Object.keys(cleanup).length ? { ...details, ...cleanup } : undefined,
 				structuredContent,
 				...(exitCode !== 0 ? { isError: true } : {}),

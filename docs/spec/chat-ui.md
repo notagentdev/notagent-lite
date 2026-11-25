@@ -798,6 +798,9 @@ custom message (`display: false`). The `context_fold` tool shows as an ordinary 
 (`na/core/tools/context_fold.rs:169-199`): header `● Context_fold (fold <from> .. <to>)`,
 `(unfold <id>)`, `(search <query>)`; result text (uncoloured) at column 2.
 
+**notagent-lite difference.** With both bounds omitted, the header is `● Context_fold (fold default range)`.
+With one bound, the call text is `(fold from <from>)` or `(fold through <to>)`.
+
 ### 4.14 Compaction in progress
 
 Shown **inside the transcript** (not in the status region): Spacer(1) + a compaction status
