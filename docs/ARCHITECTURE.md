@@ -9,6 +9,7 @@ organized around the findings in `docs/audit/`. It uses the following upstream c
 | Differential rendering | pi | `packages/tui`, a fork of `@earendil-works/pi-tui` 1.6.0 with the fixes in its `PATCHES.md` |
 | Plugin interface | pi | `src/extensions/types.ts` exposes the supported pi subset and notagent-lite contracts described in `COMPATIBILITY.md` |
 | Context folding, hook system, chat look | notagent | ported from the specifications in `docs/spec/` |
+| MCP client, code mode, tool search | pi | npm dependencies `@earendil-works/pi-mcp` and `@earendil-works/pi-codemode` 1.6.0, unchanged; pi's three built-in extensions are ported to our extension host as replaceable built-in extensions (`src/mcp`, `src/codemode`), with the rules of decision D9 |
 
 Message, tool and event types (`AgentMessage`, `AgentTool`, `AgentEvent`, `ThinkingLevel`, …) are imported
 as types from `@earendil-works/pi-agent-core` 1.6.0, so that they are literally the types pi extensions are
@@ -37,6 +38,8 @@ src/
   models/       model runtime on pi-ai: providers, custom providers, model resolution, thinking levels
   resources/    system prompt, context files, skills, prompt templates
   packages/     pi packages: install, remove, list, update; manifest resolution
+  mcp/          built-in MCP extension on pi-mcp: configuration, connections, tools, resources, OAuth, /mcp
+  codemode/     built-in code mode and tool search extensions on pi-codemode: scripts that call tools
   extensions/   pi extension host: API types, discovery, loader, runner
   core/         SessionRuntime: the single owner of a session's lifecycle
   modes/        print, json, rpc, interactive
@@ -56,7 +59,7 @@ modes
 ui
 core
 extensions
-fold   compaction   resources   models   packages
+fold   compaction   resources   models   packages   mcp   codemode
 agent   session   tools   hooks   config
 process   fs
 ```
@@ -162,6 +165,46 @@ Settings, credentials, trust and every file the tools write are replaced via wri
 the same directory. Cancellation is honoured up to the commit point; after it, the operation reports
 success.
 
+### D9 — MCP, code mode and tool search are taken over from pi (audits 05 and 06)
+
+Two MCP clients were audited with the same questions (`docs/audit/05-mcp-pi.md`,
+`docs/audit/06-mcp-notagent.md`). pi's covers more of the protocol (streamable HTTP with resumption,
+protocol versions up to 2025-11-25, complete OAuth, resources, progress, the common `mcpServers` file),
+works in every mode and exists as a TypeScript library; notagent's rests on a Rust SDK that cannot be taken
+along. pi's default way to offer MCP tools is code mode, so code mode and tool search come with it. The
+libraries are used unchanged, as the provider layer is; pi's three built-in extensions (`codemode`,
+`tool-search`, `mcp`) are ported to our extension host and stay replaceable built-in extensions, so a
+user's `mcp.json` and a pi extension behave as in pi. These rules bind the port where pi's own behaviour
+would break an earlier decision or repeat a defect the audit found:
+
+1. **Processes.** A stdio server is spawned by `src/process` as one owned tree and the library gets its
+   pipes; the library's own spawning is not used. Teardown is part of the generation's teardown (D4) and
+   bounded. The child gets the parent environment without the model providers' credential variables, plus
+   its configured `env`.
+2. **Tool list (D3).** What is declared to the model is decided from the configuration when a generation
+   starts, never from the moment a server happens to connect: `codemode` and `tool_search` are active from
+   the first request when an enabled server's exposure needs them; tools with `direct` exposure are declared
+   from a snapshot taken before the first request (the runtime waits until every such server has settled,
+   at most 10 s), sorted, and then frozen until the user asks for a change (`/mcp` actions, `/reload`, a new
+   session). A late server, a reconnect, a withdrawn tool or `tools/list_changed` is recorded and shown; a
+   call to a tool that is gone answers with an error. Tools reached through code mode or tool search are not
+   declared, so they may arrive at any time. The system prompt names servers from the configuration only;
+   text a server sends at connection time does not enter it.
+3. **Deadlines.** Every network step is bounded by the host, also the steps the library leaves open (the
+   whole start of a server including the acknowledged initialization, OAuth discovery and refresh). No
+   lock is held across I/O and nothing is done synchronously after startup.
+4. **Catalogue changes** are applied in order: overlapping refreshes of one server are coalesced and
+   published as one batch, and registering many tools does not rebuild the registry per tool.
+5. **Files.** `mcp.json` in the agent directory and in `.notagent-lite/` (a trust-gated resource), pi's
+   two files with lower precedence, servers registered by extensions. Configuration and credentials are
+   written atomically under a lock (D8).
+6. **Credentials.** A configured header or token is sent only to https or loopback. A login is started by
+   the user (`/mcp`, `notagent-lite mcp login`), never by the model.
+
+Defects of the unchanged libraries that the host cannot reach (request-scoped cancellation of a running
+HTTP response, limits per operation instead of per message) are known limits, listed in audit 05; a fork
+is the step to take if one of them matters in practice.
+
 ## Shared contracts
 
 - **Entries** — `src/session/types.ts`: pi's session entry types, verbatim.
@@ -173,6 +216,6 @@ success.
 
 ## What is deliberately not in the core
 
-MCP client, sub-agents, to-do lists, code mode, tool search, llama.cpp management, cache warming, HTML
-export, session sharing. The extension API members that concern them are real registries (for example
-`registerMcpServer`), so that an extension can supply the feature; the core does not.
+Sub-agents, to-do lists, llama.cpp management, cache warming, HTML
+export, session sharing. The extension API members that concern them are real registries, so that an
+extension can supply the feature; the core does not.
