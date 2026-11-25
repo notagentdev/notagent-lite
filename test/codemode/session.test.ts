@@ -1,0 +1,475 @@
+import { readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fauxAssistantMessage, fauxToolCall, getCurrentTools, type Message } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
+import { expect, it, vi } from "vitest";
+import codemode, { createCodemodeExtension, createToolSearchExtension } from "../../src/codemode/index.ts";
+import { CODEMODE_STORE_ENTRY_TYPE } from "../../src/codemode/tool.ts";
+import type { ExtensionAPI } from "../../src/extensions/index.ts";
+import { fixture, required, text } from "../core/fixture.ts";
+
+function call(code: string) {
+	return fauxAssistantMessage(fauxToolCall("codemode", { code }));
+}
+
+function result(messages: Message[], name = "codemode") {
+	const value = messages.findLast((message) => message.role === "toolResult" && message.toolName === name);
+	if (value?.role !== "toolResult") throw new Error(`Missing ${name} result`);
+	return value;
+}
+
+function requestTools(messages?: Message[]) {
+	return getCurrentTools(required(messages));
+}
+
+it("registers both extension tools inactive until requested", async () => {
+	const { runtime } = await fixture([], { extensions: [codemode, createToolSearchExtension()] });
+	expect(runtime.getAllTools().map(({ name }) => name)).toEqual(expect.arrayContaining(["codemode", "tool_search"]));
+	expect(runtime.getActiveTools()).not.toContain("codemode");
+	expect(runtime.getActiveTools()).not.toContain("tool_search");
+	runtime.setActiveTools(["codemode", "tool_search"]);
+	expect(runtime.getActiveTools()).toEqual(["codemode", "tool_search"]);
+});
+
+it("runs nested read and bash in parallel, reports structured outcomes, and sends only the script output", async () => {
+	const hooks: string[] = [];
+	const code = `
+		const [file, shell] = await Promise.all([
+			tools.read({path: "content.txt"}),
+			tools.bash({command: "console.log('private shell output'); process.exitCode = 3"}),
+		]);
+		return {matches: file.includes("private file output") && shell.output.includes("private shell output"), code: shell.exit_code};
+	`;
+	const { runtime, cwd, payloads } = await fixture([call(code), fauxAssistantMessage("done")], {
+		activeTools: ["read", "bash", "codemode"],
+		payload: true,
+		extensions: [
+			codemode,
+			(pi) => {
+				pi.on("tool_call", (event) => {
+					if (event.parentToolCallId) hooks.push(event.toolCallId);
+				});
+			},
+		],
+	});
+	await writeFile(join(cwd, "content.txt"), "private file output");
+	await runtime.prompt("go");
+	const messages = required(payloads[1]);
+	const output = result(messages);
+	expect(text(output)).toMatch(/\{"matches":true,"code":3\}$/);
+	expect(messages.filter((message) => message.role === "toolResult")).toEqual([output]);
+	expect(hooks).toEqual([`${output.toolCallId}/1`, `${output.toolCallId}/2`]);
+});
+
+it("validates nested calls, dispatches hooks, and uses replaced structured results", async () => {
+	const { runtime, payloads } = await fixture(
+		[
+			call(`
+			const good = await tools.stats({value: "x"});
+			const bad = await Promise.allSettled([tools.stats({}), tools.stats({value: "deny"})]);
+			return [good, ...bad.map(entry => entry.reason.message)];
+		`),
+			fauxAssistantMessage("done"),
+		],
+		{
+			activeTools: ["codemode"],
+			payload: true,
+			extensions: [
+				codemode,
+				(pi) => {
+					pi.registerTool({
+						name: "stats",
+						label: "Stats",
+						description: "Sample stats",
+						parameters: Type.Object({ value: Type.String() }),
+						outputSchema: Type.Object({ count: Type.Number() }),
+						async execute() {
+							return { content: [{ type: "text", text: "raw" }], details: {}, structuredContent: { count: 1 } };
+						},
+					});
+					pi.on("tool_call", (event) =>
+						"value" in event.input && event.input.value === "deny"
+							? { block: true, reason: "blocked by test" }
+							: undefined,
+					);
+					pi.on("tool_result", (event) =>
+						event.toolName === "stats" && !event.isError
+							? { content: [{ type: "text", text: "replaced" }], structuredContent: { count: 2 } }
+							: undefined,
+					);
+				},
+			],
+		},
+	);
+	await runtime.prompt("go");
+	const output = text(result(required(payloads[1])));
+	expect(output).toContain('{"count":2}');
+	expect(output).toMatch(/Validation failed.*stats/);
+	expect(output).toContain("blocked by test");
+});
+
+it("keeps declarations unchanged through late registrations and explicitly loads search matches", async () => {
+	let register: ExtensionAPI["registerTool"] | undefined;
+	const { runtime, payloads, faux } = await fixture([fauxAssistantMessage("first")], {
+		activeTools: ["codemode", "tool_search"],
+		payload: true,
+		extensions: [
+			codemode,
+			createToolSearchExtension(),
+			(pi) => {
+				register = pi.registerTool;
+			},
+		],
+	});
+	await runtime.prompt("baseline");
+	const tool = {
+		name: "lookup_ticket",
+		label: "Lookup",
+		description: "Find a ticket",
+		exposure: "codemode" as const,
+		namespace: { name: "tickets", description: "Live server metadata" },
+		parameters: Type.Object({}),
+		async execute() {
+			return { content: [{ type: "text" as const, text: "found" }], details: {} };
+		},
+	};
+	required(register)(tool);
+	required(register)({ ...tool, name: "late_public", exposure: "direct", namespace: undefined });
+	required(register)({ ...tool, name: "find_case", exposure: "deferred", namespace: { name: "cases" } });
+	faux.setResponses([
+		call(
+			'return [await tools.lookup_ticket({}), (await describeNamespace("tickets")).name, (await searchTools("ticket", { namespace: "tickets" }))[0].name]',
+		),
+		fauxAssistantMessage(fauxToolCall("tool_search", { query: "lookup_ticket", limit: 1 })),
+		fauxAssistantMessage(fauxToolCall("lookup_ticket", {})),
+		fauxAssistantMessage("done"),
+	]);
+	await runtime.prompt("search");
+	const start = requestTools(payloads[0]);
+	expect(requestTools(payloads[1])).toEqual(start);
+	expect(requestTools(payloads[2])).toEqual(start);
+	expect(text(result(required(payloads[2])))).toContain('["found","tickets","lookup_ticket"]');
+	expect(requestTools(payloads[3]).filter(({ name }) => name !== "lookup_ticket")).toEqual(start);
+	expect(text(result(required(payloads[4]), "lookup_ticket"))).toBe("found");
+
+	required(register)({ ...tool, exposure: "hidden" });
+	faux.setResponses([fauxAssistantMessage(fauxToolCall("lookup_ticket", {})), fauxAssistantMessage("done")]);
+	await runtime.prompt("try withdrawn");
+	expect(requestTools(payloads[5])).toEqual(requestTools(payloads[3]));
+	expect(result(required(payloads[6]), "lookup_ticket").isError).toBe(true);
+});
+
+it("gates guessed direct calls in only mode and keeps bytes stable when a hidden tool is deactivated", async () => {
+	let disable: (() => void) | undefined;
+	const { runtime, payloads, faux } = await fixture(
+		[
+			fauxAssistantMessage(fauxToolCall("probe", {})),
+			call("return await tools.probe({})"),
+			fauxAssistantMessage("done"),
+		],
+		{
+			settings: { codemode: { mode: "only" }, defaultTools: ["codemode"] },
+			payload: true,
+			extensions: [
+				codemode,
+				(pi) => {
+					pi.registerTool({
+						name: "probe",
+						label: "Probe",
+						description: "Direct probe",
+						parameters: Type.Object({}),
+						async execute() {
+							return { content: [{ type: "text", text: "nested only" }], details: {} };
+						},
+					});
+					disable = () => pi.setActiveTools(pi.getActiveTools().filter((name) => name !== "probe"));
+				},
+			],
+		},
+	);
+	await runtime.prompt("try probe");
+	const initial = required(payloads[0])[0];
+	expect(requestTools(payloads[0]).map(({ name }) => name)).toEqual(["codemode"]);
+	expect(requestTools(payloads[0])[0]?.description).toContain("### `probe`");
+	expect(result(required(payloads[1]), "probe").isError).toBe(true);
+	expect(text(result(required(payloads[2])))).toContain("nested only");
+	required(disable)();
+	faux.setResponses([call("return ALL_TOOLS"), fauxAssistantMessage("done")]);
+	await runtime.prompt("verify deactivation");
+	expect(required(payloads[3])[0]).toEqual(initial);
+	expect(text(result(required(payloads[4])))).not.toContain("probe");
+});
+
+it("keeps invalid codemode arguments from poisoning the next provider request", async () => {
+	const { runtime, payloads, session } = await fixture(
+		[fauxAssistantMessage(fauxToolCall("codemode", { "": "" })), call("return 42"), fauxAssistantMessage("done")],
+		{ activeTools: ["codemode"], extensions: [codemode], payload: true },
+	);
+	await runtime.prompt("try an invalid call and recover");
+	const messages = required(payloads[1]);
+	const malformed = messages.find((item) => item.role === "assistant");
+	expect(malformed?.content).toContainEqual(expect.objectContaining({ type: "toolCall", arguments: { code: "" } }));
+	expect(text(result(messages))).toMatch(/code.*(missing|required)/i);
+	expect(text(result(required(payloads[2])))).toMatch(/42$/);
+	const journaled = session.getBranch().find((entry) => entry.type === "message" && entry.message.role === "assistant");
+	expect(journaled).toMatchObject({ message: { content: [expect.objectContaining({ arguments: { "": "" } })] } });
+});
+
+it("persists successful store writes on the branch, discards failed writes, and applies deletes", async () => {
+	const { runtime, payloads, session } = await fixture(
+		[
+			call('store("x", 3); return load("x")'),
+			call('store("x", 4); text(load("x")); throw new Error("stop")'),
+			call('text(load("x")); store("x", undefined);'),
+			call('return load("x") === undefined'),
+			fauxAssistantMessage("done"),
+		],
+		{ activeTools: ["codemode"], extensions: [codemode], payload: true },
+	);
+	await runtime.prompt("store");
+	expect(text(result(required(payloads[1])))).toMatch(/3$/);
+	expect(text(result(required(payloads[2])))).toMatch(/4[\s\S]*Script error:[\s\S]*stop/);
+	expect(text(result(required(payloads[3])))).toMatch(/3$/);
+	expect(text(result(required(payloads[4])))).toMatch(/true$/);
+	expect(
+		session.getBranch().filter((entry) => entry.type === "custom" && entry.customType === CODEMODE_STORE_ENTRY_TYPE),
+	).toHaveLength(2);
+});
+
+it("marks text items, places console output last, and spills output that exceeds the budget", async () => {
+	const { runtime, payloads } = await fixture(
+		[
+			call('text("one"); console.info("log"); text({"two":2}); return "three"'),
+			call('// @options: {"max_output_tokens": 3}\nreturn "BEFORE" + "x".repeat(100) + "AFTER"'),
+			fauxAssistantMessage("done"),
+		],
+		{ activeTools: ["codemode"], extensions: [codemode], payload: true },
+	);
+	await runtime.prompt("go");
+	const formatted = text(result(required(payloads[1])));
+	expect(formatted).toMatch(
+		/==> text 1\/3 <==\none[\s\S]*==> text 2\/3 <==\n\{"two":2\}[\s\S]*==> text 3\/3 <==\nthree[\s\S]*<console_output>\nlog\n<\/console_output>/,
+	);
+	const clipped = text(result(required(payloads[2])));
+	const saved = required(/\[Full output: (.+?) \(read with offset\/limit\)\]/.exec(clipped)?.[1]);
+	try {
+		expect(clipped).toMatch(/BEFORE…\d+ tokens truncated…xAFTER/);
+		expect(await readFile(saved, "utf8")).toBe(`BEFORE${"x".repeat(100)}AFTER`);
+	} finally {
+		await rm(saved, { force: true });
+	}
+});
+
+it("applies the configured inline budget and makes omitted guidelines discoverable", async () => {
+	const { runtime, payloads } = await fixture(
+		[call('return await describeTool("sample")'), fauxAssistantMessage("done")],
+		{
+			activeTools: ["codemode"],
+			payload: true,
+			settings: { codemode: { inlineBudget: 0 } },
+			extensions: [
+				createCodemodeExtension({ models: false }),
+				(pi) => {
+					pi.registerTool({
+						name: "sample",
+						label: "Sample",
+						description: "Sample",
+						exposure: "codemode",
+						promptGuidelines: ["Use the sample for diagnostics."],
+						parameters: Type.Object({}),
+						async execute() {
+							return { content: [], details: {} };
+						},
+					});
+				},
+			],
+		},
+	);
+	await runtime.prompt("go");
+	expect(requestTools(payloads[0])[0]?.description).not.toMatch(/### `sample`|models\./);
+	expect(text(result(required(payloads[1])))).toContain("Use the sample for diagnostics.");
+});
+
+it("cancels an unawaited nested tool and waits for its cleanup before settling", async () => {
+	const closed = vi.fn();
+	const { runtime, payloads } = await fixture(
+		[call('tools.wait({}); return "finished"'), fauxAssistantMessage("done")],
+		{
+			activeTools: ["codemode"],
+			payload: true,
+			extensions: [
+				codemode,
+				(pi) => {
+					pi.registerTool({
+						name: "wait",
+						label: "Wait",
+						description: "Wait for abort",
+						exposure: "codemode",
+						parameters: Type.Object({}),
+						async execute(...[, , signal]) {
+							if (!signal) throw new Error("Missing signal");
+							await new Promise<void>((resolve) => {
+								if (signal.aborted) resolve();
+								else signal.addEventListener("abort", () => resolve(), { once: true });
+							});
+							closed();
+							return { content: [], details: {} };
+						},
+					});
+				},
+			],
+		},
+	);
+	await runtime.prompt("go");
+	expect(text(result(required(payloads[1])))).toMatch(/finished$/);
+	expect(closed).toHaveBeenCalledTimes(1);
+});
+
+it("lets a script declare local variables named tools and console", async () => {
+	const { runtime, payloads } = await fixture(
+		[
+			call('const tools = await searchTools("read"); const console = 3; return tools.length + console;'),
+			fauxAssistantMessage("done"),
+		],
+		{ activeTools: ["read", "codemode"], extensions: [codemode], payload: true },
+	);
+	await runtime.prompt("shadow globals");
+	expect(text(result(required(payloads[1])))).toMatch(/4$/);
+});
+
+it("restores store values and tool search selections on their branch", async () => {
+	const { runtime, payloads, faux, session } = await fixture(
+		[
+			call('store("branch", "first")'),
+			fauxAssistantMessage(fauxToolCall("tool_search", { query: "branch_tool" })),
+			fauxAssistantMessage("first branch"),
+		],
+		{
+			activeTools: ["codemode", "tool_search"],
+			payload: true,
+			extensions: [
+				codemode,
+				createToolSearchExtension(),
+				(pi) => {
+					pi.registerTool({
+						name: "branch_tool",
+						label: "Branch tool",
+						description: "Branch tool",
+						exposure: "deferred",
+						parameters: Type.Object({}),
+						async execute() {
+							return { content: [], details: {} };
+						},
+					});
+				},
+			],
+		},
+	);
+	await runtime.prompt("first path");
+	const firstLeaf = required(session.getLeafId());
+	const firstUser = required(
+		session.getBranch().find((entry) => entry.type === "message" && entry.message.role === "user"),
+	);
+	expect(runtime.getActiveTools()).toContain("branch_tool");
+	await runtime.navigateTree(firstUser.id);
+	await vi.waitFor(() => expect(runtime.getActiveTools()).not.toContain("branch_tool"));
+	faux.setResponses([call('return load("branch") === undefined'), fauxAssistantMessage("second branch")]);
+	await runtime.prompt("second path");
+	expect(text(result(required(payloads[4])))).toMatch(/true$/);
+	await runtime.navigateTree(firstLeaf);
+	await vi.waitFor(() => expect(runtime.getActiveTools()).toContain("branch_tool"));
+	faux.setResponses([call('return load("branch")'), fauxAssistantMessage("done")]);
+	await runtime.prompt("first path again");
+	expect(text(result(required(payloads[6])))).toMatch(/first$/);
+});
+
+it("rejects misplaced options before running the script and continues with later valid input", async () => {
+	const { runtime, payloads } = await fixture(
+		[
+			call('text("must not run");\n// @options: {"timeout_ms": 50}'),
+			call("return 'ready'"),
+			fauxAssistantMessage("done"),
+		],
+		{ activeTools: ["codemode"], extensions: [codemode], payload: true },
+	);
+	await runtime.prompt("go");
+	expect(result(required(payloads[1])).isError).toBe(true);
+	expect(text(result(required(payloads[1])))).toContain("must be the first line");
+	expect(text(result(required(payloads[1])))).not.toContain("must not run");
+	expect(text(result(required(payloads[2])))).toMatch(/ready$/);
+});
+
+it("accounts for nested tool usage on the outer code mode result", async () => {
+	const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.001 };
+	const { runtime, payloads } = await fixture(
+		[call("await tools.meter({}); return await tools.meter({})"), fauxAssistantMessage("done")],
+		{
+			activeTools: ["codemode"],
+			payload: true,
+			extensions: [
+				codemode,
+				(pi) =>
+					pi.registerTool({
+						name: "meter",
+						label: "Meter",
+						description: "Reports usage",
+						exposure: "codemode",
+						parameters: Type.Object({}),
+						async execute() {
+							return {
+								content: [{ type: "text", text: "measured" }],
+								details: {},
+								usage: { input: 2, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 3, cost },
+							};
+						},
+					}),
+			],
+		},
+	);
+	await runtime.prompt("go");
+	expect(result(required(payloads[1])).usage).toMatchObject({
+		input: 4,
+		output: 2,
+		totalTokens: 6,
+		cost: { total: 0.002 },
+	});
+});
+
+it("summarizes declared structured unions and follows local schema references", async () => {
+	const { runtime, payloads } = await fixture([fauxAssistantMessage("done")], {
+		activeTools: ["codemode"],
+		payload: true,
+		extensions: [
+			codemode,
+			(pi) =>
+				pi.registerTool({
+					name: "variant",
+					label: "Variant",
+					description: "Read a variant",
+					parameters: Type.Object({}),
+					outputSchema: {
+						oneOf: [{ $ref: "#/$defs/started" }, { $ref: "#/$defs/stopped" }],
+						$defs: {
+							started: {
+								type: "object",
+								properties: { action: { const: "start" }, id: { type: "string" } },
+								required: ["action", "id"],
+							},
+							stopped: {
+								type: "object",
+								properties: { action: { const: "stop" }, note: { type: "string" } },
+								required: ["action"],
+							},
+						},
+					},
+					async execute() {
+						return { content: [], details: {} };
+					},
+				}),
+		],
+	});
+	await runtime.prompt("go");
+	expect(requestTools(payloads[0]).find(({ name }) => name === "variant")?.description).toContain(
+		'resolves to `{ action: "start", id } | { action: "stop", note? }`.',
+	);
+});

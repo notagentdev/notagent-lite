@@ -17,6 +17,9 @@ several parts over from it:
 - The example extensions under `test/extensions/fixtures/pi-examples` are copies
   of pi's examples, used as a compatibility test corpus.
 - The provider layer is the unmodified npm package `@earendil-works/pi-ai`.
+- `src/codemode` ports pi's built-in code mode and tool search extensions.
+  The sandbox uses the unmodified MIT-licensed npm package
+  `@earendil-works/pi-codemode` 1.6.0, which depends on `quickjs-wasi` 3.6.2.
 
     pi
     Copyright (c) 2025 Mario Zechner

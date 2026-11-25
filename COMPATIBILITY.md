@@ -192,7 +192,10 @@ supply their own `renderCall` and `renderResult`, or use the
 
 ## Extension API and events
 
-A CLI flag can be read with `getFlag()` after `registerFlag()`, including during the factory.
+A CLI flag can be read with `getFlag()` after `registerFlag()`. Reads during a factory or
+`project_trust` are provisional. An extension loaded after the trust decision can take precedence
+and change the default or the type used to parse an explicit CLI value. Read the flag in
+`session_start` when initialization depends on the final CLI value or winning default.
 Extension `exec(command, args, options)` spawns the executable directly with its argument list.
 The binary’s print, JSON and RPC worker reserves stdout for mode output and sends JavaScript,
 native descriptor 1, and inherited child stdout to stderr. The embedded output channel redirects
@@ -245,3 +248,29 @@ The upstream `gondolin` example imports `@earendil-works/gondolin`, an
 external runtime dependency absent from this workspace. Its coding-agent
 value imports are available. The `subagent` fixture loads and registers its
 tool. Running that upstream tool also requires an external `pi` command.
+
+## Code mode and tool search
+
+The two extensions register inactive. A generation selects their activation with its configured tools
+and enabled MCP exposures. Code mode snapshots its inline local declarations and budget when
+activated. Namespaced and deferred tools are discovered at execution time, so late tool lists,
+namespace descriptions, server instructions, and tool availability do not change the code mode
+description. Script discovery returns the live catalogue. `searchTools()` returns compact descriptions
+and `describeTool()` shows the full declaration.
+
+In `codemode.mode: "only"`, direct tools remain callable by scripts while selected, and direct
+model calls are rejected. Deactivation changes script availability while preserving the published
+prefix. Inline descriptions are snapshots, so use script discovery to check current availability.
+
+`tool_search` explicitly adds matching declarations to the next model request. That changes the
+request's tool set and can require a new cache prefix. Search loads are journaled on the active
+branch and restored for available tools while tool search is selected. A loaded declaration stays
+stable through refreshes while selected. When the backing tool is unavailable or its input schema
+changes, its direct call returns an error. Tools that arrive after startup registration require
+explicit selection. Explicit tool-set changes or a new generation can change the published tool set.
+
+Malformed code mode arguments are kept in the journal with their validation result. Provider
+requests replay a schema-shaped argument object with the same call ID so an invalid call does
+not prevent the next request. Code mode runs on the unchanged `@earendil-works/pi-codemode`
+1.6.0 package. The worker limit uses `NOTAGENT_LITE_CODEMODE_MAX_WORKERS`, with
+`PI_CODEMODE_MAX_WORKERS` accepted for compatibility.

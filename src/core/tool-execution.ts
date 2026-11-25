@@ -1,10 +1,9 @@
-import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { AgentTool, AgentToolCall, AgentToolCallOutcome } from "@earendil-works/pi-agent-core";
-import { validateToolArguments } from "@earendil-works/pi-ai";
+import { type Usage, validateToolArguments } from "@earendil-works/pi-ai";
 import type { AfterToolContext, RunHost } from "../agent/index.ts";
 import type { ExecuteToolOptions, ToolCallEvent, ToolResultEvent } from "../extensions/index.ts";
-import { ShellToolError } from "../tools/index.ts";
+import { combineUsage, ShellToolError } from "../tools/index.ts";
 import type { Generation } from "./generation.ts";
 import { awaitPolicy } from "./policy.ts";
 import { errorText } from "./retry.ts";
@@ -94,11 +93,11 @@ function failure(error: unknown): Result {
 export async function nestedTool(
 	generation: Generation,
 	parent: string,
+	toolCallId: string,
 	name: string,
 	args: unknown,
 	options: ExecuteToolOptions,
 ): Promise<AgentToolCallOutcome> {
-	const toolCallId = randomUUID();
 	const toolCall: AgentToolCall = {
 		type: "toolCall",
 		id: toolCallId,
@@ -119,6 +118,8 @@ export async function nestedTool(
 		signal.throwIfAborted();
 		const tool = generation.catalog.getCallable(name);
 		if (!tool) throw new Error(`Tool ${name} is not callable`);
+		if (typeof args !== "object" || args === null || Array.isArray(args))
+			throw new Error(`Tool ${name} arguments must be an object`);
 		const input = validateToolArguments(tool, {
 			...toolCall,
 			arguments: (tool.prepareArguments?.(toolCall.arguments) ?? toolCall.arguments) as AgentToolCall["arguments"],
@@ -148,7 +149,10 @@ export async function nestedTool(
 			}
 			if (!signal.aborted) {
 				const changed = await afterTool(generation, toolCall, input, result, signal, parent);
-				if (changed) result = { ...result, ...changed };
+				if (changed) {
+					result = { ...result, ...changed, content: changed.content ?? result.content };
+					if (changed.content !== undefined && !("structuredContent" in changed)) delete result.structuredContent;
+				}
 			}
 		}
 	} catch (error) {
@@ -167,28 +171,38 @@ export function toolHooks(generation: Generation): Pick<RunHost, "beforeToolCall
 	};
 }
 
+interface NestedWork {
+	pending: Set<Promise<AgentToolCallOutcome>>;
+	count: number;
+	signal?: AbortSignal;
+	usage?: Usage;
+}
+
 export class ToolWork {
-	private readonly children = new Map<string, Set<Promise<AgentToolCallOutcome>>>();
+	private readonly children = new Map<string, NestedWork>();
 
 	wrap(tool: AgentTool): AgentTool {
 		return {
 			...tool,
 			execute: async (id, ...args) => {
 				if (this.children.has(id)) throw new Error(`Tool call ID ${id} is already active`);
-				const pending = new Set<Promise<AgentToolCallOutcome>>();
-				this.children.set(id, pending);
+				const work: NestedWork = { pending: new Set(), count: 0, signal: args[1] };
+				this.children.set(id, work);
+				let result: Result;
 				try {
-					return await tool.execute(id, ...args);
+					result = await tool.execute(id, ...args);
 				} catch (error) {
-					if (error instanceof ShellToolError) return error.result;
-					throw error;
+					if (!(error instanceof ShellToolError)) throw error;
+					result = error.result;
 				} finally {
 					try {
-						while (pending.size) await Promise.allSettled(pending);
+						while (work.pending.size) await Promise.allSettled(work.pending);
 					} finally {
 						this.children.delete(id);
 					}
 				}
+				if (!work.usage) return result;
+				return { ...result, usage: result.usage ? combineUsage(result.usage, work.usage) : work.usage };
 			},
 		};
 	}
@@ -196,12 +210,19 @@ export class ToolWork {
 	nested(generation: Generation, parent: string, name: string, args: unknown, options: ExecuteToolOptions) {
 		const children = this.children.get(parent);
 		if (!children) throw new Error("Nested tool calls require an active parent tool call");
-		const result = nestedTool(generation, parent, name, args, options);
-		children.add(result);
+		const signal =
+			options.signal && children.signal
+				? AbortSignal.any([options.signal, children.signal])
+				: (options.signal ?? children.signal);
+		const result = nestedTool(generation, parent, `${parent}/${++children.count}`, name, args, { ...options, signal });
+		children.pending.add(result);
 		const release = () => {
-			children.delete(result);
+			children.pending.delete(result);
 		};
-		void result.then(release, release);
+		void result.then(({ result: { usage } }) => {
+			if (usage) children.usage = children.usage ? combineUsage(children.usage, usage) : usage;
+			release();
+		}, release);
 		return result;
 	}
 }

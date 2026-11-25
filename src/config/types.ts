@@ -90,7 +90,16 @@ export type PackageSource =
 			themes?: string[];
 	  };
 
+export type CodemodeMode = "on" | "only";
+
+export interface CodemodeSettings {
+	mode?: CodemodeMode;
+	inlineBudget?: number;
+}
+
 export interface Settings {
+	codemode?: CodemodeSettings;
+
 	/** JSON Schema reference. */
 	$schema?: string;
 	defaultProvider?: string;
@@ -296,6 +305,8 @@ export type SessionShareDestination = "auto" | "gist" | "radius";
 export interface SettingsManager {
 	/** A copy of the effective settings: global and project settings merged, with overrides. */
 	getSettings(): Settings;
+
+	getCodemodeSettings(): Required<CodemodeSettings>;
 
 	getGlobalSettings(): Settings;
 

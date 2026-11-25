@@ -538,7 +538,8 @@ export interface ToolRenderContext<TState = any, TArgs = any> extends Keybinding
  * - `deferred`: like `codemode`, but codemode tools do not list it; tool search can find it.
  * - `hidden`: registered but unreachable. Activating it has no effect.
  *
- * `direct` and `model-only` tools are activated when they are registered; the others are not.
+ * `direct` and `model-only` tools registered at startup are activated by default.
+ * Tools that arrive later require explicit activation to keep the request prefix stable.
  * The active tool set (`getActiveTools`/`setActiveTools`) is the set declared to the model.
  */
 export type ToolExposure = "direct" | "model-only" | "codemode" | "deferred" | "hidden";
@@ -652,7 +653,7 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	annotations?: ToolAnnotations;
 
 	/**
-	 * Whether registering the tool activates it. Default: `true` for `direct` and `model-only` tools;
+	 * Whether startup registration activates it. Default: `true` for `direct` and `model-only` tools;
 	 * other exposures are never activated on registration. A tool with `defaultActive: false` is
 	 * activated by naming it in `--tools` or the `defaultTools` setting, or with `setActiveTools()`.
 	 */
@@ -1656,7 +1657,12 @@ export interface ExtensionAPI {
 			  },
 	): void;
 
-	/** Get the value after registration, including explicit argv values during the factory. */
+	/**
+	 * Get the value after registration. Factory reads and reads during project_trust use the
+	 * declarations available in that phase. A higher-priority extension loaded later can change
+	 * the winning default or how an argv value is parsed. Read in session_start to initialize
+	 * from the final CLI value or winning default.
+	 */
 	getFlag(name: string): boolean | string | undefined;
 
 	// =========================================================================
@@ -2423,7 +2429,7 @@ interface McpHttpServerFields extends McpServerFields {
 
 /**
  * - `codemode`: tools are callable from codemode scripts but neither declared to the model nor
- *   listed in the codemode description, which lists only the server's namespace. Scripts find them
+ *   listed in the codemode description. Scripts find them
  *   with `searchTools()`. `codemode-deferred` is accepted as an alias.
  * - `deferred`: not declared to the model until the `tool_search` tool loads them; the model then
  *   calls them directly. Does not need codemode.

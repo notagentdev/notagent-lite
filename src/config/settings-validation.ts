@@ -99,6 +99,7 @@ const fields = {
 	images: shape({ autoResize: boolean, blockImages: boolean }),
 	enabledModels: strings,
 	defaultTools: strings,
+	codemode: shape({ mode: oneOf("on", "only"), inlineBudget: tokenCount }),
 	doubleEscapeAction: oneOf("fork", "tree", "none"),
 	treeFilterMode: oneOf("default", "no-tools", "user-only", "labeled-only", "all"),
 	thinkingBudgets: shape({ minimal: number, low: number, medium: number, high: number }),

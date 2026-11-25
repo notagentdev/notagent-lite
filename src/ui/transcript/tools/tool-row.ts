@@ -3,6 +3,7 @@ import type { RenderContext } from "../context.ts";
 import type { EntryState } from "../entry-state.ts";
 import type { ToolItem } from "../items.ts";
 import { renderBashTool } from "./bash-tool.ts";
+import { renderCodemodeTool } from "./codemode-tool.ts";
 import { renderEditTool } from "./edit-tool.ts";
 import { renderGenericTool } from "./generic-tool.ts";
 import { resultText, stringArg, wrapRows } from "./parts.ts";
@@ -22,6 +23,8 @@ export function renderToolRow(item: ToolItem, state: EntryState, ctx: RenderCont
 		case "bash":
 		case "powershell":
 			return renderBashTool(item, state, ctx);
+		case "codemode":
+			return renderCodemodeTool(item, state, ctx);
 		case "write":
 			return renderWriteTool(item, state, ctx);
 		case "edit":

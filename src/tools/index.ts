@@ -17,12 +17,15 @@ export { createMutationCoordinator, type MutationCoordinator, withFileMutationQu
 export { resolveSearchBackend, type SearchBackend, type SearchDiscoveryOptions } from "./fs/ripgrep.ts";
 export * from "./grep.ts";
 export * from "./ls.ts";
+export { writeOutputFile } from "./output/files.ts";
 export {
 	DEFAULT_MAX_BYTES,
 	DEFAULT_MAX_LINES,
 	formatSize,
 	OutputAccumulator,
 	type OutputStream,
+	sliceHead,
+	sliceTail,
 	type TruncationOptions,
 	type TruncationResult,
 	truncateHead,
@@ -39,6 +42,7 @@ export {
 	type ShellToolOptions,
 } from "./shell/tool.ts";
 export type { BashExecutionResult, Tool, ToolDef, ToolName, ToolsOptions } from "./types.ts";
+export { combineUsage } from "./usage.ts";
 export * from "./write.ts";
 
 type BackendSelection = Pick<ShellRunner, "dialect">;

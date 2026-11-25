@@ -314,6 +314,10 @@ export class SettingsManager implements SettingsManagerContract {
 		return structuredClone(this.settings);
 	}
 
+	getCodemodeSettings(): Required<NonNullable<Settings["codemode"]>> {
+		return { mode: this.settings.codemode?.mode ?? "on", inlineBudget: this.settings.codemode?.inlineBudget ?? 3000 };
+	}
+
 	getGlobalSettings(): Settings {
 		return structuredClone(this.scopeSettings("global"));
 	}

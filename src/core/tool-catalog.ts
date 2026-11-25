@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { Tool } from "@earendil-works/pi-ai";
 import {
@@ -46,11 +47,14 @@ function info({ registration: { definition, sourceInfo } }: CatalogEntry): ToolI
 export class ToolCatalog {
 	private entries = new Map<string, CatalogEntry>();
 	private requested: Set<string>;
-	private known = new Set<string>();
+	private initialized = false;
+	// Explicit discovery and namespace snapshots retain declared metadata through disconnects.
+	private readonly discoveryDeclarations = new Map<string, CatalogEntry>();
 	declarations: Tool[] = [];
 	active: string[] = [];
 	callable: AgentTool[] = [];
 	hidden: string[] = [];
+	private hiddenNames = new Set<string>();
 	snippets: Record<string, string> = {};
 	guidelines: Record<string, string[]> = {};
 	private callableByName = new Map<string, AgentTool>();
@@ -119,17 +123,22 @@ export class ToolCatalog {
 						},
 			);
 		}
-		for (const { definition } of [...extensions, ...this.custom]) {
-			const exposure = definition.exposure ?? "direct";
-			if (
-				definition.name !== this.fold.definition.name &&
-				!this.known.has(definition.name) &&
-				definition.defaultActive !== false &&
-				(exposure === "direct" || exposure === "model-only")
-			)
-				this.requested.add(definition.name);
+		if (!this.initialized) {
+			for (const { definition } of [...extensions, ...this.custom]) {
+				const exposure = definition.exposure ?? "direct";
+				if (
+					definition.name !== this.fold.definition.name &&
+					definition.defaultActive !== false &&
+					(exposure === "direct" || exposure === "model-only")
+				) {
+					this.requested.add(definition.name);
+				}
+			}
+			for (const name of this.requested) {
+				if (!entries.has(name) && name !== this.fold.definition.name) this.requested.delete(name);
+			}
+			this.initialized = true;
 		}
-		this.known = new Set(entries.keys());
 		this.entries = entries;
 		this.prepare();
 	}
@@ -139,17 +148,15 @@ export class ToolCatalog {
 			names.filter((name) => {
 				if (name === this.fold.definition.name) return true;
 				const definition = this.getDefinition(name);
-				return (
-					definition &&
-					(definition.exposure === undefined ||
-						definition.exposure === "direct" ||
-						definition.exposure === "model-only")
-				);
+				return (definition !== undefined && definition.exposure !== "hidden") || this.discoveryDeclarations.has(name);
 			}),
 		);
 		if (requested.size === this.requested.size && [...requested].every((name) => this.requested.has(name)))
 			return false;
 		this.requested = requested;
+		for (const name of this.discoveryDeclarations.keys()) {
+			if (!requested.has(name)) this.discoveryDeclarations.delete(name);
+		}
 		this.prepare();
 		return true;
 	}
@@ -165,16 +172,31 @@ export class ToolCatalog {
 	}
 	resolve(name: string): AgentTool | undefined {
 		const entry = this.entries.get(name);
-		const exposure = entry?.registration.definition.exposure ?? "direct";
-		return exposure === "direct" || exposure === "model-only" ? entry?.tool : undefined;
+		if (!entry || !this.requested.has(name) || this.hiddenNames.has(name)) return undefined;
+		if (entry.registration.definition.exposure === "hidden") return undefined;
+		const published = this.discoveryDeclarations.get(name);
+		if (published && !isDeepStrictEqual(published.tool.parameters, entry.tool.parameters)) return undefined;
+		return entry.tool;
 	}
 
 	private prepare(): void {
 		const entries = [...this.entries.values()];
 		const exposure = (name: string) => this.getDefinition(name)?.exposure ?? "direct";
-		const declared = entries.filter(
-			({ tool }) => this.requested.has(tool.name) && ["direct", "model-only"].includes(exposure(tool.name)),
-		);
+		const declared = entries.flatMap((entry) => {
+			const name = entry.tool.name;
+			if (!this.requested.has(name)) return [];
+			const published = this.discoveryDeclarations.get(name);
+			if (published) return [published];
+			const kind = exposure(name);
+			if (kind === "hidden") return [];
+			if (kind === "codemode" || kind === "deferred" || entry.registration.definition.namespace) {
+				this.discoveryDeclarations.set(name, entry);
+			}
+			return [entry];
+		});
+		for (const [name, entry] of this.discoveryDeclarations) {
+			if (!this.entries.has(name)) declared.push(entry);
+		}
 		this.active = declared.map(({ tool }) => tool.name);
 		this.callable = entries.flatMap(({ tool }) => {
 			const kind = exposure(tool.name);
@@ -187,7 +209,10 @@ export class ToolCatalog {
 			declared: declared.map(({ tool }) => tool),
 			callable: this.callable,
 			registered: entries.map(({ tool }) => tool),
-			getExposure: exposure,
+			getExposure: (name) => {
+				const published = this.discoveryDeclarations.get(name);
+				return published ? (published.registration.definition.exposure ?? "direct") : exposure(name);
+			},
 			getNamespace: (name) => this.getDefinition(name)?.namespace,
 			getPromptGuidelines: (name) => this.getDefinition(name)?.promptGuidelines ?? [],
 		};
@@ -205,6 +230,7 @@ export class ToolCatalog {
 				this.runner.emitError({ extensionPath: sourceInfo.path, event: "prepare_loadout", error: String(error) });
 			}
 		}
+		this.hiddenNames = hidden;
 		this.hidden = [...hidden];
 		this.declarations = declared.flatMap(({ tool: { name, description, parameters, constrainedSampling } }) =>
 			hidden.has(name)

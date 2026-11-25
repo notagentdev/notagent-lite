@@ -43,7 +43,10 @@ export function bindExtensionActions(runtime: SessionRuntime, generation: Genera
 		),
 		getActiveTools: () => generation.catalog.active.slice(),
 		getAllTools: () => generation.catalog.getAll(),
-		getSettings: () => generation.settings.getSettings(),
+		getSettings: () => ({
+			...generation.settings.getSettings(),
+			codemode: generation.settings.getCodemodeSettings(),
+		}),
 		setActiveTools: guarded((names) => runtime.setActiveTools(names)),
 		refreshTools: () => generation.markToolsDirty(),
 		getCommands: () => [
