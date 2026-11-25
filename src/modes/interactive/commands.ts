@@ -1,0 +1,383 @@
+import { homedir } from "node:os";
+import type { Component } from "@better-pi/tui";
+import type { SessionRuntime } from "../../core/index.ts";
+import type { ExtensionUIContext } from "../../extensions/index.ts";
+import type { HookDeclaration } from "../../hooks/index.ts";
+import { getResourceCommands } from "../../resources/index.ts";
+import { SessionManager } from "../../session/index.ts";
+import {
+	type ChatCommand,
+	createThemeSelector,
+	createThinkingSelector,
+	createUserMessageSelector,
+	type DialogContext,
+	InputDialog,
+	type ModelOption,
+	ModelSelector,
+	SessionSelector,
+	SettingsSelector,
+	TreeSelector,
+} from "../../ui/index.ts";
+import { authCommands } from "./login.ts";
+import type { Notices } from "./notices.ts";
+import { messageText } from "./transcript-feed.ts";
+
+interface CommandHost {
+	runtime: SessionRuntime;
+	context(): DialogContext;
+	choose<T>(factory: (done: (value?: T) => void) => Component, signal?: AbortSignal): Promise<T | undefined>;
+	ui: ExtensionUIContext;
+	notices: Notices;
+	sync(): void;
+	replay(): void;
+	refreshSession(): Promise<void>;
+	reload(): Promise<void>;
+	quit(): void;
+	copy(): Promise<void>;
+	hooks(): readonly HookDeclaration[] | undefined;
+	previewTheme(name: string): void;
+	toggleThinking(hide: boolean): void;
+	signal: AbortSignal;
+}
+
+interface Command {
+	description: string;
+	run(args: string): void | Promise<void>;
+}
+
+export function createCommands(host: CommandHost) {
+	const { runtime, choose, ui, notices } = host;
+	const setModel = async (selected: ModelOption, persist = false) => {
+		const model = runtime.modelRuntime.getModel(selected.provider, selected.id);
+		if (!model) throw new Error(`Unknown model ${selected.provider}/${selected.id}`);
+		await runtime.setModel(model, { persist });
+	};
+	const model = async (query: string) => {
+		const available = await runtime.modelRuntime.getAvailable(undefined, { signal: host.signal });
+		const exact =
+			available.find(({ provider, id }) => `${provider}/${id}` === query) ??
+			(available.filter(({ id }) => id === query).length === 1 ? available.find(({ id }) => id === query) : undefined);
+		if (exact) return setModel(exact);
+		const choice = await choose<ModelOption>(
+			(done) =>
+				new ModelSelector(host.context(), {
+					current: runtime.model,
+					models: available,
+					scopedModels: runtime.scopedModels.map(({ model }) => model),
+					initialQuery: query,
+					onSelect: done,
+					onCancel: () => done(),
+					onSaveDefault: (selected) => {
+						void setModel(selected, true).then(host.sync, (error) => notices.error(error));
+					},
+				}),
+		);
+		if (choice) await setModel(choice);
+	};
+
+	const thinking = async (args: string) => {
+		const levels = runtime.getAvailableThinkingLevels();
+		const value = args
+			? levels.find((level) => level === args)
+			: await choose<(typeof levels)[number]>((done) =>
+					createThinkingSelector(host.context(), {
+						levels,
+						current: runtime.thinkingLevel,
+						onSelect: done,
+						onCancel: () => done(),
+					}),
+				);
+		if (value) await runtime.setThinkingLevel(value);
+		else if (args) throw new Error(`Unsupported thinking level: ${args}`);
+	};
+
+	const resume = async () => {
+		const session = runtime.sessionManager;
+		const cwd = session.getCwd();
+		const dir = session.getSessionDir() || undefined;
+		const [currentSessions, allSessions] = await Promise.all([
+			SessionManager.list(cwd, dir, undefined, host.signal),
+			session.usesDefaultSessionDir()
+				? SessionManager.listAll(undefined, host.signal)
+				: dir
+					? SessionManager.listAll(dir, undefined, host.signal)
+					: Promise.resolve([]),
+		]);
+		const selected = await choose<string>(
+			(done) =>
+				new SessionSelector(host.context(), {
+					currentSessions,
+					allSessions,
+					currentSessionPath: runtime.sessionFile,
+					now: Date.now(),
+					homeDir: homedir(),
+					onSelect: (session) => done(session.path),
+					onCancel: () => done(),
+				}),
+		);
+		if (!selected) return;
+		const result = await runtime.switchSession(selected);
+		if (!result.cancelled) await host.refreshSession();
+	};
+
+	const fork = async () => {
+		const messages = runtime.sessionManager
+			.getBranch()
+			.flatMap((entry) =>
+				entry.type === "message" && entry.message.role === "user"
+					? [{ entryId: entry.id, text: messageText(entry.message.content) }]
+					: [],
+			);
+		if (!messages.length) return notices.show("No user messages to fork from.");
+		const id = await choose<string>((done) =>
+			createUserMessageSelector(host.context(), {
+				messages,
+				onSelect: done,
+				onCancel: () => done(),
+			}),
+		);
+		if (!id) return;
+		const result = await runtime.fork(id);
+		if (result.cancelled) return;
+		await host.refreshSession();
+		if (result.editorText !== undefined) ui.setEditorText(result.editorText);
+	};
+
+	const tree = async () => {
+		const session = runtime.sessionManager;
+		const roots = session.getTree();
+		if (!roots.length) return notices.show("The session tree is empty.");
+		const id = await choose<string>((done) => {
+			const selector = new TreeSelector(host.context(), {
+				roots,
+				currentLeafId: session.getLeafId(),
+				homeDir: homedir(),
+				initialFilter: runtime.settingsManager.getTreeFilterMode(),
+				onSelect: done,
+				onCancel: () => done(),
+				onEditLabel(entry, label) {
+					const edit = async () => {
+						const value = await choose<string>(
+							(finish) =>
+								new InputDialog(host.context(), {
+									title: "Edit tree label",
+									initialValue: label,
+									onDone: finish,
+								}),
+						);
+						if (value === undefined || runtime.sessionManager !== session) return;
+						const clean = value.trim() || undefined;
+						const id = await session.appendLabelChange(entry, clean);
+						selector.setLabel(entry, clean, session.getEntry(id)?.timestamp);
+					};
+					void edit()
+						.catch((error: unknown) => notices.error(error))
+						.finally(host.sync);
+				},
+			});
+			return selector;
+		});
+		if (!id) return;
+		const result = await runtime.navigateTree(id);
+		if (result.cancelled) return;
+		host.replay();
+		if (result.editorText !== undefined) ui.setEditorText(result.editorText);
+	};
+
+	const name = async (args: string) => {
+		const value =
+			args ||
+			(await choose<string>(
+				(done) =>
+					new InputDialog(host.context(), {
+						title: "Session name",
+						initialValue: runtime.sessionName,
+						onDone: done,
+					}),
+			));
+		if (value !== undefined) {
+			await runtime.setSessionName(value);
+			notices.show(value.trim() ? `Session named ${value.trim()}.` : "Session name cleared.");
+		}
+	};
+
+	const session = () => {
+		const stats = runtime.getSessionStats();
+		const { tokens, cacheHitRate } = stats;
+		notices.show(
+			[
+				`Session ${stats.sessionId}${runtime.sessionName ? ` (${runtime.sessionName})` : ""}`,
+				stats.sessionFile ?? "In-memory session",
+				`${stats.userMessages} user, ${stats.assistantMessages} assistant, ${stats.toolCalls} tool calls, ${stats.toolResults} tool results`,
+				`Tokens: ${tokens.input} input, ${tokens.output} output, ${tokens.cacheRead} cache read, ${tokens.cacheWrite} cache write, ${tokens.total} total`,
+				`Cache hit rate: ${cacheHitRate === null ? "unavailable" : `${(100 * cacheHitRate).toFixed(1)}%`} · Cost: $${stats.cost.toFixed(3)}`,
+			].join("\n"),
+		);
+	};
+
+	const settings = async () => {
+		const manager = runtime.settingsManager;
+		await choose<never>(
+			(done) =>
+				new SettingsSelector(host.context(), {
+					settings: [
+						{ kind: "boolean", id: "compaction", label: "Automatic compaction", value: runtime.autoCompactionEnabled },
+						{ kind: "boolean", id: "retry", label: "Automatic retry", value: runtime.autoRetryEnabled },
+						{ kind: "boolean", id: "thinking", label: "Hide thinking blocks", value: manager.getHideThinkingBlock() },
+						{
+							kind: "enum",
+							id: "steering",
+							label: "Steering mode",
+							value: runtime.steeringMode,
+							values: ["one-at-a-time", "all"],
+						},
+						{
+							kind: "enum",
+							id: "followUp",
+							label: "Follow-up mode",
+							value: runtime.followUpMode,
+							values: ["one-at-a-time", "all"],
+						},
+						{
+							kind: "enum",
+							id: "tui",
+							label: "Terminal mode on next launch",
+							value: manager.getSettings().tuiMode ?? "regular",
+							values: ["regular", "fullscreen"],
+						},
+					],
+					onChange(id, value) {
+						switch (id) {
+							case "compaction":
+								runtime.setAutoCompactionEnabled(value === true);
+								break;
+							case "retry":
+								runtime.setAutoRetryEnabled(value === true);
+								break;
+							case "thinking":
+								host.toggleThinking(value === true);
+								break;
+							case "steering":
+								runtime.setSteeringMode(value === "all" ? "all" : "one-at-a-time");
+								break;
+							case "followUp":
+								runtime.setFollowUpMode(value === "all" ? "all" : "one-at-a-time");
+								break;
+							case "tui":
+								manager.setTuiMode(value === "fullscreen" ? "fullscreen" : "regular");
+								break;
+						}
+						host.sync();
+					},
+					onClose: () => done(),
+				}),
+		);
+	};
+
+	const theme = async (args: string) => {
+		const original = ui.theme;
+		const choice =
+			args ||
+			(await choose<string>((done) =>
+				createThemeSelector(host.context(), {
+					themes: ui.getAllThemes().map(({ name }) => name),
+					current: original.name ?? "",
+					onPreview: host.previewTheme,
+					onSelect: done,
+					onCancel: () => done(),
+				}),
+			));
+		const result = ui.setTheme(choice || original);
+		if (!result.success) throw new Error(result.error);
+	};
+
+	const auth = authCommands(host);
+	const definitions = new Map<string, Command>(
+		Object.entries({
+			model: { description: "Select a model", run: model },
+			thinking: { description: "Set the thinking level", run: thinking },
+			new: {
+				description: "Start a new session",
+				run: async () => {
+					const result = await runtime.newSession();
+					if (!result.cancelled) await host.refreshSession();
+				},
+			},
+			resume: { description: "Resume a session", run: resume },
+			fork: { description: "Fork before an earlier prompt", run: fork },
+			tree: { description: "Navigate the session tree", run: tree },
+			compact: {
+				description: "Compact context, optionally with instructions",
+				run: async (args: string) => {
+					await runtime.compact(args || undefined);
+				},
+			},
+			name: { description: "Name the session", run: name },
+			session: { description: "Show session statistics", run: session },
+			settings: { description: "Open settings", run: settings },
+			theme: { description: "Select a theme", run: theme },
+			login: { description: "Add provider credentials", run: auth.login },
+			logout: { description: "Remove stored provider credentials", run: auth.logout },
+			hooks: { description: "Show loaded hooks and recent faults", run: () => notices.hooks(host.hooks()) },
+			reload: { description: "Reload configuration and project resources", run: host.reload },
+			copy: { description: "Copy the last assistant answer", run: host.copy },
+			hotkeys: {
+				description: "Show active keybindings",
+				run: () => {
+					const keys = host.context().keybindings;
+					notices.show(
+						Object.entries(keys.getEffectiveConfig())
+							.filter(([, assigned]) => assigned?.length)
+							.map(([id, assigned]) => `${id}  ${Array.isArray(assigned) ? assigned.join("/") : assigned}`)
+							.join("\n"),
+					);
+				},
+			},
+			help: {
+				description: "Show available commands",
+				run: () =>
+					notices.show(
+						list()
+							.map(({ name, description }) => `/${name}  ${description ?? ""}`)
+							.join("\n"),
+					),
+			},
+			quit: { description: "Quit better-pi", run: host.quit },
+		}),
+	);
+
+	function list(): ChatCommand[] {
+		const commands = new Map<string, ChatCommand>();
+		for (const [name, { description }] of definitions) commands.set(name, { name, description, source: "builtin" });
+		for (const command of runtime.extensionRunner.getRegisteredCommands()) {
+			const name = command.invocationName;
+			if (!commands.has(name))
+				commands.set(name, {
+					name,
+					source: "extension",
+					description: command.description,
+					getArgumentCompletions: command.getArgumentCompletions,
+				});
+		}
+		for (const command of getResourceCommands(
+			runtime.resourceLoader.getPrompts().prompts,
+			runtime.settingsManager.getEnableSkillCommands() ? runtime.resourceLoader.getSkills().skills : [],
+		)) {
+			if (!commands.has(command.name)) commands.set(command.name, command);
+		}
+		return [...commands.values()];
+	}
+
+	return {
+		list,
+		dispatch(text: string): Promise<void> | undefined {
+			const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(text);
+			const definition = match?.[1] ? definitions.get(match[1]) : undefined;
+			return definition
+				? Promise.resolve()
+						.then(() => definition.run(match?.[2]?.trim() ?? ""))
+						.finally(host.sync)
+				: undefined;
+		},
+	};
+}

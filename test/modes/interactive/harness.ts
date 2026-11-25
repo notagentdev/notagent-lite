@@ -1,0 +1,72 @@
+import { type ProgramStatus, stripTerminalSequences, TuiAltScreen } from "@better-pi/tui";
+import { expect, vi } from "vitest";
+import type { SessionRuntime } from "../../../src/core/index.ts";
+import { InteractiveApp, type InteractiveModeOptions } from "../../../src/modes/interactive/index.ts";
+import { TestTerminal } from "../../ui/helpers.ts";
+
+export class RecordingTerminal extends TestTerminal {
+	private input?: (data: string) => void;
+	readonly statuses: ProgramStatus[] = [];
+
+	override setProgramStatus(status?: ProgramStatus): void {
+		super.setProgramStatus();
+		if (status) this.statuses.push(status);
+	}
+
+	override start(input?: (data: string) => void): void {
+		super.start();
+		this.input = input;
+	}
+
+	override stop(): void {
+		this.input = undefined;
+		super.stop();
+	}
+
+	key(data: string): void {
+		if (!this.input) throw new Error("Test terminal is stopped");
+		this.input(data);
+	}
+
+	enter(text: string): void {
+		if (text) this.key(`\x1b[200~${text}\x1b[201~`);
+		this.key("\r");
+	}
+}
+
+export async function start(runtime: SessionRuntime, options: InteractiveModeOptions = {}) {
+	const terminal = new RecordingTerminal();
+	terminal.columns = 110;
+	const app = new InteractiveApp(runtime, { terminal, readKeybindings: () => undefined, ...options });
+	const closed = app.run();
+	const screen = () => {
+		app.tui.renderNow();
+		const lines = app.tui instanceof TuiAltScreen ? app.tui.getScreenLines() : app.tui.render(terminal.columns);
+		return lines.map((line) => stripTerminalSequences(line).trimEnd()).join("\n");
+	};
+	const see = (text: string | RegExp) =>
+		vi.waitFor(
+			() => {
+				if (typeof text === "string") expect(screen()).toContain(text);
+				else expect(screen()).toMatch(text);
+			},
+			{ timeout: 3000 },
+		);
+	await see("Welcome to better-pi");
+	if (options.trust?.decision !== "undecided") await vi.waitFor(() => expect(app.isAcceptingInput).toBe(true));
+	return {
+		terminal,
+		app,
+		closed,
+		screen,
+		see,
+		async quit() {
+			terminal.key("\x15");
+			terminal.enter("/quit");
+			expect(await closed).toBe(0);
+			expect(terminal.output).toContain("drain");
+			expect(terminal.output.slice(-3)).toContain("stop");
+			expect(terminal.output.at(-1)).toBe("show");
+		},
+	};
+}

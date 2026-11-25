@@ -1,0 +1,99 @@
+import type { RuntimeEvent } from "../../core/index.ts";
+import type { HookDeclaration, HookLoadDiagnostic } from "../../hooks/index.ts";
+import { SessionBusyError } from "../../session/index.ts";
+import { type NoticeItem, sanitizeText, type Transcript } from "../../ui/index.ts";
+
+export function errorText(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+export class Notices {
+	private readonly transcript: Transcript;
+	private serial = 0;
+	private faults: string[] = [];
+
+	constructor(transcript: Transcript) {
+		this.transcript = transcript;
+	}
+
+	show(text: string, level: NoticeItem["level"] = "status"): void {
+		this.transcript.upsert({
+			kind: "notice",
+			id: `notice:${++this.serial}`,
+			revision: 0,
+			text: sanitizeText(text),
+			level,
+		});
+	}
+
+	error(error: unknown): void {
+		if (error instanceof SessionBusyError) this.show(`Session is open in another process: ${error.path}`, "warning");
+		else this.show(errorText(error), "error");
+	}
+
+	trust(trusted: boolean): void {
+		this.show(trusted ? "Project trusted." : "Project-local resources skipped because this project is untrusted.");
+	}
+
+	hookDeclaration(diagnostic: HookLoadDiagnostic): void {
+		const prefix = `Hook declaration in ${diagnostic.source}: `;
+		this.show(diagnostic.message.startsWith(prefix) ? diagnostic.message : prefix + diagnostic.message, "warning");
+	}
+
+	hooks(declarations: readonly HookDeclaration[] | undefined): void {
+		if (!declarations) this.show("The runtime did not provide its loaded hook declarations.");
+		else if (!declarations.length) this.show("No hook declarations loaded.");
+		else
+			this.show(
+				declarations
+					.map(
+						({ event, source, command, matcher, timeout_ms }) =>
+							`${event} · ${source} · ${command}${matcher ? ` · ${matcher}` : ""} · ${timeout_ms}ms`,
+					)
+					.join("\n"),
+			);
+		if (this.faults.length) this.show(this.faults.join("\n"), "warning");
+	}
+
+	event(event: RuntimeEvent): void {
+		switch (event.type) {
+			case "hook_diagnostic": {
+				const { diagnostic } = event;
+				const text = diagnostic.message.startsWith(`${diagnostic.event} hook`)
+					? diagnostic.message
+					: `${diagnostic.event} hook: ${diagnostic.message} (${diagnostic.command})`;
+				this.faults.push(text);
+				if (this.faults.length > 20) this.faults.shift();
+				this.show(text, "warning");
+				break;
+			}
+			case "hook_load_diagnostic":
+				this.hookDeclaration(event.diagnostic);
+				break;
+			case "resource_diagnostic":
+				this.show(
+					`${event.diagnostic.path}: ${event.diagnostic.message}`,
+					event.diagnostic.type === "error" ? "error" : "warning",
+				);
+				break;
+			case "extension_error":
+				this.show(`${event.error.extensionPath}: ${event.error.error}`, "error");
+				break;
+			case "observer_error":
+				this.error(event.error);
+				break;
+			case "session_recovered":
+				this.show(
+					`Repaired a torn session journal tail at line ${event.recovery.line} (${event.recovery.bytesRemoved} bytes removed).`,
+					"warning",
+				);
+				break;
+			case "auto_retry_end":
+				if (!event.success && event.finalError) this.show(event.finalError, "error");
+				break;
+			case "compaction_end":
+				if (event.errorMessage && event.reason !== "manual") this.show(event.errorMessage, "failure");
+				break;
+		}
+	}
+}
