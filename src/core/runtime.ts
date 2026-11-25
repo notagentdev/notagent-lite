@@ -24,7 +24,7 @@ import { prepareWorkspace } from "./workspace.ts";
 type ReplacementReason = Exclude<SessionStartEvent["reason"], "startup">;
 
 export class SessionRuntime {
-	private readonly machine = new RuntimeState();
+	private readonly machine = new RuntimeState(() => this.generation.applyPendingFolding());
 	private readonly events = new SessionEvents();
 	private readonly options: CreateSessionRuntimeOptions;
 	private readonly lifecycle = new SessionOperations(this);
@@ -216,6 +216,9 @@ export class SessionRuntime {
 	get promptTemplates() {
 		return this.resourceLoader.getPrompts().prompts.slice();
 	}
+	get contextFoldingEnabled() {
+		return this.generation.requestedFolding;
+	}
 	get autoCompactionEnabled() {
 		return this.settingsManager.getCompactionEnabled();
 	}
@@ -232,6 +235,12 @@ export class SessionRuntime {
 	subscribe(listener: (event: RuntimeEvent) => unknown) {
 		return this.events.subscribe(listener);
 	}
+	setContextFoldingEnabled(enabled: boolean): void {
+		this.checkActive();
+		this.settingsManager.setContextFolding(enabled);
+		this.generation.requestFolding(this.settingsManager.getContextFolding());
+	}
+
 	setAutoCompactionEnabled(enabled: boolean) {
 		this.settingsManager.setCompactionEnabled(enabled);
 	}
@@ -270,14 +279,19 @@ export class SessionRuntime {
 		this.setActiveTools(names);
 	}
 	getSteeringMessages() {
-		return this.generation.pending().steering;
+		return this.getQueueSnapshot().steering.map(({ text }) => text);
 	}
 	getFollowUpMessages() {
-		return this.generation.pending().followUp;
+		return this.getQueueSnapshot().followUp.map(({ text }) => text);
+	}
+	getQueueSnapshot() {
+		const generation = this.generation;
+		return generation.queueInputs(generation.queue.snapshot());
 	}
 	clearQueue() {
-		this.generation.pausedQueue = false;
-		return this.generation.queueText(this.generation.queue.clear());
+		const generation = this.generation;
+		generation.pausedQueue = false;
+		return generation.queueInputs(generation.queue.clear());
 	}
 	getContextUsage() {
 		const generation = this.generation;
@@ -372,6 +386,7 @@ export class SessionRuntime {
 					}
 				} finally {
 					generation.runSystem = undefined;
+					generation.runSystemOptions = undefined;
 					await this.flushBash(generation);
 					shellFlushed = true;
 				}
@@ -687,7 +702,7 @@ export class SessionRuntime {
 			const sharesModels = dependencies.models === old.models;
 			if (sharesModels && old.registeredProviders)
 				throw new Error("Session replacement requires isolated extension provider registrations");
-			const options = reason === "reload" ? { ...this.options, activeTools: old.catalog.active.slice() } : this.options;
+			const options = reason === "reload" ? { ...this.options, activeTools: old.catalog.requestedTools } : this.options;
 			const crossWorkspace = session.getCwd() !== old.cwd;
 			if (
 				crossWorkspace &&
@@ -717,7 +732,14 @@ export class SessionRuntime {
 			next = new Generation(
 				session,
 				configured,
-				{ ...options, toolOptions: configured.toolOptions },
+				{
+					...options,
+					folding:
+						old.requestedFolding === old.settings.getContextFolding()
+							? configured.settings.getContextFolding()
+							: old.requestedFolding,
+					toolOptions: configured.toolOptions,
+				},
 				this.events,
 				this.machine,
 			);

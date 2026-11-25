@@ -254,8 +254,10 @@ export class SettingsManager implements SettingsManagerContract {
 	}
 
 	private refreshSettings(): void {
-		const layers = mergeLayers(this.scopeSettings("global"), this.projectTrusted ? this.scopeSettings("project") : {});
-		this.settings = this.overrides.reduce(mergeLayers, layers);
+		const global = this.scopeSettings("global");
+		const project = this.projectTrusted ? { ...this.scopeSettings("project") } : {};
+		delete project.contextFolding;
+		this.settings = this.overrides.reduce(mergeLayers, mergeLayers(global, project));
 	}
 
 	private update(scope: SettingsScope, patch: StoredSettings): void {
@@ -666,6 +668,14 @@ export class SettingsManager implements SettingsManagerContract {
 
 	setSessionShareDestination(destination: SessionShareDestination): void {
 		this.update("global", { sessionShareDestination: destination });
+	}
+
+	getContextFolding(): boolean {
+		return this.settings.contextFolding ?? true;
+	}
+
+	setContextFolding(enabled: boolean): void {
+		this.update("global", { contextFolding: enabled });
 	}
 
 	getCompactionEnabled(): boolean {

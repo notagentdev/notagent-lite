@@ -1,6 +1,6 @@
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { type Static, Type } from "typebox";
-import type { ToolDefinition } from "../extensions/types.ts";
+import type { ToolDefinition } from "../extensions/index.ts";
 import type { FoldAnalysis } from "./folds.ts";
 import { type PlannedFold, type PlannedUnfold, type PlanResult, planFold, planUnfold } from "./plan.ts";
 import { searchFolds } from "./search.ts";

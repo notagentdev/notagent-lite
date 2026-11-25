@@ -1,6 +1,5 @@
-import type { SourceInfo } from "../config/types.ts";
-import { createBuiltinTheme, type Theme as ThemeInstance } from "../ui/index.ts";
-import type { Theme } from "../ui/types.ts";
+import { createBuiltinTheme, type SourceInfo, type Theme as ThemeInstance } from "../../config/index.ts";
+import type { Theme } from "../types.ts";
 
 /** The interactive host publishes its theme here. */
 let activeTheme: ThemeInstance | undefined;

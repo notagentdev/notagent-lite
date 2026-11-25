@@ -42,3 +42,10 @@ export function editDiff(path: string, oldText: string, newText: string): EditTo
 	});
 	return { diff: rows.join("\n"), patch, firstChangedLine };
 }
+
+/** Added preview rows for a write, excluding trailing empty lines. */
+export function writePreviewLines(content: string): string[] {
+	const lines = content.split(/\r?\n/);
+	while (lines.at(-1) === "") lines.pop();
+	return lines;
+}

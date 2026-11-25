@@ -11,4 +11,9 @@ export type {
 	RpcSessionState,
 	RpcSlashCommand,
 } from "./protocol.ts";
-export { type RpcModeOptions, runRpcMode } from "./server.ts";
+export type { RpcModeOptions } from "./server.ts";
+
+export async function runRpcMode(...args: Parameters<typeof import("./server.ts").runRpcMode>) {
+	const { runRpcMode } = await import("./server.ts");
+	return runRpcMode(...args);
+}

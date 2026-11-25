@@ -15,7 +15,7 @@ import type {
 	KeybindingsManager as TuiKeybindingsManager,
 } from "@better-pi/tui";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { ProjectTrustOption, ProjectTrustStoreEntry, SourceInfo } from "../config/types.ts";
+import type { ProjectTrustOption, ProjectTrustStoreEntry, SourceInfo } from "../config/index.ts";
 
 export type ThemeColor =
 	| "accent"

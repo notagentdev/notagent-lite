@@ -578,9 +578,16 @@ it("publishes both queue lanes across enqueue, clear and claim", async () => {
 	await fixture.request({ type: "prompt", message: "run" });
 	await started.promise;
 	try {
-		await fixture.request({ type: "steer", message: "steering" });
+		await fixture.request({
+			type: "steer",
+			message: "steering",
+			images: [{ type: "image", mimeType: "image/png", data: "YQ==" }],
+		});
 		await fixture.request({ type: "follow_up", message: "follow-up" });
-		await fixture.request({ type: "clear_queue" });
+		expect(await fixture.request({ type: "clear_queue" })).toMatchObject({
+			success: true,
+			data: { steering: ["steering"], followUp: ["follow-up"] },
+		});
 		await fixture.request({ type: "follow_up", message: "claim this" });
 	} finally {
 		release.resolve();

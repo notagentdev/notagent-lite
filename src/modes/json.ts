@@ -32,13 +32,7 @@ export function toJsonEvent(event: AgentSessionEvent): JsonAgentSessionEvent {
 	};
 }
 
-export function createJsonEventMapper(
-	runtime: Pick<SessionRuntime, "getSteeringMessages" | "getFollowUpMessages" | "extensionRunner">,
-) {
-	let steering: readonly string[] = [];
-	let followUp: readonly string[] = [];
-	let reservation: "steer" | "followUp" | undefined;
-	let runner = runtime.extensionRunner;
+export function createJsonEventMapper(runtime: Pick<SessionRuntime, "getQueueSnapshot">) {
 	return (event: RuntimeEvent): JsonAgentSessionEvent | undefined => {
 		if ("diagnostic" in event) return;
 		switch (event.type) {
@@ -46,35 +40,19 @@ export function createJsonEventMapper(
 			case "observer_error":
 			case "session_recovered":
 				return;
-			case "queue_changed": {
-				const change = event.change;
-				if (runtime.extensionRunner !== runner) {
-					runner = runtime.extensionRunner;
-					steering = [];
-					followUp = [];
-					reservation = undefined;
-				}
-				// Reservations leave messages pending until commit. Clear can preserve
-				// the reserved input whose journal append has already begun.
-				if (change.type === "reserve" || change.type === "release") {
-					reservation = change.type === "reserve" ? change.kind : undefined;
-					return;
-				}
-				if (change.pendingCount === 0) {
-					steering = [];
-					followUp = [];
-				} else if (change.type === "clear") {
-					// An item whose append is underway is protected from clear.
-					steering = reservation === "followUp" ? [] : runtime.getSteeringMessages();
-					followUp =
-						reservation === "steer" || steering.length === change.pendingCount ? [] : runtime.getFollowUpMessages();
-				} else if (change.kind === "steer") steering = runtime.getSteeringMessages();
-				else followUp = runtime.getFollowUpMessages();
-				return { type: "queue_update", steering, followUp };
-			}
+			case "queue_changed":
+				if (event.change.type === "reserve" || event.change.type === "release") return;
+				return { type: "queue_update", ...queueText(runtime.getQueueSnapshot()) };
 			default:
 				return toJsonEvent(event);
 		}
+	};
+}
+
+export function queueText({ steering, followUp }: ReturnType<SessionRuntime["getQueueSnapshot"]>) {
+	return {
+		steering: steering.map(({ text }) => text),
+		followUp: followUp.map(({ text }) => text),
 	};
 }
 

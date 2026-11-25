@@ -3,18 +3,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { colorToHex } from "@better-pi/tui";
 import { describe, expect, it } from "vitest";
-import { DARK_THEME, LIGHT_THEME } from "../../src/ui/theme/builtin.ts";
-import { getEditorTheme, getMarkdownTheme, getSelectListTheme } from "../../src/ui/theme/component-themes.ts";
-import { detectColorFgBgTheme, detectTerminalTheme, resolveThemeSetting } from "../../src/ui/theme/detect.ts";
-import { getLanguageFromPath, highlightCode } from "../../src/ui/theme/highlight.ts";
+import { DARK_THEME, LIGHT_THEME } from "../../src/config/theme/builtin.ts";
 import {
 	createBuiltinTheme,
 	createTheme,
 	loadThemeFile,
 	parseThemeJson,
 	validateThemeJson,
-} from "../../src/ui/theme/load.ts";
-import { isUiToken } from "../../src/ui/theme/tokens.ts";
+} from "../../src/config/theme/load.ts";
+import { isUiToken } from "../../src/config/theme/tokens.ts";
+import { getEditorTheme, getMarkdownTheme, getSelectListTheme } from "../../src/ui/theme/component-themes.ts";
+import { detectColorFgBgTheme, detectTerminalTheme, resolveThemeSetting } from "../../src/ui/theme/detect.ts";
+import { getLanguageFromPath, highlightCode } from "../../src/ui/theme/highlight.ts";
 import { darkTheme } from "./helpers.ts";
 
 const SPEC_VALUES: Record<"dark" | "light", Record<string, string>> = {
@@ -266,7 +266,7 @@ describe("component themes and highlighting", () => {
 });
 
 it("Adapts a structural extension theme to chat tokens", async () => {
-	const { liveTheme } = await import("../../src/compat/active-theme.ts");
+	const { liveTheme } = await import("../../src/ui/index.ts");
 	const { adaptTheme } = await import("../../src/ui/index.ts");
 	const adapted = adaptTheme(liveTheme);
 	expect(adapted.name).toBe(liveTheme.name);

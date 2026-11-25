@@ -1,5 +1,5 @@
 import type { ModelRuntime } from "../models/index.ts";
-import type { OutputWriter } from "../modes/output.ts";
+import type { OutputWriter } from "../modes/index.ts";
 
 function compactCount(value: number): string {
 	return new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(value);

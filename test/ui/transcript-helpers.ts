@@ -1,3 +1,4 @@
+import { writePreviewLines } from "../../src/tools/index.ts";
 import type { ChatEnvironment } from "../../src/ui/transcript/context.ts";
 import type { AssistantItem, ToolItem, TranscriptItem } from "../../src/ui/transcript/items.ts";
 import { Transcript } from "../../src/ui/transcript/transcript.ts";
@@ -66,6 +67,8 @@ export function tool(toolName: string, args: Record<string, unknown>, extra: Par
 		toolCallId: "call-1",
 		toolName,
 		args,
+		writePreview:
+			toolName === "write" && typeof args.content === "string" ? writePreviewLines(args.content) : undefined,
 		argsComplete: true,
 		status: "queued",
 		partial: false,

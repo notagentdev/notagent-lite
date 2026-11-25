@@ -55,6 +55,7 @@ const fields = {
 	steeringMode: queueMode,
 	followUpMode: queueMode,
 	theme: string,
+	contextFolding: boolean,
 	compaction: shape({ enabled: boolean, ...compactionTokens, modelOverrides: record(shape(compactionTokens)) }),
 	branchSummary: shape({ reserveTokens: number, skipPrompt: boolean }),
 	retry: shape({

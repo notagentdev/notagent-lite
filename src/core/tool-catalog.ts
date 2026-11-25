@@ -55,6 +55,8 @@ export class ToolCatalog {
 	guidelines: Record<string, string[]> = {};
 	private callableByName = new Map<string, AgentTool>();
 	private readonly builtIns: RegisteredTool[];
+	private readonly fold: RegisteredTool;
+	private folding: boolean;
 	private readonly custom: RegisteredTool[];
 	private readonly wrapTool: (tool: AgentTool) => AgentTool;
 	private readonly runner: ExtensionRunner;
@@ -66,7 +68,8 @@ export class ToolCatalog {
 		options: {
 			active?: string[];
 			tools?: readonly ToolDefinition[];
-			fold?: ToolDefinition;
+			fold: ToolDefinition;
+			folding: boolean;
 			builtInOptions?: ToolsOptions;
 			wrapTool: (tool: AgentTool) => AgentTool;
 		},
@@ -76,24 +79,33 @@ export class ToolCatalog {
 		const definitions = [
 			...createCodingToolDefinitions(cwd, options.builtInOptions, backend),
 			...(["grep", "find", "ls"] as const).map((name) => createToolDefinition(name, cwd, options.builtInOptions)),
-			...(options.fold ? [options.fold] : []),
 		];
 		this.builtIns = definitions.map(builtIn);
+		this.fold = builtIn(options.fold);
+		this.folding = options.folding;
 		this.custom = (options.tools ?? []).map(builtIn);
-		this.requested = new Set(
-			options.active ?? [...getDefaultToolNames(backend), ...(options.fold ? [options.fold.name] : [])],
-		);
+		this.requested = new Set(options.active ?? [...getDefaultToolNames(backend), options.fold.name]);
+		this.refresh();
+	}
+
+	get requestedTools(): string[] {
+		return [...this.requested];
+	}
+
+	setFolding(enabled: boolean): void {
+		this.folding = enabled;
 		this.refresh();
 	}
 
 	refresh(): void {
 		const extensions = this.runner.getAllRegisteredTools();
 		const winners = new Map(
-			[...this.builtIns, ...extensions, ...this.custom].map((registration) => [
+			[...this.builtIns, this.fold, ...extensions, ...this.custom].map((registration) => [
 				registration.definition.name,
 				registration,
 			]),
 		);
+		if (!this.folding) winners.delete(this.fold.definition.name);
 		const entries = new Map<string, CatalogEntry>();
 		for (const [name, registration] of winners) {
 			const existing = this.entries.get(name);
@@ -110,6 +122,7 @@ export class ToolCatalog {
 		for (const { definition } of [...extensions, ...this.custom]) {
 			const exposure = definition.exposure ?? "direct";
 			if (
+				definition.name !== this.fold.definition.name &&
 				!this.known.has(definition.name) &&
 				definition.defaultActive !== false &&
 				(exposure === "direct" || exposure === "model-only")
@@ -124,6 +137,7 @@ export class ToolCatalog {
 	setActive(names: readonly string[]): boolean {
 		const requested = new Set(
 			names.filter((name) => {
+				if (name === this.fold.definition.name) return true;
 				const definition = this.getDefinition(name);
 				return (
 					definition &&

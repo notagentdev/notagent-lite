@@ -37,12 +37,12 @@ export async function watchGitBranch(
 	};
 	await refresh();
 	if (signal.aborted) return;
-	const watcher = watch(dirname(head), { signal, persistent: false }, (event, name) => {
+	const watcher = watch(dirname(head), { signal, persistent: false }, (eventType, name) => {
 		if (name && name !== basename(head)) return;
 		void refresh().catch((error: unknown) => {
 			if (!signal.aborted) {
 				const detail = error instanceof Error ? error.message : String(error);
-				report(new Error(`Could not read Git HEAD after ${event}: ${detail}`, { cause: error }));
+				report(new Error(`Could not read Git HEAD after ${eventType}: ${detail}`, { cause: error }));
 			}
 		});
 	});

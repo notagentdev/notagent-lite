@@ -730,3 +730,52 @@ it("Uses the shared redacted helper failure for models.json credentials", async 
 		cause: expect.objectContaining({ message: "Configured credential helper failed (exit 3)" }),
 	});
 });
+
+it("scopes startup credentials and catalogs while keeping other providers available for named lookup", async () => {
+	const selected = fauxProvider({ provider: "wanted" });
+	const other = fauxProvider({ provider: "other" });
+	const builtIn = vi.fn(() => other.provider);
+	const readExtension = vi.spyOn(other.provider, "getAllModels");
+	const credentials = new InMemoryCredentialStore();
+	const readCredential = vi.spyOn(credentials, "read");
+	const listCredentials = vi.spyOn(credentials, "list");
+	const env = vi.fn(async (name: string) => (name === "OTHER_API_KEY" ? "unrelated-key" : undefined));
+	const agentDir = await modelsFile(
+		JSON.stringify({
+			providers: {
+				wanted: { modelOverrides: {} },
+				broken: { apiKey: 123 },
+				later: {
+					api: "openai-completions",
+					baseUrl: "https://local.example",
+					models: [{ id: "deferred" }],
+				},
+			},
+		}),
+	);
+	const runtime = await ModelRuntime.create({
+		agentDir,
+		selectedProvider: "WANTED",
+		providerFactories: { wanted: () => selected.provider, other: builtIn },
+		credentials,
+		authContext: { ...authContext, env },
+	});
+	try {
+		runtime.validateExtensionRegistrations(new Map([["other", other.provider]]), [], new Map());
+		runtime.registerNativeProvider(other.provider);
+		expect(runtime.getModels().map(({ provider }) => provider)).toEqual(["wanted"]);
+		expect(runtime.getRegisteredProviderIds()).toEqual(["other"]);
+		expect(runtime.getError()).toBeUndefined();
+		expect(env.mock.calls.flat()).not.toContain("OTHER_API_KEY");
+		expect(listCredentials).not.toHaveBeenCalled();
+		expect(readCredential.mock.calls.map(([id]) => id)).toEqual(["wanted"]);
+		expect(builtIn).not.toHaveBeenCalled();
+		expect(readExtension).not.toHaveBeenCalled();
+		expect(runtime.getModels("other")).toHaveLength(1);
+		expect(readExtension).toHaveBeenCalledTimes(1);
+		expect(runtime.getModel("later", "deferred")?.id).toBe("deferred");
+		expect(() => runtime.getModels("broken")).toThrow('Provider "broken"');
+	} finally {
+		await runtime.close();
+	}
+});

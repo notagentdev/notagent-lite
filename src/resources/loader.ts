@@ -1,7 +1,7 @@
 import { stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import type { Settings, SettingsManager, SourceInfo } from "../config/index.ts";
 import { CONFIG_DIR_NAME } from "../config/index.ts";
-import type { Settings, SettingsManager, SourceInfo } from "../config/types.ts";
 import { loadProjectContextFiles } from "./context-files.ts";
 import type { DiscoveryOptions, DiscoverySnapshot, ResourceDirectory, ResourcePath } from "./discovery.ts";
 import {

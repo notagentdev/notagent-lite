@@ -57,8 +57,8 @@ import type {
 	Usage,
 } from "@earendil-works/pi-ai";
 import type { Static, TSchema } from "typebox";
-import type { CompactionPreparation, CompactionResult } from "../compaction/types.ts";
-import type { ProjectTrustEvent, ProjectTrustHandler, Settings, SourceInfo } from "../config/types.ts";
+import type { CompactionPreparation, CompactionResult } from "../compaction/index.ts";
+import type { ProjectTrustEvent, ProjectTrustHandler, Settings, SourceInfo } from "../config/index.ts";
 import type {
 	BashResult,
 	CacheWarmingDecisionEvent,
@@ -66,7 +66,7 @@ import type {
 	ContextUsage,
 	ExecOptions,
 	ExecResult,
-} from "../core/types.ts";
+} from "../core/index.ts";
 import type {
 	ModelRegistryContract as ModelRegistry,
 	ModelRoute,
@@ -79,7 +79,7 @@ import type {
 	NormalizedBuildSystemPromptOptions,
 	ResourceDiagnostic,
 	SlashCommandInfo,
-} from "../resources/types.ts";
+} from "../resources/index.ts";
 import type {
 	BranchSummaryEntry,
 	CompactionEntry,
@@ -90,7 +90,7 @@ import type {
 	ReadonlySessionManager,
 	SessionEntry,
 	SessionManager,
-} from "../session/types.ts";
+} from "../session/index.ts";
 import type {
 	BashOperations,
 	BashToolDetails,
@@ -108,14 +108,14 @@ import type {
 	ReadToolDetails,
 	ReadToolInput,
 	WriteToolInput,
-} from "../tools/types.ts";
+} from "../tools/index.ts";
 import type {
 	KeybindingHints,
 	KeybindingsConfig,
 	KeybindingsManager,
 	ReadonlyFooterDataProvider,
-	Theme,
-} from "../ui/types.ts";
+	ThemeContract as Theme,
+} from "../ui/index.ts";
 
 export type {
 	ProjectTrustContext,
@@ -124,15 +124,15 @@ export type {
 	ProjectTrustEventResult,
 	ProjectTrustHandler,
 	SourceInfo,
-} from "../config/types.ts";
-export type { ContextUsage, ExecOptions, ExecResult } from "../core/types.ts";
+} from "../config/index.ts";
+export type { ContextUsage, ExecOptions, ExecResult } from "../core/index.ts";
 export type {
 	BuildSystemPromptOptions,
 	NormalizedBuildSystemPromptOptions,
 	SlashCommandInfo,
 	SlashCommandSource,
-} from "../resources/types.ts";
-export type { AppKeybinding, KeybindingHints, KeybindingsManager } from "../ui/types.ts";
+} from "../resources/index.ts";
+export type { AppKeybinding, KeybindingHints, KeybindingsManager } from "../ui/index.ts";
 export type { AgentToolResult, AgentToolUpdateCallback, ToolExecutionMode };
 
 // ============================================================================
@@ -1377,7 +1377,7 @@ export type AgentBeforeSettleEventResult = BoundaryResult;
 
 export type BeforeProviderRequestEventResult = unknown;
 
-export type { CacheWarmingDecisionEvent, CacheWarmingDecisionEventResult } from "../core/types.ts";
+export type { CacheWarmingDecisionEvent, CacheWarmingDecisionEventResult } from "../core/index.ts";
 
 export interface ToolCallEventResult {
 	/** Block tool execution. To modify arguments, mutate `event.input` in place instead. */

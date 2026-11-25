@@ -6,10 +6,15 @@ import { stripVTControlCharacters } from "node:util";
 import { Container, getKeybindings, setKeybindings, Text, TuiMainScreen } from "@better-pi/tui";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { expect, it, vi } from "vitest";
-import { getActiveTheme, liveTheme, setActiveTheme } from "../../src/compat/active-theme.ts";
 import * as entry from "../../src/index.ts";
 import { resolveShellBackend } from "../../src/tools/index.ts";
-import { AppKeybindingsManager, createBuiltinTheme } from "../../src/ui/index.ts";
+import {
+	AppKeybindingsManager,
+	createBuiltinTheme,
+	getActiveTheme,
+	liveTheme,
+	setActiveTheme,
+} from "../../src/ui/index.ts";
 import { TestTerminal } from "../ui/helpers.ts";
 
 function tableNames(markdown: string): string[] {

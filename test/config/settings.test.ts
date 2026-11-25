@@ -195,3 +195,16 @@ it("Invalid defaultTools entries surface a settings diagnostic and cannot disabl
 	await expect(manager.flush()).rejects.toThrow("Invalid defaultTools setting");
 	expect(await readFile(global, "utf8")).toBe(corrupt);
 });
+
+it("defaults context folding on and validates and saves the global boolean", async () => {
+	await writeFile(project, '{"contextFolding":false}');
+	const settings = await SettingsManager.create(cwd, agent, { projectTrusted: true });
+	expect(settings.getContextFolding()).toBe(true);
+	settings.setContextFolding(false);
+	await settings.flush();
+	expect(JSON.parse(await readFile(global, "utf8"))).toMatchObject({ contextFolding: false });
+	expect((await SettingsManager.create(cwd, agent)).getContextFolding()).toBe(false);
+	await writeFile(global, '{"contextFolding":"false"}');
+	const invalid = await SettingsManager.create(cwd, agent);
+	expect(invalid.drainErrors()[0]?.error.message).toContain("contextFolding");
+});

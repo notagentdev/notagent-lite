@@ -393,6 +393,8 @@ export interface InitialModelResult {
 }
 
 export interface CreateModelRuntimeOptions {
+	/** Default catalog and startup checks are scoped to this provider. Named lookups remain available. */
+	selectedProvider?: string;
 	/** Injected credential store. Defaults to an in-memory store. */
 	credentials?: CredentialStore;
 	/** Directory containing models.json when modelsPath is omitted. */

@@ -1,7 +1,7 @@
 import type { Readable, Writable } from "node:stream";
 import { inspect } from "node:util";
-import { bindShutdownSignals, type SignalSource } from "../../cli/signals.ts";
 import type { PromptDisposition, SessionRuntime } from "../../core/index.ts";
+import { bindShutdownSignals, type SignalSource } from "../../process/index.ts";
 import { createOutputChannel, type OutputWriter } from "../output.ts";
 import { createCommandHandler } from "./commands.ts";
 import { encodeResponse, maxRpcResponseBytes } from "./encode.ts";
@@ -17,6 +17,7 @@ export interface RpcModeOptions {
 	/** A CLI host may acquire stdout before building the session and supply its writer here. */
 	output?: OutputWriter;
 	signals?: SignalSource;
+	onSignalHandoff?: () => void;
 	platform?: NodeJS.Platform;
 	ipcOnly?: boolean;
 	orderlyTimeoutMs?: number;
@@ -394,6 +395,7 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 	});
 
 	try {
+		options.onSignalHandoff?.();
 		detachInput = attachJsonlReader(options.stdin ?? process.stdin, {
 			line: onLine,
 			oversized: () => send(rpcError("parse", "RPC frame exceeds the size limit")),

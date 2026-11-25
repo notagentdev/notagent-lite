@@ -1,7 +1,7 @@
 import { readFile, realpath } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
 import ignore from "ignore";
-import type { SourceInfo } from "../config/types.ts";
+import type { SourceInfo } from "../config/index.ts";
 import type { DiscoveryOptions, DiscoverySnapshot, ResourcePath } from "./discovery.ts";
 import {
 	conventionalPaths,

@@ -1,7 +1,7 @@
 import { type DefaultTextStyle, Markdown, type MarkdownOptions } from "@better-pi/tui";
+import type { Theme } from "../../config/index.ts";
 import { appendRows, blankRow } from "../text/layout.ts";
 import { getMarkdownTheme } from "../theme/component-themes.ts";
-import type { Theme } from "../theme/theme.ts";
 import { formatJsonAnswer, normalizeHeadings } from "./transform.ts";
 
 /** How a markdown slot is drawn. */

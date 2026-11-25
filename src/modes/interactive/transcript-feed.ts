@@ -2,6 +2,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, AssistantMessageEvent, Usage } from "@earendil-works/pi-ai";
 import type { RuntimeEvent, SessionRuntime } from "../../core/index.ts";
 import type { SessionEntry } from "../../session/index.ts";
+import { previewEdit, writePreviewLines } from "../../tools/index.ts";
 import type {
 	AssistantItem,
 	ExploreEntry,
@@ -52,7 +53,15 @@ export class TranscriptFeed {
 	private pendingAssistant?: AssistantMessage;
 	private assistantBlocks: AssistantMessage["content"] = [];
 	private readonly changedBlocks = new Map<number, AssistantMessage["content"][number]>();
-	private readonly pendingCalls = new Map<number, Extract<AssistantMessage["content"][number], { type: "toolCall" }>>();
+	private readonly pendingCalls = new Map<
+		number,
+		{
+			call: Extract<AssistantMessage["content"][number], { type: "toolCall" }>;
+			complete: boolean;
+		}
+	>();
+	private readonly editPreviews = new Map<string, Promise<NonNullable<ToolItem["editPreview"]>>>();
+	private previewLifetime = new AbortController();
 	readonly stats = { assistantSnapshots: 0, exploreUpdates: 0 };
 	private assistantVisible = false;
 	private revision = 0;
@@ -86,6 +95,7 @@ export class TranscriptFeed {
 		this.changedBlocks.clear();
 		this.pendingCalls.clear();
 		this.view.clear();
+		this.resetPreviews();
 		this.tools.clear();
 		this.groups.clear();
 		this.dirtyGroups.clear();
@@ -163,6 +173,7 @@ export class TranscriptFeed {
 			case "agent_settled":
 				this.flush();
 				this.closeGroup();
+				this.resetPreviews();
 				this.tools.clear();
 				this.groups.clear();
 				if (this.assistant) {
@@ -182,7 +193,8 @@ export class TranscriptFeed {
 			this.changedBlocks.clear();
 			this.renderAssistant(pending, true, undefined, this.assistantBlocks);
 		}
-		for (const part of this.pendingCalls.values()) this.call(part.id, part.name, part.arguments, false);
+		for (const { call, complete } of this.pendingCalls.values())
+			this.call(call.id, call.name, call.arguments, complete);
 		this.pendingCalls.clear();
 		for (const group of this.dirtyGroups) this.flushExplore(group);
 		this.dirtyGroups.clear();
@@ -193,12 +205,15 @@ export class TranscriptFeed {
 			case "toolcall_start":
 			case "toolcall_delta": {
 				const part = event.partial.content[event.contentIndex];
-				if (part?.type === "toolCall") this.pendingCalls.set(event.contentIndex, part);
+				if (part?.type === "toolCall") this.pendingCalls.set(event.contentIndex, { call: part, complete: false });
 				break;
 			}
-			case "toolcall_end":
-				this.pendingCalls.set(event.contentIndex, event.toolCall);
+			case "toolcall_end": {
+				const call = event.toolCall;
+				if (call.name === "edit") this.startEditPreview(call.id, call.arguments);
+				this.pendingCalls.set(event.contentIndex, { call, complete: true });
 				break;
+			}
 		}
 	}
 
@@ -280,6 +295,7 @@ export class TranscriptFeed {
 			}
 			case "user": {
 				this.closeGroup();
+				this.resetPreviews();
 				this.tools.clear();
 				this.groups.clear();
 				const text = messageText(message.content);
@@ -349,17 +365,51 @@ export class TranscriptFeed {
 		}
 	}
 
+	resetPreviews(): void {
+		this.previewLifetime.abort();
+		this.previewLifetime = new AbortController();
+		this.editPreviews.clear();
+	}
+
+	private startEditPreview(id: string, args: unknown) {
+		const existing = this.editPreviews.get(id);
+		if (existing) return existing;
+		const signal = this.previewLifetime.signal;
+		const preview = previewEdit(this.runtime.sessionManager.getCwd(), args, signal)
+			.then(({ diff }) => ({ kind: "diff" as const, diff }))
+			.catch((error: unknown) => ({
+				kind: "error" as const,
+				error: error instanceof Error ? error.message : String(error),
+			}));
+		this.editPreviews.set(id, preview);
+		return preview;
+	}
+
+	private showEditPreview(item: ToolItem): void {
+		const { toolCallId, args } = item;
+		const signal = this.previewLifetime.signal;
+		void this.startEditPreview(toolCallId, args).then((editPreview) => {
+			if (signal.aborted) return;
+			const current = this.tools.get(toolCallId);
+			if (!current || current.id !== item.id || current.status === "success") return;
+			this.putTool({ ...current, editPreview });
+		});
+	}
+
 	private call(id: string, name: string, args: unknown, complete: boolean): ToolItem {
 		const prior = this.tools.get(id);
 		if (prior?.argsComplete) return prior;
+		const values = toolArgs(args);
 		const item: ToolItem = {
 			kind: "tool",
 			id: prior?.id ?? this.id("tool"),
 			revision: 0,
 			toolCallId: id,
 			toolName: name,
-			args: toolArgs(args),
+			args: values,
 			argsComplete: complete,
+			writePreview:
+				name === "write" && typeof values.content === "string" ? writePreviewLines(values.content) : undefined,
 			status: this.replaying ? "success" : "queued",
 			partial: false,
 			renderers: prior
@@ -372,17 +422,20 @@ export class TranscriptFeed {
 					}),
 		};
 		this.putTool(item);
+		if (name === "edit" && complete && !this.replaying && !item.renderers?.renderCall) this.showEditPreview(item);
 		return item;
 	}
 
 	private toolEvent(event: ToolEvent): void {
 		const id = event.toolCallId;
-		const tool = this.tools.get(id) ?? this.call(id, event.toolName, "args" in event ? event.args : {}, true);
+		const tool =
+			event.type === "tool_execution_start"
+				? this.call(id, event.toolName, event.args, true)
+				: (this.tools.get(id) ?? this.call(id, event.toolName, {}, false));
 		switch (event.type) {
 			case "tool_execution_start":
 				this.putTool({
 					...tool,
-					args: toolArgs(event.args),
 					argsComplete: true,
 					status: "running",
 					startedAt: Date.now(),

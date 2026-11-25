@@ -18,6 +18,11 @@ const transitions = {
 export class RuntimeState {
 	private state: State = { phase: "idle" };
 	private id = 0;
+	private readonly onIdle: () => void;
+
+	constructor(onIdle: () => void) {
+		this.onIdle = onIdle;
+	}
 
 	get phase() {
 		return this.state.phase;
@@ -58,6 +63,7 @@ export class RuntimeState {
 				this.move("settling");
 				this.transition({ phase: "idle" });
 				activity.settlement.resolve();
+				this.onIdle();
 				settled?.(activity.controller.signal.aborted);
 			});
 	}

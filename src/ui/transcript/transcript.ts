@@ -1,8 +1,8 @@
 import type { IncrementalComponent } from "@better-pi/tui";
+import type { Theme } from "../../config/index.ts";
 import { type AnimationDemand, type FrameClock, mergeDemand, NO_ANIMATION } from "../status/scheduler.ts";
 import { blankRow, fitLines } from "../text/layout.ts";
 import { sanitizeLine } from "../text/sanitize.ts";
-import type { Theme } from "../theme/theme.ts";
 import type { KeybindingHints } from "../types.ts";
 import { type ChatEnvironment, type ChatKeys, DEFAULT_CHAT_KEYS, type RenderContext } from "./context.ts";
 import { EntryState } from "./entry-state.ts";

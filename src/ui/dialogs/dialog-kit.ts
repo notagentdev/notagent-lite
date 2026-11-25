@@ -1,8 +1,8 @@
 import { decodeKittyPrintable, isKeyRelease, type Keybinding } from "@better-pi/tui";
+import type { Theme } from "../../config/index.ts";
 import type { AppKeybindingsManager } from "../keybindings.ts";
 import { styleKeyHint } from "../shared/keybinding-hints.ts";
 import { blankRow, fitLine, textRows } from "../text/layout.ts";
-import type { Theme } from "../theme/theme.ts";
 
 /** What every selector and dialog draws and reads keys with. */
 export interface DialogContext {

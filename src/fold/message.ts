@@ -1,4 +1,4 @@
-import type { CustomMessage } from "../session/types.ts";
+import type { CustomMessage } from "../session/index.ts";
 import { FOLD_MESSAGE_TYPE, type FoldRecord } from "./records.ts";
 
 /** Longest entry id the session generates (a UUID); bounds a summary's size before its fold id exists. */

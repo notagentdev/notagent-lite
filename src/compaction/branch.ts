@@ -1,6 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { ContextEditEntry, ReadonlySessionManager, SessionEntry } from "../session/index.ts";
 import { projectContextEntry, validateSummarySuffix } from "../session/index.ts";
-import type { ContextEditEntry, ReadonlySessionManager, SessionEntry } from "../session/types.ts";
 import {
 	carryFileOps,
 	createFileOps,

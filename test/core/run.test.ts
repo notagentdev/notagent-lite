@@ -180,7 +180,7 @@ it("CORE-03 clears a reserved message while finalization is paused", async () =>
 	await runtime.steer("queued");
 	respond.resolve();
 	await reserving.promise;
-	expect(runtime.clearQueue()).toEqual({ steering: ["queued"], followUp: [] });
+	expect(runtime.clearQueue()).toEqual({ steering: [{ text: "queued", images: [] }], followUp: [] });
 	finish.resolve();
 	await run;
 	expect(payloads).toHaveLength(1);
@@ -192,7 +192,7 @@ it("CORE-04 clears real work synchronously from a queue update", async () => {
 	const discarded: string[] = [];
 	runtime.subscribe((event) => {
 		if (event.type === "queue_changed" && event.change.type === "enqueue")
-			discarded.push(...runtime.clearQueue().steering);
+			discarded.push(...runtime.clearQueue().steering.map(({ text }) => text));
 	});
 	await runtime.steer("same text");
 	expect(discarded).toEqual(["same text"]);

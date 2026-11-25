@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ExtensionRunner, SessionBoundaryDraft } from "../extensions/index.ts";
 import { foldReplacements } from "../fold/index.ts";
 import { buildSessionProjection, type SessionEntry } from "../session/index.ts";
+import { withoutContextFolding } from "./fold-index.ts";
 import type { Generation } from "./generation.ts";
 import { awaitPolicy } from "./policy.ts";
 import { convertToLlm, requestTranscript } from "./request.ts";
@@ -52,7 +53,7 @@ export function dispatchBoundary(
 			: generation.project();
 		const contextMessages = requestTranscript(
 			generation.runSystem ?? generation.system,
-			projection.messages,
+			branch && !generation.folding ? withoutContextFolding(projection.messages) : projection.messages,
 			generation.runSystem !== undefined,
 		);
 		return {

@@ -1,10 +1,10 @@
 import { isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { hyperlink } from "@better-pi/tui";
+import type { Theme } from "../../../config/index.ts";
 import { fitLine, wrapText } from "../../text/layout.ts";
 import { shortenHome } from "../../text/paths.ts";
 import { oneLine } from "../../text/sanitize.ts";
-import type { Theme } from "../../theme/theme.ts";
 import type { ChatEnvironment } from "../context.ts";
 import type { ToolResultData } from "../items.ts";
 

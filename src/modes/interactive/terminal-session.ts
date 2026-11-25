@@ -1,5 +1,7 @@
 import { Text, type TuiAltScreen, TuiMainScreen } from "@better-pi/tui";
 
+import { shellLiteral } from "../../process/index.ts";
+
 export type InteractiveRenderer = TuiAltScreen | TuiMainScreen;
 
 export interface TerminalSessionOptions {
@@ -57,9 +59,9 @@ export class TerminalSession {
 		await this.handoff;
 	}
 
-	async showResumeHint(path: string): Promise<void> {
+	async showResumeHint(path: string, platform?: NodeJS.Platform): Promise<void> {
 		const tui = new TuiMainScreen(this.options.tui.terminal);
-		tui.addChild(new Text(`Resume this session with bpi --session ${JSON.stringify(path)}`));
+		tui.addChild(new Text(`Resume this session with bpi --session ${shellLiteral(path, platform)}`));
 		try {
 			tui.start();
 			tui.renderNow();

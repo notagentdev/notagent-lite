@@ -3,8 +3,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
-import { requestChildShutdown } from "../../cli/signals.ts";
 import type { PromptDisposition } from "../../core/index.ts";
+import { requestChildShutdown } from "../../process/index.ts";
 import { maxRpcResponseBytes } from "./encode.ts";
 import { attachJsonlReader, maxRpcFrameBytes } from "./jsonl.ts";
 import type {

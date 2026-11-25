@@ -16,8 +16,8 @@ import type {
 	ModelsSimpleStreamOptions,
 	TextContent,
 } from "@earendil-works/pi-ai";
-import type { CompactionResult } from "../compaction/types.ts";
-import type { CacheWarmingMode, SettingsManager } from "../config/types.ts";
+import type { CompactionResult } from "../compaction/index.ts";
+import type { CacheWarmingMode, SettingsManager } from "../config/index.ts";
 import type {
 	ExtensionCommandContextActions,
 	ExtensionErrorListener,
@@ -30,11 +30,11 @@ import type {
 	ShutdownHandler,
 	ToolDefinition,
 	ToolInfo,
-} from "../extensions/types.ts";
+} from "../extensions/index.ts";
 import type { ModelRuntimeContract as ModelRuntime } from "../models/index.ts";
-import type { PromptTemplate, ResourceLoader } from "../resources/types.ts";
-import type { BranchSummaryEntry, CustomMessage, SessionEntry, SessionManager, UsageEntry } from "../session/types.ts";
-import type { BashOperations } from "../tools/types.ts";
+import type { PromptTemplate, ResourceLoader } from "../resources/index.ts";
+import type { BranchSummaryEntry, CustomMessage, SessionEntry, SessionManager, UsageEntry } from "../session/index.ts";
+import type { BashOperations } from "../tools/index.ts";
 
 export type { CacheWarmingAction, CacheWarmingDecision } from "@earendil-works/pi-ai";
 
@@ -167,6 +167,16 @@ export interface ExtensionBindings {
 	abortHandler?: () => void;
 	shutdownHandler?: ShutdownHandler;
 	onError?: ExtensionErrorListener;
+}
+
+export interface QueuedInput {
+	text: string;
+	images: ImageContent[];
+}
+
+export interface QueueSnapshot {
+	steering: QueuedInput[];
+	followUp: QueuedInput[];
 }
 
 export type QueuedInputDisposition = "handled" | "queued";
@@ -410,7 +420,9 @@ export interface AgentSession {
 	 * Useful for restoring to editor when user aborts.
 	 * @returns Object with steering and followUp arrays
 	 */
-	clearQueue(): { steering: string[]; followUp: string[] };
+	clearQueue(): QueueSnapshot;
+
+	getQueueSnapshot(): QueueSnapshot;
 
 	/** Number of pending messages (includes both steering and follow-up) */
 	readonly pendingMessageCount: number;
@@ -514,6 +526,10 @@ export interface AgentSession {
 	 * Toggle auto-compaction setting.
 	 */
 	setAutoCompactionEnabled(enabled: boolean): void;
+
+	setContextFoldingEnabled(enabled: boolean): void;
+
+	readonly contextFoldingEnabled: boolean;
 
 	/** Whether auto-compaction is enabled */
 	readonly autoCompactionEnabled: boolean;

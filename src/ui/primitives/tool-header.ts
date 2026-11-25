@@ -1,6 +1,6 @@
 import { sliceByColumn, visibleWidth } from "@better-pi/tui";
+import type { Theme } from "../../config/index.ts";
 import { appendRows, blankRow } from "../text/layout.ts";
-import type { Theme } from "../theme/theme.ts";
 
 /** Every row of a dot block after its heading row starts at this column. */
 export const BODY_COLUMN = 2;

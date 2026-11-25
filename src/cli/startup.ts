@@ -13,7 +13,6 @@ import {
 } from "../config/index.ts";
 import type { SessionDependencies } from "../core/index.ts";
 import { discoverAndLoadExtensions, ExtensionRunner, type InlineExtension } from "../extensions/index.ts";
-import { builtinProviderFactories } from "../models/builtins.ts";
 import { ModelRegistry, ModelRuntime, type ModelRuntimeOptions } from "../models/index.ts";
 import { PackageManager } from "../packages/index.ts";
 import type { SessionManager } from "../session/index.ts";
@@ -38,21 +37,14 @@ const absolutePaths = (paths: string[] | undefined, base: string) =>
 export async function createModels(startup: StartupOptions, cwd: string, signal: AbortSignal): Promise<ModelRuntime> {
 	const { args, agentDir, env, modelOptions = {} } = startup;
 	const provider = explicitProvider(startup);
-	const factories = modelOptions.providerFactories ?? builtinProviderFactories;
 	const offline = args.offline || env.BPI_OFFLINE === "1";
 	const models = await ModelRuntime.create({
 		agentDir,
-		credentials: new FileCredentialStore(agentDir, new ConfigValueResolver({ cwd, env })),
+		credentials: new FileCredentialStore(agentDir, new ConfigValueResolver({ cwd, env }), {
+			isolatedProvider: provider !== undefined,
+		}),
 		...modelOptions,
-		...(provider
-			? {
-					providerFactories: Object.fromEntries(
-						Object.entries(factories).filter(([id]) => id.toLowerCase() === provider),
-					),
-					allowModelNetwork: false,
-					refreshOnCreate: false,
-				}
-			: {}),
+		...(provider ? { selectedProvider: provider, allowModelNetwork: false, refreshOnCreate: false } : {}),
 		...(offline ? { allowModelNetwork: false, refreshOnCreate: false } : {}),
 		signal,
 	});
@@ -111,7 +103,7 @@ export async function loadExtensionsFor(
 		agentDir,
 		modelRuntime: models,
 		codingAgentEntry: fileURLToPath(
-			new URL(`../index.${import.meta.url.endsWith(".ts") ? "ts" : "js"}`, import.meta.url),
+			import.meta.url.endsWith(".ts") ? new URL("../index.ts", import.meta.url) : import.meta.resolve("better-pi"),
 		),
 		cliPaths: absolutePaths(args.extensions, startup.cwd),
 		settingsPaths: [

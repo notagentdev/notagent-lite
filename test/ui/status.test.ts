@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { createBuiltinTheme } from "../../src/config/theme/load.ts";
 import { renderIndicator } from "../../src/ui/status/indicator.ts";
 import { AnimationScheduler, BLINK_PERIOD_MS, type TimerHost } from "../../src/ui/status/scheduler.ts";
 import { fadeAt, fadeTowardBackground, shimmer } from "../../src/ui/status/shimmer.ts";
 import { StatusRegion } from "../../src/ui/status/status-region.ts";
-import { createBuiltinTheme } from "../../src/ui/theme/load.ts";
 import { darkTheme, expectExactWidth, frame, WIDTHS } from "./helpers.ts";
 
 const theme = darkTheme();

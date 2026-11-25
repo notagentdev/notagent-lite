@@ -1,7 +1,7 @@
 import { stripTerminalSequences, type Terminal, visibleWidth } from "@better-pi/tui";
 import { expect } from "vitest";
-import { createBuiltinTheme } from "../../src/ui/theme/load.ts";
-import type { Theme } from "../../src/ui/theme/theme.ts";
+import { createBuiltinTheme } from "../../src/config/theme/load.ts";
+import type { Theme } from "../../src/config/theme/theme.ts";
 
 export const WIDTHS = [1, 2, 10, 40, 80, 200] as const;
 

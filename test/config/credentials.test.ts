@@ -266,3 +266,13 @@ it("Credential helpers receive record-specific environments and report a nonzero
 	expect((await store.read("second"))?.key).toBe("second");
 	await expect(store.read("failed")).rejects.toThrow(/^Configured credential helper failed \(exit 2\)$/);
 });
+
+it("reads and updates a selected credential without validating unrelated records", async () => {
+	await mkdir(agent);
+	await writeFile(auth, JSON.stringify({ provider: saved, malformed: { type: "oauth" } }), { mode: 0o600 });
+	const store = new FileCredentialStore(agent, undefined, { isolatedProvider: true });
+	await expect(store.read("provider")).resolves.toEqual(saved);
+	await expect(store.modify("provider", async () => fresh)).resolves.toEqual(fresh);
+	expect(JSON.parse(await readFile(auth, "utf8"))).toEqual({ provider: fresh, malformed: { type: "oauth" } });
+	await expect(store.list()).rejects.toThrow("Invalid credential for provider malformed");
+});

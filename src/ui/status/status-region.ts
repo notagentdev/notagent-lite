@@ -1,6 +1,6 @@
 import type { Component } from "@better-pi/tui";
+import type { Theme } from "../../config/index.ts";
 import { blankRow } from "../text/layout.ts";
-import type { Theme } from "../theme/theme.ts";
 import {
 	hasIndicatorClock,
 	type IndicatorOptions,

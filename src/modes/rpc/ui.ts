@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { createBuiltinTheme } from "../../config/index.ts";
 import { createNoopUI, type ExtensionUIContext, type ExtensionUIDialogOptions } from "../../extensions/index.ts";
-import { createBuiltinTheme } from "../../ui/index.ts";
 import type { RpcExtensionUIRequest, RpcExtensionUIResponse } from "./protocol.ts";
 
 type RequestBody<T = RpcExtensionUIRequest> = T extends RpcExtensionUIRequest ? Omit<T, "id" | "type"> : never;

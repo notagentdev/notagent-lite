@@ -40,8 +40,7 @@ import typescript from "highlight.js/lib/languages/typescript.js";
 import vim from "highlight.js/lib/languages/vim.js";
 import xml from "highlight.js/lib/languages/xml.js";
 import yaml from "highlight.js/lib/languages/yaml.js";
-import type { Theme } from "./theme.ts";
-import type { UiColor } from "./tokens.ts";
+import type { Theme, UiColor } from "../../config/index.ts";
 
 // Only the grammars the extension map below can name are registered: loading all of highlight.js costs
 // about three times as much startup time.

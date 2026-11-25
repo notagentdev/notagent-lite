@@ -8,11 +8,14 @@ import {
 	Text,
 	type TUI,
 } from "@better-pi/tui";
+import type { ThemeContract } from "../ui/index.ts";
 import {
 	createKeybindingHints,
 	getEditorTheme as editorTheme,
+	getActiveTheme,
 	getLanguageFromPath,
 	highlightCode as highlight,
+	liveTheme,
 	getMarkdownTheme as markdownTheme,
 	renderDiffRows,
 	getSelectListTheme as selectListTheme,
@@ -20,8 +23,6 @@ import {
 	DynamicBorder as UiDynamicBorder,
 	Theme as UiTheme,
 } from "../ui/index.ts";
-import type { Theme as ThemeContract } from "../ui/types.ts";
-import { getActiveTheme, liveTheme } from "./active-theme.ts";
 
 export type Theme = ThemeContract;
 export const Theme = UiTheme;

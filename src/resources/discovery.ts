@@ -2,8 +2,8 @@ import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { SourceInfo } from "../config/index.ts";
 import { CONFIG_DIR_NAME, expandHome, getPiCompatibilityPaths } from "../config/index.ts";
-import type { SourceInfo } from "../config/types.ts";
 import { stripBom } from "./frontmatter.ts";
 import type { PathMetadata, ResourceDiagnostic } from "./types.ts";
 

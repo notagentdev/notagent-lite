@@ -1,6 +1,9 @@
 import { Text, TuiMainScreen } from "@better-pi/tui";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { describe, expect, it } from "vitest";
+import { DARK_THEME } from "../../src/config/theme/builtin.ts";
+import { validateThemeJson } from "../../src/config/theme/load.ts";
+import { TOKEN_NAMES, tokenRecord } from "../../src/config/theme/tokens.ts";
 import { FileReferenceProvider, SlashCommandProvider } from "../../src/ui/dialogs/autocomplete.ts";
 import { keyHint } from "../../src/ui/dialogs/dialog-kit.ts";
 import { EditorDialog } from "../../src/ui/dialogs/editor-dialog.ts";
@@ -13,9 +16,6 @@ import { createUserMessageSelector } from "../../src/ui/dialogs/simple-selectors
 import { TreeSelector } from "../../src/ui/dialogs/tree-selector.ts";
 import { ChatMarkdown } from "../../src/ui/markdown/chat-markdown.ts";
 import { createKeybindingHints } from "../../src/ui/shared/keybinding-hints.ts";
-import { DARK_THEME } from "../../src/ui/theme/builtin.ts";
-import { validateThemeJson } from "../../src/ui/theme/load.ts";
-import { TOKEN_NAMES, tokenRecord } from "../../src/ui/theme/tokens.ts";
 import type { ToolItem, TranscriptItem } from "../../src/ui/transcript/items.ts";
 import { Transcript } from "../../src/ui/transcript/transcript.ts";
 import { dialogContext } from "./dialogs/dialog-helpers.ts";

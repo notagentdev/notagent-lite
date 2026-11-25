@@ -13,7 +13,8 @@ import type {
 	ExtensionUIDialogOptions,
 	ExtensionWidgetOptions,
 	WorkingIndicatorOptions,
-} from "../../extensions/types.ts";
+} from "../../extensions/index.ts";
+import type { ReadonlyFooterDataProvider, ThemeContract as Theme } from "../../ui/index.ts";
 import {
 	type AppKeybindingsManager,
 	type Theme as ChatTheme,
@@ -26,7 +27,6 @@ import {
 	SelectDialog,
 	sanitizeText,
 } from "../../ui/index.ts";
-import type { ReadonlyFooterDataProvider, Theme } from "../../ui/types.ts";
 import type { Blocked, Dialogs, DisposableComponent } from "./dialogs.ts";
 
 interface ExtensionView {

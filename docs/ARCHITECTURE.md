@@ -38,11 +38,14 @@ src/
   models/       model runtime on pi-ai: providers, custom providers, model resolution, thinking levels
   resources/    system prompt, context files, skills, prompt templates
   packages/     pi packages: install, remove, list, update; manifest resolution
-  extensions/   pi extension host: API types, loader, runner, compatibility entry points
+  extensions/   pi extension host: API types, discovery, loader, runner
   core/         SessionRuntime: the single owner of a session's lifecycle
   modes/        print, json, rpc, interactive
   ui/           chat components and theme of the interactive mode
   cli/          argument parsing and main
+  compat/       adapters that give pi's signatures where ours differ (used only by index.ts)
+  index.ts      the public package entry: what pi extensions import (see COMPATIBILITY.md)
+  cli.ts        the bin entry
 packages/tui/   fork of pi-tui
 ```
 
@@ -50,7 +53,8 @@ Layering — a module imports values only from modules on a lower line; `import 
 
 ```
 cli
-modes   ui
+modes
+ui
 core
 extensions
 fold   compaction   resources   models   packages
@@ -59,6 +63,7 @@ process   fs
 ```
 
 Every module exposes its API through `src/<module>/index.ts`; other modules import only from there.
+`test/architecture.test.ts` reads the table above and checks every import in `src/` against it.
 Type-only contracts shared between modules live in `src/<module>/types.ts`.
 
 ## The central decisions

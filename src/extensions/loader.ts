@@ -59,7 +59,7 @@ async function createImporter(entryPath: string, cwd: string) {
 		"pi-ai/oauth": oauth,
 		"pi-ai/providers/all": providers,
 	};
-	const virtualModules: Record<string, unknown> = {};
+	const virtualModules: Record<string, unknown> = { "better-pi": codingAgent, "@better-pi/tui": tui };
 	for (const scope of ["@earendil-works", "@mariozechner"]) {
 		for (const [name, module] of Object.entries(hostModules)) virtualModules[`${scope}/${name}`] = module;
 	}

@@ -11,10 +11,6 @@ export interface TerminalStreams {
 	stdout: Writable;
 }
 
-export function shellLiteral(value: string, platform = process.platform): string {
-	return platform === "win32" ? `'${value.replaceAll("'", "''")}'` : `'${value.replaceAll("'", "'\\''")}'`;
-}
-
 export function validateSessionOptions(args: Args): void {
 	if (args.sessionId && !/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(args.sessionId)) {
 		throw new Error(

@@ -1,5 +1,5 @@
+import type { Theme } from "../../config/index.ts";
 import type { FrameTime } from "../status/scheduler.ts";
-import type { Theme } from "../theme/theme.ts";
 import type { KeybindingHints } from "../types.ts";
 
 /** Display texts of the keys that hints name, as the key bindings format them. */

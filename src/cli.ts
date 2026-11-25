@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-import { runEntry } from "./cli/entry.ts";
-import { errorMessage } from "./cli/main.ts";
+import { errorMessage, runEntry } from "./cli/index.ts";
 
 try {
 	const code = await runEntry(import.meta.url, process.argv.slice(2));

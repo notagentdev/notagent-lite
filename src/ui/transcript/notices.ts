@@ -1,5 +1,5 @@
+import type { UiColor } from "../../config/index.ts";
 import { blankRow, textRows } from "../text/layout.ts";
-import type { UiColor } from "../theme/tokens.ts";
 import type { RenderContext } from "./context.ts";
 import type { NoticeItem } from "./items.ts";
 

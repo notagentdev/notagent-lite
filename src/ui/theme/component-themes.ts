@@ -1,6 +1,6 @@
 import type { EditorTheme, MarkdownTheme, SelectListTheme, SettingsListTheme } from "@better-pi/tui";
+import type { Theme } from "../../config/index.ts";
 import { highlightCode } from "./highlight.ts";
-import type { Theme } from "./theme.ts";
 
 /** Editor colours: pi's `EditorTheme` plus the prompt glyph and the bash-mode border of the chat specification. */
 export interface ChatEditorTheme extends EditorTheme {

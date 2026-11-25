@@ -252,3 +252,13 @@ export function execFileCaptured(
 	}
 	return captureOwned(spawnOwned(command, args, options, host), options.maxBytes);
 }
+
+export { shellLiteral } from "./shell-literal.ts";
+export {
+	bindShutdownSignals,
+	boundedAfterAbort,
+	requestChildShutdown,
+	type SignalSource,
+	signalExitCode,
+	watchSignals,
+} from "./signals.ts";

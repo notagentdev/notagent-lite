@@ -1,4 +1,5 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { EventEmitter } from "node:events";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Text, TuiAltScreen, TuiMainScreen } from "@better-pi/tui";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
@@ -8,6 +9,7 @@ import { SettingsManager } from "../../../src/config/index.ts";
 import { SessionRuntime } from "../../../src/core/index.ts";
 import { defineTool } from "../../../src/extensions/index.ts";
 import { ModelRuntime } from "../../../src/models/index.ts";
+import { TerminalSession } from "../../../src/modes/interactive/terminal-session.ts";
 import { ResourceLoader } from "../../../src/resources/index.ts";
 import { SessionManager } from "../../../src/session/index.ts";
 import { deferred, fixture } from "../../core/fixture.ts";
@@ -550,5 +552,156 @@ it("Fullscreen prompt navigation jumps to the marked user rows", async () => {
 	const previous = renderer.viewportTop;
 	ui.terminal.key("\x1b[1;5B");
 	await vi.waitFor(() => expect(renderer.viewportTop).toBeGreaterThan(previous));
+	await ui.quit();
+});
+
+it.each(["dequeue", "interrupt"] as const)("resubmits text and image-only queued drafts after %s", async (action) => {
+	const started = deferred();
+	const { runtime, payloads } = await fixture(
+		[
+			async (...[, options]) => {
+				started.resolve();
+				await new Promise<void>((resolve) =>
+					options?.signal?.addEventListener("abort", () => resolve(), { once: true }),
+				);
+				return fauxAssistantMessage("interrupted");
+			},
+			fauxAssistantMessage("Both images received"),
+		],
+		{ models: [{ id: "vision", input: ["text", "image"] }], payload: true },
+	);
+	const images = [
+		{ type: "image" as const, mimeType: "image/png", data: "aW1hZ2Ux" },
+		{ type: "image" as const, mimeType: "image/png", data: "aW1hZ2Uy" },
+	];
+	const ui = await run(runtime, { pasteImage: async () => images.shift() });
+	ui.terminal.enter("start running");
+	await started.promise;
+	ui.terminal.key("\x16");
+	await ui.see("Image attached (1 pending)");
+	ui.terminal.enter("describe both");
+	await vi.waitFor(() =>
+		expect(runtime.getQueueSnapshot().steering).toEqual([
+			{ text: "describe both", images: [{ type: "image", mimeType: "image/png", data: "aW1hZ2Ux" }] },
+		]),
+	);
+	await vi.waitFor(() => expect(runtime.pendingMessageCount).toBe(1));
+	ui.terminal.key("\x16");
+	await vi.waitFor(() => expect(images).toHaveLength(0));
+	ui.terminal.key("\x1b\r");
+	await vi.waitFor(() =>
+		expect(runtime.getQueueSnapshot().followUp).toEqual([
+			{ text: "", images: [{ type: "image", mimeType: "image/png", data: "aW1hZ2Uy" }] },
+		]),
+	);
+	if (action === "dequeue") {
+		ui.terminal.key(process.platform === "win32" ? "\x1bq" : "\x1b[1;3A");
+		await vi.waitFor(() => expect(runtime.pendingMessageCount).toBe(0));
+	}
+	ui.terminal.key("\x1b");
+	await runtime.waitForIdle();
+	await ui.see("describe both");
+	ui.terminal.enter("");
+	await ui.see("Both images received");
+	expect(payloads.at(-1)?.findLast(({ role }) => role === "user")).toMatchObject({
+		content: [
+			{ type: "text", text: "describe both" },
+			{ type: "image", data: "aW1hZ2Ux" },
+			{ type: "image", data: "aW1hZ2Uy" },
+		],
+	});
+	await ui.quit();
+});
+
+it.each([
+	["SIGBREAK", 149],
+	["SIGHUP", 129],
+] as const)("restores the terminal and unbinds Windows handlers after %s", async (signal, code) => {
+	const { runtime } = await fixture();
+	const signals = new EventEmitter();
+	const ui = await run(runtime, { platform: "win32", signals });
+	expect(signals.listenerCount(signal)).toBe(1);
+	signals.emit(signal);
+	expect(await ui.closed).toBe(code);
+	expect(signals.eventNames()).toEqual([]);
+	expect(ui.terminal.output).toContain("drain");
+	expect(ui.terminal.output.slice(-2)).toEqual(["stop", "show"]);
+});
+
+it.each([
+	["darwin", "/tmp/O'Neil/$project/chat.jsonl", "'/tmp/O'\\''Neil/$project/chat.jsonl'"],
+	["win32", "C:\\Users\\O'Neil\\$project\\chat.jsonl", "'C:\\Users\\O''Neil\\$project\\chat.jsonl'"],
+] as const)("prints a shell-literal resume hint on %s", async (platform, path, literal) => {
+	const terminal = new RecordingTerminal();
+	terminal.columns = 120;
+	const session = new TerminalSession({
+		tui: new TuiAltScreen(terminal),
+		signal: new AbortController().signal,
+		onStart: () => undefined,
+		onStop: () => undefined,
+	});
+	await session.showResumeHint(path, platform);
+	expect(terminal.output.join("")).toContain(`bpi --session ${literal}`);
+});
+
+it("renders pending write and read-only edit previews before tools execute", async () => {
+	const entered = deferred();
+	const release = deferred();
+	const { runtime, cwd } = await fixture(
+		[
+			fauxAssistantMessage([
+				fauxToolCall("write", { path: "new.txt", content: "first\nsecond\n\n" }),
+				fauxToolCall("edit", { path: "edit.txt", edits: [{ oldText: "original", newText: "replacement" }] }),
+				fauxToolCall("edit", { path: "missing.txt", edits: [{ oldText: "old", newText: "new" }] }),
+				fauxToolCall("edit", { path: "no-match.txt", edits: [{ oldText: "nope", newText: "new" }] }),
+			]),
+			fauxAssistantMessage("tools finished"),
+		],
+		{
+			extensions: [
+				(pi) => {
+					pi.on("tool_call", async () => {
+						entered.resolve();
+						await release.promise;
+					});
+				},
+			],
+		},
+	);
+	const file = join(cwd, "edit.txt");
+	await Promise.all([writeFile(file, "before\noriginal\nafter\n"), writeFile(join(cwd, "no-match.txt"), "different")]);
+	const ui = await run(runtime);
+	ui.terminal.enter("run file tools");
+	await entered.promise;
+	try {
+		await ui.see("Added 2 lines");
+		await ui.see("+2 second");
+		await ui.see("-2 original");
+		await ui.see("+2 replacement");
+		await ui.see("Could not edit file: missing.txt. Error code: ENOENT.");
+		await ui.see("Could not find the exact text in no-match.txt");
+		await expect(readFile(join(cwd, "new.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+		expect(await readFile(file, "utf8")).toContain("original");
+	} finally {
+		release.resolve();
+	}
+	await ui.see("tools finished");
+	expect(await readFile(file, "utf8")).toContain("replacement");
+	await ui.quit();
+});
+
+it("toggles and saves context folding from the settings selector", async () => {
+	const { runtime, settings } = await fixture();
+	const ui = await run(runtime);
+	ui.terminal.enter("/settings");
+	await ui.see("Context folding");
+	ui.terminal.key("\x1b[B");
+	ui.terminal.key("\r");
+	await vi.waitFor(() => expect(settings.getContextFolding()).toBe(false));
+	expect(runtime.getActiveTools()).not.toContain("context_fold");
+	ui.terminal.key("\r");
+	await vi.waitFor(() => expect(settings.getContextFolding()).toBe(true));
+	expect(runtime.getActiveTools()).toContain("context_fold");
+	ui.terminal.key("\x1b");
 	await ui.quit();
 });

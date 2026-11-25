@@ -1,6 +1,6 @@
-import type { SettingsManager, SourceInfo, SourceScope } from "../config/types.ts";
-import type { EventBus, InlineExtension, LoadExtensionsResult } from "../extensions/types.ts";
-import type { Theme } from "../ui/types.ts";
+import type { SettingsManager, SourceInfo, SourceScope } from "../config/index.ts";
+import type { EventBus, InlineExtension, LoadExtensionsResult } from "../extensions/index.ts";
+import type { Theme } from "../ui/index.ts";
 
 /** Pre-loaded project context file. */
 export interface ContextFile {

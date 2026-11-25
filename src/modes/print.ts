@@ -1,7 +1,7 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import type { InitialMessages } from "../cli/initial-message.ts";
 import type { SessionRuntime } from "../core/index.ts";
 import type { OutputWriter } from "./output.ts";
+import type { InitialMessages } from "./types.ts";
 
 export interface OneShotOptions extends InitialMessages {
 	output: OutputWriter;

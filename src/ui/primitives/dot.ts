@@ -1,5 +1,5 @@
+import type { Theme } from "../../config/index.ts";
 import { oneLine } from "../text/sanitize.ts";
-import type { Theme } from "../theme/theme.ts";
 
 /** The state a block's status dot shows. */
 export type DotState = "queued" | "running" | "success" | "error";

@@ -1,5 +1,5 @@
 import { type Component, type Focusable, visibleWidth } from "@better-pi/tui";
-import type { SessionInfo } from "../../session/types.ts";
+import type { SessionInfo } from "../../session/index.ts";
 import { blankRow, textRows, truncateLine } from "../text/layout.ts";
 import { shortenHome } from "../text/paths.ts";
 import { sanitizeLine } from "../text/sanitize.ts";

@@ -1,6 +1,6 @@
 import type { Component } from "@better-pi/tui";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
-import type { ToolRenderContext } from "../../../extensions/types.ts";
+import type { ToolRenderContext } from "../../../extensions/index.ts";
 import { BODY_COLUMN } from "../../primitives/tool-header.ts";
 import { appendRows, blankRow, textRows, wrapText } from "../../text/layout.ts";
 import { oneLine, sanitizeText } from "../../text/sanitize.ts";

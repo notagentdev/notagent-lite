@@ -1,6 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { contentText, type Message } from "@earendil-works/pi-ai";
-import type { SessionEntry } from "../session/types.ts";
+import type { SessionEntry } from "../session/index.ts";
 import type { CompactionDetails, FileOperations } from "./types.ts";
 
 export function createFileOps(): FileOperations {

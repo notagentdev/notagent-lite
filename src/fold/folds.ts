@@ -1,6 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { ContextEditEntry, SessionEntry } from "../session/index.ts";
 import { estimateTokens, projectContextEntry } from "../session/index.ts";
-import type { ContextEditEntry, SessionEntry } from "../session/types.ts";
 import { foldMessage } from "./message.ts";
 import { FOLD_REMINDER_TYPE, type FoldRecord, readFoldRecord, readUnfoldTarget } from "./records.ts";
 

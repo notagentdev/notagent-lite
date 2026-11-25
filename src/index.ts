@@ -22,30 +22,7 @@ export {
 	shouldCompact,
 } from "./compaction/index.ts";
 export {
-	createSyntheticSourceInfo,
-	formatReadLineRange,
-	getDocsPath,
-	getLastAssistantUsage,
-	getPackageDir,
-	truncateToVisualLines,
-	type VisualTruncateResult,
-} from "./compat/helpers.ts";
-export {
 	BorderedLoader,
-	DynamicBorder,
-	getEditorTheme,
-	getMarkdownTheme,
-	getSelectListTheme,
-	getSettingsListTheme,
-	highlightCode,
-	keyHint,
-	keyText,
-	type RenderDiffOptions,
-	rawKeyHint,
-	renderDiff,
-	Theme,
-} from "./compat/theme.ts";
-export {
 	createBashTool,
 	createBashToolDefinition,
 	createCodingTools,
@@ -58,8 +35,27 @@ export {
 	createPowerShellToolDefinition,
 	createReadOnlyTools,
 	createReadTool,
+	createSyntheticSourceInfo,
 	createWriteTool,
-} from "./compat/tools.ts";
+	DynamicBorder,
+	formatReadLineRange,
+	getDocsPath,
+	getEditorTheme,
+	getLastAssistantUsage,
+	getMarkdownTheme,
+	getPackageDir,
+	getSelectListTheme,
+	getSettingsListTheme,
+	highlightCode,
+	keyHint,
+	keyText,
+	type RenderDiffOptions,
+	rawKeyHint,
+	renderDiff,
+	Theme,
+	truncateToVisualLines,
+	type VisualTruncateResult,
+} from "./compat/index.ts";
 export {
 	CONFIG_DIR_NAME,
 	type CompactionModelOverride,
@@ -118,9 +114,10 @@ export {
 	type VirtualModelDefinition,
 	type VirtualModelStateData,
 } from "./models/index.ts";
-export { type JsonAgentSessionEvent, type OneShotOptions as PrintModeOptions, runPrintMode } from "./modes/index.ts";
 export {
+	type JsonAgentSessionEvent,
 	type ModelInfo,
+	type OneShotOptions as PrintModeOptions,
 	RpcClient,
 	type RpcClientOptions,
 	type RpcCommand,
@@ -129,8 +126,9 @@ export {
 	type RpcExtensionUIResponse,
 	type RpcResponse,
 	type RpcSessionState,
+	runPrintMode,
 	runRpcMode,
-} from "./modes/rpc/index.ts";
+} from "./modes/index.ts";
 export {
 	type BuildSystemPromptOptions,
 	formatSkillsForPrompt,
@@ -241,7 +239,6 @@ export {
 	type WriteToolOptions,
 	withFileMutationQueue,
 } from "./tools/index.ts";
-export { CustomEditor, getLanguageFromPath } from "./ui/index.ts";
 export type {
 	CustomEditorOptions,
 	ReadonlyFooterDataProvider,
@@ -250,4 +247,5 @@ export type {
 	ThemeColor,
 	ThemeStyle,
 	ThemeToken,
-} from "./ui/types.ts";
+} from "./ui/index.ts";
+export { CustomEditor, getLanguageFromPath } from "./ui/index.ts";

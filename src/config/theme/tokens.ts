@@ -1,4 +1,4 @@
-import type { ThemeBg, ThemeColor, ThemeColorValue, ThemeJson } from "../types.ts";
+import type { ThemeBg, ThemeColor, ThemeColorValue, ThemeJson } from "../../ui/index.ts";
 
 /** Foreground tokens: pi's set plus the notagent keys of the chat specification. */
 export type UiColor = ThemeColor | "badgeText" | "modePlan" | "modeAcceptEdits" | "modeAuto" | "modeYolo";

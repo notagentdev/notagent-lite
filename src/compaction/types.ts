@@ -1,6 +1,6 @@
 import type { AgentMessage, StreamFn, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Model, RetryCallbacks, RetryPolicy, Usage } from "@earendil-works/pi-ai";
-import type { SessionEntry } from "../session/types.ts";
+import type { SessionEntry } from "../session/index.ts";
 
 /** Details stored in CompactionEntry.details for file tracking */
 export interface CompactionDetails {

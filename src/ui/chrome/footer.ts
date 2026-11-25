@@ -1,9 +1,9 @@
 import { type Component, truncateToWidth, visibleWidth } from "@better-pi/tui";
+import type { Theme } from "../../config/index.ts";
 import { formatTokenCount } from "../text/format.ts";
 import { blankRow } from "../text/layout.ts";
 import { shortenHome } from "../text/paths.ts";
 import { sanitizeLine } from "../text/sanitize.ts";
-import type { Theme } from "../theme/theme.ts";
 
 /** Token and cost totals over the whole session (assistant messages, tool results, summaries, compactions). */
 export interface FooterUsage {

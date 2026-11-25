@@ -1,6 +1,6 @@
 import type { AssistantMessage, ImageContent, JsonValue, TextContent, Usage } from "@earendil-works/pi-ai";
-import type { MessageRenderer, ToolRenderers } from "../../extensions/types.ts";
-import type { CustomMessage } from "../../session/types.ts";
+import type { MessageRenderer, ToolRenderers } from "../../extensions/index.ts";
+import type { CustomMessage } from "../../session/index.ts";
 import type { DotState } from "../primitives/dot.ts";
 import type { CompactionReason } from "../status/indicator.ts";
 
@@ -73,6 +73,7 @@ export interface ToolItem extends ItemBase {
 	readonly partial: boolean;
 	/** Renderers of the tool's definition (extension tools); absent for built-in tools. */
 	readonly renderers?: ToolRenderers;
+	readonly writePreview?: readonly string[];
 	/** Diff preview of an `edit` call, computed by the host from the file before the result arrives. */
 	readonly editPreview?:
 		| { readonly kind: "diff"; readonly diff: string }

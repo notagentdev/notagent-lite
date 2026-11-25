@@ -256,7 +256,7 @@ it("A drain run with nothing left to admit sends no request", async () => {
 	admit.resolve();
 	await queued.promise;
 	expect(runtime.phase).toBe("preflight");
-	expect(runtime.clearQueue()).toEqual({ steering: [], followUp: ["discard"] });
+	expect(runtime.clearQueue()).toEqual({ steering: [], followUp: [{ text: "discard", images: [] }] });
 	finishBash.resolve();
 	await Promise.all([shell, followUp, runtime.waitForIdle()]);
 	expect(faux.state.callCount).toBe(1);
@@ -482,7 +482,7 @@ it("Clearing the queue at drain startup prevents an empty turn and its settlemen
 	await run;
 	const restored: string[] = [];
 	runtime.subscribe((event) => {
-		if (event.type === "agent_start") restored.push(...runtime.clearQueue().followUp);
+		if (event.type === "agent_start") restored.push(...runtime.clearQueue().followUp.map(({ text }) => text));
 	});
 	release.resolve();
 	await followUp;

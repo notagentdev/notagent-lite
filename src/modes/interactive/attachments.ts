@@ -1,9 +1,7 @@
 import { resolve } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
-import { readAttachment } from "../../cli/initial-message.ts";
 import { expandHome } from "../../config/index.ts";
-import { detectImage } from "../../tools/fs/image.ts";
-import { createFindToolDefinition } from "../../tools/index.ts";
+import { createFindToolDefinition, detectImage, readAttachment } from "../../tools/index.ts";
 
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 const MAX_REFERENCES = 16;

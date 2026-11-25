@@ -1,10 +1,11 @@
-import { fauxAssistantMessage, fauxToolCall, type Message } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall, getCurrentTools, type Message } from "@earendil-works/pi-ai";
 import { builtinModels, getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { expect, it, vi } from "vitest";
 import { SessionFoldIndex } from "../../src/core/fold-index.ts";
+import { convertToLlm } from "../../src/core/index.ts";
 import { FOLD_ENTRY_TYPE, FOLD_REMINDER_TYPE, pinFoldFrontier } from "../../src/fold/index.ts";
 import { SessionManager } from "../../src/session/index.ts";
-import { fixture, required, text } from "./fixture.ts";
+import { deferred, fixture, required, text } from "./fixture.ts";
 
 async function anthropicPayload(messages: Message[]) {
 	const model = getBuiltinModel("anthropic", "claude-sonnet-4-6");
@@ -194,4 +195,60 @@ it("Appends only the new fold entries and rebuilds after a context edit or leaf 
 	expect(analysis.indexOf(second)).toBeUndefined();
 	expect(analysis.stats.rebuilds).toBe(rebuilds + 2);
 	expect(branch).toHaveBeenCalledOnce();
+});
+
+it("removes folding from the prompt and restores raw history immediately and at the next request", async () => {
+	const entered = deferred();
+	const release = deferred();
+	const { runtime, session, faux, payloads } = await fixture(
+		[fauxAssistantMessage("original answer"), fauxAssistantMessage("recent answer")],
+		{ payload: true, settings: { contextFolding: false } },
+	);
+	await runtime.prompt("older question");
+	await runtime.prompt("recent question");
+	const original = required(
+		session.getBranch().find((entry) => entry.type === "message" && entry.message.role === "assistant"),
+	);
+	await session.appendCustomEntry(FOLD_ENTRY_TYPE, {
+		firstEntryId: original.id,
+		lastEntryId: original.id,
+		summary: "recorded summary",
+	});
+	await runtime.sendCustomMessage({ customType: FOLD_REMINDER_TYPE, content: "standing reminder", display: false });
+	expect(runtime.getActiveTools()).not.toContain("context_fold");
+	expect(runtime.systemPrompt).not.toContain("context_fold");
+	expect(convertToLlm(runtime.messages).map(text)).toContain("original answer");
+
+	runtime.setContextFoldingEnabled(true);
+	expect(runtime.getActiveTools()).toContain("context_fold");
+	expect(runtime.systemPrompt).toContain("context_fold");
+	expect(convertToLlm(runtime.messages).map(text).join("\n")).toContain("recorded summary");
+	faux.appendResponses([
+		async () => {
+			entered.resolve();
+			await release.promise;
+			return fauxAssistantMessage(fauxToolCall("read", { path: "missing.txt" }));
+		},
+		fauxAssistantMessage("continued after settings change"),
+	]);
+	const pending = runtime.prompt("next request");
+	await entered.promise;
+	try {
+		runtime.setContextFoldingEnabled(false);
+		expect(runtime.systemPrompt).toContain("context_fold");
+		expect(convertToLlm(runtime.messages).map(text).join("\n")).toContain("recorded summary");
+	} finally {
+		release.resolve();
+	}
+	await pending;
+	const request = required(payloads.at(-1));
+	expect(getCurrentTools(request).map(({ name }) => name)).not.toContain("context_fold");
+	expect(request[0]?.content).not.toContain("context_fold");
+	expect(request.map(text)).toContain("original answer");
+	expect(request.map(text)).not.toContain("standing reminder");
+	expect(convertToLlm(runtime.messages).map(text)).toContain("original answer");
+
+	runtime.setContextFoldingEnabled(true);
+	expect(convertToLlm(runtime.messages).map(text).join("\n")).toContain("recorded summary");
+	expect(convertToLlm(runtime.messages).map(text)).not.toContain("original answer");
 });

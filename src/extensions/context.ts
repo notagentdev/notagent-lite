@@ -1,8 +1,8 @@
 import type { Provider } from "@earendil-works/pi-ai";
-import type { ModelRegistry, ProviderConfigInput } from "../models/types.ts";
+import type { ModelRegistryContract as ModelRegistry, ProviderConfigInput } from "../models/index.ts";
 import { normalizeBuildSystemPromptOptions } from "../resources/index.ts";
-import type { ReadonlySessionManager } from "../session/types.ts";
-import type { Theme } from "../ui/types.ts";
+import type { ReadonlySessionManager } from "../session/index.ts";
+import type { ThemeContract as Theme } from "../ui/index.ts";
 import { type HostedExtensionRuntime, notInitialized } from "./runtime.ts";
 import type {
 	ExtensionCommandContext,

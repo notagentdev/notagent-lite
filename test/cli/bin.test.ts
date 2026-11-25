@@ -1,10 +1,10 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { expect, it, vi } from "vitest";
 import { fixture } from "./fixture.ts";
 
@@ -309,4 +309,53 @@ it("routes package and credential commands without starting a session", async ()
 	expect(await auth.done).toBe(0);
 	expect(JSON.parse(auth.stdout.text())).toEqual({ status: "ready", provider: faux.provider.id });
 	expect(faux.state.callCount).toBe(0);
+});
+
+it("runs an explicitly selected one-shot provider with unrelated ambient auth and extension catalogs untouched", async () => {
+	const { agentDir, baseArgs, faux, run } = await fixture([fauxAssistantMessage("selected provider")]);
+	await mkdir(agentDir, { recursive: true });
+	await writeFile(
+		join(agentDir, "models.json"),
+		JSON.stringify({
+			providers: { unrelated: { apiKey: "$UNRELATED_API_KEY" }, invalid: { models: true } },
+		}),
+	);
+	const unrelated = fauxProvider({ provider: "unrelated" });
+	const createUnrelated = vi.fn(() => unrelated.provider);
+	const readUnrelatedCatalog = vi.spyOn(unrelated.provider, "getAllModels");
+	const env = vi.fn(async (name: string) => (name === "UNRELATED_API_KEY" ? "ambient" : undefined));
+	const result = run([...baseArgs, "--no-session", "go"], {
+		modelOptions: {
+			providerFactories: { [faux.provider.id]: () => faux.provider, unrelated: createUnrelated },
+			authContext: { env, fileExists: async () => false },
+		},
+		extensionFactories: [(pi) => pi.registerProvider(unrelated.provider)],
+	});
+	expect(await result.done).toBe(0);
+	expect(result.stdout.text()).toBe("selected provider\n");
+	expect(result.stderr.text()).toBe("");
+	expect(env.mock.calls.flat()).not.toContain("UNRELATED_API_KEY");
+	expect(createUnrelated).not.toHaveBeenCalled();
+	expect(readUnrelatedCatalog).not.toHaveBeenCalled();
+});
+
+it("passes the global context folding setting to the one-shot runtime", async () => {
+	const { agentDir, baseArgs, run } = await fixture([fauxAssistantMessage("fold setting applied")]);
+	await mkdir(agentDir, { recursive: true });
+	await writeFile(join(agentDir, "settings.json"), '{"contextFolding":false}');
+	const prompt = vi.fn();
+	const result = run([...baseArgs, "--no-session", "go"], {
+		extensionFactories: [
+			(pi) => {
+				pi.on("before_agent_start", (event) => {
+					prompt(event.systemPrompt, pi.getActiveTools());
+				});
+			},
+		],
+	});
+	expect(await result.done).toBe(0);
+	expect(prompt).toHaveBeenCalledOnce();
+	const [system, tools] = prompt.mock.calls[0] ?? [];
+	expect(system).not.toContain("context_fold");
+	expect(tools).not.toContain("context_fold");
 });

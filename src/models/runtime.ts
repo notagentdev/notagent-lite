@@ -25,7 +25,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { ConfigValueResolver } from "../config/index.ts";
 import { builtinProviderFactories, hasAmbientCredential } from "./builtins.ts";
-import { loadModelConfig, type ModelConfig } from "./config.ts";
+import { loadModelConfig, type ModelConfig, validateModelProvider } from "./config.ts";
 import { runtimeCredentials } from "./credentials.ts";
 import { loginInteraction, oauthProviders } from "./login.ts";
 import {
@@ -66,6 +66,7 @@ export interface ModelRuntimeOptions extends CreateModelRuntimeOptions {
 export class ModelRuntime implements Runtime {
 	readonly #options: ModelRuntimeOptions;
 	readonly #path: string | undefined;
+	readonly #selectedProvider: string | undefined;
 	readonly #models: MutableModels;
 	readonly #values: ConfigValueResolver;
 	readonly #shutdown = new AbortController();
@@ -90,6 +91,7 @@ export class ModelRuntime implements Runtime {
 	private constructor(options: ModelRuntimeOptions, config: ModelConfig, path: string | undefined) {
 		this.#options = options;
 		this.#path = path;
+		this.#selectedProvider = options.selectedProvider?.trim().toLowerCase();
 		this.#values = new ConfigValueResolver({ cwd: process.cwd() });
 		this.#config = config;
 		this.#factories = new Map(Object.entries(options.providerFactories ?? builtinProviderFactories));
@@ -108,11 +110,19 @@ export class ModelRuntime implements Runtime {
 				? undefined
 				: (options.modelsPath ?? (options.agentDir ? join(options.agentDir, "models.json") : undefined));
 		const factories = options.providerFactories ?? builtinProviderFactories;
-		const config = await loadModelConfig(path, (id) => Object.hasOwn(factories, id));
+		const selected = options.selectedProvider?.trim().toLowerCase();
+		const config = await loadModelConfig(path, (id) => Object.hasOwn(factories, id), selected);
 		options.signal?.throwIfAborted();
 		const runtime = new ModelRuntime(options, config, path);
-		for (const entry of await runtime.listCredentials({ signal: options.signal }))
-			runtime.#stored.set(entry.providerId, entry.type);
+		if (selected === undefined) {
+			for (const entry of await runtime.listCredentials({ signal: options.signal }))
+				runtime.#stored.set(entry.providerId, entry.type);
+		} else {
+			for (const id of runtime.#catalogProviderIds()) {
+				const credential = await runtime.#credentials.credentials.read(id, { signal: options.signal });
+				if (credential) runtime.#stored.set(id, credential.type);
+			}
+		}
 		if (options.refreshOnCreate ?? options.allowModelNetwork) {
 			const timeout =
 				options.modelRefreshTimeoutMs === undefined ? undefined : AbortSignal.timeout(options.modelRefreshTimeoutMs);
@@ -122,7 +132,7 @@ export class ModelRuntime implements Runtime {
 		}
 		if (!(options.refreshOnCreate ?? options.allowModelNetwork)) {
 			await Promise.all(
-				runtime.getProviderIds().map(async (id) => {
+				runtime.#catalogProviderIds().map(async (id) => {
 					const key = runtime.#config.providers.get(id)?.apiKey;
 					if (
 						(key?.includes("$") && !key.startsWith("!")) ||
@@ -140,15 +150,34 @@ export class ModelRuntime implements Runtime {
 			...new Set([
 				...this.#factories.keys(),
 				...this.#config.providers.keys(),
+				...(this.#config.deferred?.keys() ?? []),
 				...this.#extensions.keys(),
 				...this.#virtual.keys(),
 			]),
 		];
 	}
 
+	#inScope(id: string): boolean {
+		return this.#selectedProvider === undefined || id.toLowerCase() === this.#selectedProvider;
+	}
+
+	#catalogProviderIds(): readonly string[] {
+		return this.getProviderIds().filter((id) => this.#inScope(id));
+	}
+
+	#userProvider(id: string) {
+		const { providers, deferred } = this.#config;
+		if (deferred?.has(id)) {
+			const provider = validateModelProvider(id, deferred.get(id), this.#factories.has(id));
+			providers.set(id, provider);
+			deferred.delete(id);
+		}
+		return providers.get(id);
+	}
+
 	getProviders(): readonly Provider[] {
 		const config = this.#config;
-		const providers = this.getProviderIds().flatMap((id) => this.getProvider(id) ?? []);
+		const providers = this.#catalogProviderIds().flatMap((id) => this.getProvider(id) ?? []);
 		return this.#config === config ? providers : this.getProviders();
 	}
 
@@ -157,12 +186,14 @@ export class ModelRuntime implements Runtime {
 		if (existing) return existing.provider;
 		let composition: Composition | undefined;
 		try {
-			composition = this.#compose(id);
-			if (this.#config.providers.get(id)?.models?.length) composition?.validate();
+			const extension = this.#extensions.get(id);
+			composition = extension ? this.#prepareExtension(id, extension) : this.#compose(id);
+			if (!extension && this.#config.providers.get(id)?.models?.length) composition?.validate();
+			if (extension) this.#checkPhysicalConflicts(id, composition);
 		} catch (error) {
-			if (!(error instanceof InvalidUserModel)) throw error;
-			const { providers } = this.#config;
-			this.#config = { providers: new Map(), error: `Invalid models.json (${this.#path}): ${error.message}` };
+			if (!(error instanceof InvalidUserModel) || !this.#inScope(id)) throw error;
+			const { providers, deferred } = this.#config;
+			this.#config = { providers: new Map(), deferred, error: `Invalid models.json (${this.#path}): ${error.message}` };
 			for (const provider of providers.keys()) this.#publish(provider, undefined);
 			composition = this.#compose(id);
 		}
@@ -171,7 +202,7 @@ export class ModelRuntime implements Runtime {
 	}
 
 	#compose(id: string, extension = this.#extensions.get(id)): Composition | undefined {
-		const user = this.#config.providers.get(id);
+		const user = this.#userProvider(id);
 		let base = extension?.native ?? this.#builtins.get(id);
 		if (!base) {
 			base = this.#factories.get(id)?.();
@@ -221,7 +252,7 @@ export class ModelRuntime implements Runtime {
 		}
 		if (this.#catalog) return this.#catalog;
 		const config = this.#config;
-		const catalog = this.getProviderIds().flatMap((provider) => this.getAllModels(provider));
+		const catalog = this.#catalogProviderIds().flatMap((provider) => this.getAllModels(provider));
 		if (this.#config !== config) return this.getAllModels();
 		this.#catalog = catalog;
 		return catalog;
@@ -263,7 +294,7 @@ export class ModelRuntime implements Runtime {
 	};
 
 	getAllAvailable: Runtime["getAllAvailable"] = async (id, options) => {
-		const ids = id === undefined ? this.getProviderIds() : [id];
+		const ids = id === undefined ? this.#catalogProviderIds() : [id];
 		return (
 			await Promise.all(
 				ids.map(async (provider) => {
@@ -279,7 +310,7 @@ export class ModelRuntime implements Runtime {
 		(await this.getAllAvailable(id, options)).filter((model) => isModelType(model, type));
 
 	getAvailableSnapshot: Runtime["getAvailableSnapshot"] = () =>
-		this.getProviderIds().flatMap((id) => {
+		this.#catalogProviderIds().flatMap((id) => {
 			const snapshot = this.#availability.get(id);
 			const models = snapshot ?? (this.getProviderAuthStatus(id).configured ? this.getModels(id) : []);
 			return [
@@ -336,10 +367,11 @@ export class ModelRuntime implements Runtime {
 	}
 
 	getCompatibilityRequestConfig(model: Model<Api>): ReturnType<Runtime["getCompatibilityRequestConfig"]> {
+		const provider = this.getProvider(model.provider);
 		const user = this.#config.providers.get(model.provider);
 		const extension = this.#extensions.get(model.provider)?.config;
 		return {
-			headers: { ...this.getProvider(model.provider)?.headers, ...model.headers },
+			headers: { ...provider?.headers, ...model.headers },
 			authHeader: extension?.authHeader ?? user?.authHeader ?? false,
 		};
 	}
@@ -490,21 +522,18 @@ export class ModelRuntime implements Runtime {
 		if (signal.aborted) return Promise.resolve(aborted());
 		const refresh = this.#refreshQueue.then(async () => {
 			if (signal.aborted) return aborted();
-			const config = await loadModelConfig(this.#path, (id) => this.#factories.has(id));
+			const config = await loadModelConfig(this.#path, (id) => this.#factories.has(id), this.#selectedProvider);
 			if (signal.aborted) return aborted();
 			this.#values.invalidate();
-			const changed = new Set([...this.#config.providers.keys(), ...config.providers.keys()]);
 			const previous = this.#config;
 			this.#config = config;
 			this.#catalog = undefined;
-			for (const id of changed) {
-				if (
-					JSON.stringify(previous.providers.get(id)) !== JSON.stringify(config.providers.get(id)) &&
-					this.#composed.has(id)
-				) {
-					this.#publish(id, undefined);
-					this.getProvider(id);
-				}
+			for (const id of [...this.#composed.keys()]) {
+				const before = previous.providers.get(id) ?? previous.deferred?.get(id);
+				const after = config.providers.get(id) ?? config.deferred?.get(id);
+				if (JSON.stringify(before) === JSON.stringify(after)) continue;
+				this.#publish(id, undefined);
+				if (this.#inScope(id)) this.getProvider(id);
 			}
 			return this.#refresh({ ...options, signal });
 		});
@@ -517,7 +546,7 @@ export class ModelRuntime implements Runtime {
 		const signal = options?.signal ? AbortSignal.any([options.signal, shutdown]) : shutdown;
 		const aborted = () => ({ aborted: true, errors: new Map<string, Error>() });
 		if (signal.aborted) return Promise.resolve(aborted());
-		const ids = options?.providers ?? this.getProviderIds();
+		const ids = options?.providers ?? this.#catalogProviderIds();
 		const errors = new Map<string, Error>();
 		await Promise.all(
 			ids.map(async (id) => {
@@ -576,6 +605,7 @@ export class ModelRuntime implements Runtime {
 
 		const prospective = new Map<string, Provider | undefined>();
 		for (const [id, provider] of providers) {
+			if (!this.#inScope(id)) continue;
 			const candidate = providerFor(id, provider);
 			if (winners.get(id) === provider) prospective.set(id, candidate);
 		}
@@ -584,6 +614,7 @@ export class ModelRuntime implements Runtime {
 			if (!id.trim() || !model.trim() || typeof definition.route !== "function") {
 				throw new Error("registerVirtualModel requires a provider, id and route");
 			}
+			if (!this.#inScope(id)) continue;
 			if (!prospective.has(id)) {
 				const winner = winners.get(id);
 				prospective.set(id, winner ? providerFor(id, winner) : (this.#composed.get(id) ?? this.#compose(id))?.provider);
@@ -609,13 +640,18 @@ export class ModelRuntime implements Runtime {
 		return composition;
 	}
 
-	#register(id: string, extension: ExtensionProvider): void {
-		const composition = this.#prepareExtension(id, extension);
+	#checkPhysicalConflicts(id: string, composition: Composition | undefined): void {
 		const provider = composition?.provider;
+		if (!this.#virtual.has(id)) return;
 		for (const model of provider?.getAllModels?.() ?? provider?.getModels() ?? []) {
 			if (this.#virtual.get(id)?.has(model.id))
 				throw new Error(`Physical model "${id}/${model.id}" conflicts with a virtual model`);
 		}
+	}
+
+	#register(id: string, extension: ExtensionProvider): void {
+		const composition = this.#inScope(id) || this.#composed.has(id) ? this.#prepareExtension(id, extension) : undefined;
+		this.#checkPhysicalConflicts(id, composition);
 		this.#extensions.set(id, extension);
 		this.#publish(id, composition);
 	}
@@ -637,7 +673,7 @@ export class ModelRuntime implements Runtime {
 
 	registerVirtualModel(definition: VirtualModelDefinition): void {
 		const { provider, id, name } = definition;
-		if (this.#hasPhysicalId(provider, id))
+		if ((this.#inScope(provider) || this.#composed.has(provider)) && this.#hasPhysicalId(provider, id))
 			throw new Error(`Virtual model "${provider}/${id}" conflicts with a physical model`);
 		const levels = definition.thinkingLevels?.length ? definition.thinkingLevels : ["off"];
 		const map: ThinkingLevelMap = Object.fromEntries(

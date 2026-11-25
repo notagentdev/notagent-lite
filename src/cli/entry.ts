@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { bindShutdownSignals, requestChildShutdown, signalExitCode } from "../process/index.ts";
 import { parseArgs } from "./args.ts";
 import { main, resolveMode } from "./main.ts";
-import { bindShutdownSignals, requestChildShutdown, signalExitCode } from "./signals.ts";
 import { isSubcommand } from "./subcommands.ts";
 
 const outputDescriptor = 3;

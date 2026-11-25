@@ -13,8 +13,8 @@ import {
 	type TextAttributes,
 } from "@better-pi/tui";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { SourceInfo } from "../../config/types.ts";
-import type { ThemeAppearance, Theme as ThemeContract } from "../types.ts";
+import type { ThemeAppearance, ThemeContract } from "../../ui/index.ts";
+import type { SourceInfo } from "../types.ts";
 import { bold, inverse, italic, strikethrough, underline } from "./sgr.ts";
 import { isBackgroundToken, TOKEN_NAMES, tokenRecord, type UiBg, type UiColor, type UiToken } from "./tokens.ts";
 

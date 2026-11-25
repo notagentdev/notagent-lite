@@ -1,8 +1,8 @@
 import { diffLines } from "diff";
+import type { Theme } from "../../../config/index.ts";
 import { renderDiffRows } from "../../diff/diff.ts";
 import { textRows } from "../../text/layout.ts";
 import { getLanguageFromPath } from "../../theme/highlight.ts";
-import type { Theme } from "../../theme/theme.ts";
 import type { RenderContext } from "../context.ts";
 import type { EntryState } from "../entry-state.ts";
 import type { ToolItem } from "../items.ts";

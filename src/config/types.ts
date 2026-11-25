@@ -1,7 +1,7 @@
 import type { ScrollViewScrollbar, TerminalCapabilities, WheelScrollLines } from "@better-pi/tui";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
-import type { ExtensionMode, ExtensionUIContext, LoadExtensionsResult } from "../extensions/types.ts";
+import type { ExtensionMode, ExtensionUIContext, LoadExtensionsResult } from "../extensions/index.ts";
 
 export interface CompactionModelOverride {
 	reserveTokens?: number;
@@ -103,6 +103,8 @@ export interface Settings {
 	followUpMode?: "all" | "one-at-a-time";
 	theme?: string;
 	compaction?: CompactionSettings;
+	/** Enable the context_fold tool and fold projection (global). */
+	contextFolding?: boolean;
 	branchSummary?: BranchSummarySettings;
 	retry?: RetrySettings;
 	hideThinkingBlock?: boolean;
@@ -367,6 +369,10 @@ export interface SettingsManager {
 	setSessionShareDestination(destination: SessionShareDestination): void;
 
 	getCompactionEnabled(): boolean;
+
+	getContextFolding(): boolean;
+
+	setContextFolding(enabled: boolean): void;
 
 	setCompactionEnabled(enabled: boolean): void;
 

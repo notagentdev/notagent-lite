@@ -197,6 +197,7 @@ export class PromptInput {
 		disposition?: PromptOptions["preflightResult"],
 	): Promise<AgentMessage[] | undefined> {
 		await this.ports.beforePrompt(generation, signal);
+		generation.applyPendingFolding();
 		signal.throwIfAborted();
 		if (!trigger && !generation.queue.pendingCount) return;
 		const model = generation.model;
@@ -241,8 +242,13 @@ export class PromptInput {
 			);
 			signal.throwIfAborted();
 			const override = prepareSystem(result.systemPromptOptions, generation.catalog.declarations);
-			if (result.systemPromptOptions.forceSystemPrompt !== undefined || override.content !== generation.system.content)
+			if (
+				result.systemPromptOptions.forceSystemPrompt !== undefined ||
+				override.content !== generation.system.content
+			) {
 				generation.runSystem = override;
+				generation.runSystemOptions = result.systemPromptOptions;
+			}
 			additional.push(...result.messages.map(customMessage));
 		}
 		disposition?.("started");

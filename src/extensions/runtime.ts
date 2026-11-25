@@ -1,6 +1,5 @@
 import type { Provider } from "@earendil-works/pi-ai";
-import type { VirtualModelDefinition } from "../models/index.ts";
-import type { ModelRegistry } from "../models/types.ts";
+import type { ModelRegistryContract as ModelRegistry, VirtualModelDefinition } from "../models/index.ts";
 import { createEventBus } from "./event-bus.ts";
 import { McpServers } from "./mcp-servers.ts";
 import type { EventBus, ExtensionActions, ExtensionError, ExtensionRuntime, ProviderConfig } from "./types.ts";

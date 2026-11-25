@@ -1,5 +1,5 @@
 import { truncateToWidth } from "@better-pi/tui";
-import type { WorkingIndicatorOptions } from "../../extensions/types.ts";
+import type { WorkingIndicatorOptions } from "../../extensions/index.ts";
 import {
 	type AnimationDemand,
 	type FrameClock,

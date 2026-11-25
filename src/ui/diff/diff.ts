@@ -1,7 +1,7 @@
 import { diffWords } from "diff";
+import type { Theme } from "../../config/index.ts";
 import { pluralize } from "../text/format.ts";
 import { highlightCode } from "../theme/highlight.ts";
-import type { Theme } from "../theme/theme.ts";
 
 type Span = readonly [start: number, end: number];
 

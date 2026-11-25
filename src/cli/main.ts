@@ -13,10 +13,10 @@ import type { InlineExtension } from "../extensions/index.ts";
 import type { HookDeclaration, HookLoadDiagnostic } from "../hooks/index.ts";
 import type { ModelRuntimeOptions } from "../models/index.ts";
 import { createOutputChannel, jsonEventWriter, type OutputChannel, runJsonMode, runPrintMode } from "../modes/index.ts";
+import { boundedAfterAbort, type SignalSource, watchSignals } from "../process/index.ts";
 import type { SessionManager } from "../session/index.ts";
 import { type Args, helpText, parseArgs } from "./args.ts";
 import { prepareInitialMessage, readPipedStdin } from "./initial-message.ts";
-import { boundedAfterAbort, type SignalSource, watchSignals } from "./signals.ts";
 import { isSubcommand, runSubcommand } from "./subcommands.ts";
 
 export interface MainOptions {
@@ -47,7 +47,7 @@ interface StartOptions {
 	stdinText: Promise<string>;
 	setRuntime: (runtime: SessionRuntime) => void;
 	onJsonError: (error: unknown) => void;
-	onRpcHandoff: () => void;
+	onModeHandoff: () => void;
 }
 
 export function resolveMode(args: Pick<Args, "mode" | "print">, stdinIsTTY?: boolean, stdoutIsTTY?: boolean): AppMode {
@@ -166,7 +166,7 @@ export async function main(argv: readonly string[], options: MainOptions = {}): 
 						runtime = active;
 						if (controller.signal.aborted) abortRuntime();
 					},
-					onRpcHandoff() {
+					onModeHandoff() {
 						controller.signal.throwIfAborted();
 						watching?.close();
 						watching = undefined;
@@ -213,7 +213,7 @@ async function start({
 	stdinText,
 	setRuntime,
 	onJsonError,
-	onRpcHandoff,
+	onModeHandoff,
 }: StartOptions): Promise<number> {
 	const { createModels, buildServices, getProjectTrust, loadExtensionsFor, loadSettings, selectedTools } = await import(
 		"./startup.ts"
@@ -337,6 +337,7 @@ async function start({
 			agentDir,
 			mode: mode === "interactive" ? "tui" : mode,
 			activeTools,
+			folding: settings.getContextFolding(),
 			startSource,
 			onShutdown: () => {
 				extensionRequestedShutdown = true;
@@ -382,22 +383,22 @@ async function start({
 		};
 		signal.throwIfAborted();
 		if (mode === "rpc") {
-			const { runRpcMode } = await import("../modes/rpc/index.ts");
+			const { runRpcMode } = await import("../modes/index.ts");
 			runtime = new SessionRuntime(runtimeOptions, runtimeOptions.reportStartup);
 			setRuntime(runtime);
 			if (activeTools) runtime.setActiveTools(activeTools);
-			onRpcHandoff();
 			rpcOwnsRuntime = true;
 			return await runRpcMode(runtime, {
 				...streams,
 				output,
+				onSignalHandoff: onModeHandoff,
 				platform: options.platform,
 				ipcOnly: options.ipcOnly,
 				reportError: (error) => report(errorMessage(error)),
 			});
 		}
 		if (mode === "interactive") {
-			const { runInteractiveMode } = await import("../modes/interactive/index.ts");
+			const { runInteractiveMode } = await import("../modes/index.ts");
 			runtime = new SessionRuntime(runtimeOptions, runtimeOptions.reportStartup);
 			setRuntime(runtime);
 			const interactiveRuntime = runtime;
@@ -407,6 +408,9 @@ async function start({
 					)
 				: undefined;
 			return await runInteractiveMode(runtime, {
+				signals: streams.signals,
+				platform: options.platform,
+				onSignalHandoff: onModeHandoff,
 				...initial,
 				themes: themes ? () => themes : undefined,
 				hooks: () => generationResources.get(interactiveRuntime.settingsManager)?.hooks ?? [],

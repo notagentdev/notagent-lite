@@ -1,6 +1,6 @@
 import type { KeyId } from "@better-pi/tui";
-import type { ResourceDiagnostic } from "../resources/types.ts";
-import type { KeybindingsConfig } from "../ui/types.ts";
+import type { ResourceDiagnostic } from "../resources/index.ts";
+import type { KeybindingsConfig } from "../ui/index.ts";
 import type { Extension, ExtensionShortcut, RegisteredCommand, ResolvedCommand } from "./types.ts";
 
 const protectedBindings = new Set([

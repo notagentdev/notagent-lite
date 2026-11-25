@@ -1,5 +1,5 @@
 import type { AssistantMessage, ImageContent, TextContent } from "@earendil-works/pi-ai";
-import type { CustomMessage } from "../../session/types.ts";
+import type { CustomMessage } from "../../session/index.ts";
 import { sanitizeJson, sanitizeRecord, sanitizeText } from "../text/sanitize.ts";
 import type { ExploreEntry, ToolItem, ToolResultData, TranscriptItem } from "./items.ts";
 
@@ -66,6 +66,7 @@ function neutralizeTool(item: ToolItem): ToolItem {
 		toolName: sanitizeText(item.toolName),
 		args: sanitizeRecord(item.args),
 		result: item.result === undefined ? undefined : neutralizeResult(item.result, item.renderers === undefined),
+		writePreview: item.writePreview?.map(sanitizeText),
 		editPreview:
 			preview === undefined
 				? undefined

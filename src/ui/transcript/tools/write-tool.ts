@@ -16,8 +16,7 @@ const COLLAPSED_LINES = 10;
 export function renderWriteTool(item: ToolItem, state: EntryState, ctx: RenderContext): string[] {
 	const { theme } = ctx;
 	const path = stringArg(item.args, "path", "file_path");
-	const content = stringArg(item.args, "content");
-	const lines = typeof content === "string" ? contentLines(content) : [];
+	const lines = item.writePreview ?? [];
 	const result = item.result;
 	return toolBlock(item, state, ctx, {
 		call: (width) => [
@@ -29,13 +28,6 @@ export function renderWriteTool(item: ToolItem, state: EntryState, ctx: RenderCo
 			? (width) => [blankRow(width), ...wrapRows(theme.fg("error", resultText(result)), width)]
 			: undefined,
 	});
-}
-
-/** The content's lines without trailing empty lines. */
-function contentLines(content: string): string[] {
-	const lines = content.split("\n");
-	while (lines.length > 0 && lines.at(-1) === "") lines.pop();
-	return lines;
 }
 
 function previewRows(ctx: RenderContext, lines: readonly string[], path: string, width: number): string[] {

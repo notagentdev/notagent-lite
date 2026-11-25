@@ -1,8 +1,8 @@
+import type { Theme } from "../../config/index.ts";
 import { isIndicatorAnimated, renderIndicator } from "../status/indicator.ts";
 import type { AnimationDemand, FrameTime } from "../status/scheduler.ts";
 import { NO_ANIMATION } from "../status/scheduler.ts";
 import { blankRow } from "../text/layout.ts";
-import type { Theme } from "../theme/theme.ts";
 import { isThinkingRunning, renderAssistantMessage } from "./assistant-message.ts";
 import { renderBashMode } from "./bash-mode.ts";
 import type { RenderContext } from "./context.ts";

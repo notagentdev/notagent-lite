@@ -1,5 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { getCurrentSystemMessage, type SystemMessage, type Tool, type UserMessage } from "@earendil-works/pi-ai";
+import type { SessionEntry, SessionProjection } from "../session/index.ts";
 import {
 	buildSessionProjection,
 	estimateTokens,
@@ -8,7 +9,6 @@ import {
 	type ProjectionReplacement,
 	SessionProjectionError,
 } from "../session/index.ts";
-import type { SessionEntry, SessionProjection } from "../session/types.ts";
 import { carryFileOps, createFileOps, crossedToolBoundaries, recordFileOps } from "./evidence.ts";
 import type { CompactionPreparation, CompactionSettings, CutPointResult } from "./types.ts";
 

@@ -44,39 +44,47 @@ async function readPrivateFile(path: string, signal?: AbortSignal): Promise<stri
 	}
 }
 
-async function readCredentials(
+async function readCredentialDocument(
 	path: string,
 	signal?: AbortSignal,
 	external = false,
-): Promise<Map<string, Credential> | undefined> {
+): Promise<Map<string, unknown> | undefined> {
 	const data = await (external ? readOptionalFile(path, signal) : readPrivateFile(path, signal));
 	if (data === undefined) return undefined;
-	let parsed: Record<string, unknown>;
 	try {
-		parsed = parseJsonObject(data);
+		return new Map(Object.entries(parseJsonObject(data)));
 	} catch (error) {
 		// JSON parser errors can include snippets from the credential file.
 		if (!(error instanceof Error)) throw error;
 		throw new Error(`Invalid credential JSON in ${path}`);
 	}
-	const entries = new Map<string, Credential>();
-	for (const [providerId, credential] of Object.entries(parsed)) {
-		if (!isCredential(credential)) throw new Error(`Invalid credential for provider ${providerId} in ${path}`);
-		entries.set(providerId, credential);
-	}
-	return entries;
+}
+
+function checkedCredential(path: string, id: string, value: unknown): Credential {
+	if (!isCredential(value)) throw new Error(`Invalid credential for provider ${id} in ${path}`);
+	return value;
+}
+
+function allCredentials(path: string, document: ReadonlyMap<string, unknown>) {
+	return new Map(Array.from(document, ([id, value]) => [id, checkedCredential(path, id, value)]));
 }
 
 export class FileCredentialStore implements CredentialStore {
 	private readonly path: string;
 	private readonly dir: string;
 	private readonly resolver: ConfigValueResolver;
+	private readonly isolatedProvider: boolean;
 	private readonly overrides = new Map<string, string>();
 	private readonly pending = new Set<Promise<unknown>>();
 	private closed = false;
 
-	constructor(agentDir: string, resolver = new ConfigValueResolver({ cwd: process.cwd() })) {
+	constructor(
+		agentDir: string,
+		resolver = new ConfigValueResolver({ cwd: process.cwd() }),
+		options: { isolatedProvider?: boolean } = {},
+	) {
 		this.resolver = resolver;
+		this.isolatedProvider = options.isolatedProvider ?? false;
 		this.path = getAgentPaths(resolve(agentDir)).auth;
 		this.dir = dirname(this.path);
 	}
@@ -95,12 +103,12 @@ export class FileCredentialStore implements CredentialStore {
 		return this.overrides.has(providerId);
 	}
 
-	private async load(signal?: AbortSignal): Promise<Map<string, Credential>> {
-		const entries = await readCredentials(this.path, signal);
+	private async load(signal?: AbortSignal): Promise<Map<string, unknown>> {
+		const entries = await readCredentialDocument(this.path, signal);
 		if (entries) return entries;
 		await mkdir(this.dir, { recursive: true, mode: 0o700 });
 		await createFileAtomic(this.path, "{}\n", { mode: 0o600, signal });
-		const initialized = await readCredentials(this.path, signal);
+		const initialized = await readCredentialDocument(this.path, signal);
 		if (!initialized) throw new Error(`Credential file disappeared during initialization: ${this.path}`);
 		return initialized;
 	}
@@ -109,14 +117,16 @@ export class FileCredentialStore implements CredentialStore {
 		options?.signal?.throwIfAborted();
 		const key = this.overrides.get(providerId);
 		if (key !== undefined) return { type: "api_key", key };
-		const credential = (await readCredentials(this.path, options?.signal))?.get(providerId);
+		const value = (await readCredentialDocument(this.path, options?.signal))?.get(providerId);
+		const credential = value === undefined ? undefined : checkedCredential(this.path, providerId, value);
 		if (credential?.type !== "api_key" || !credential.key) return credential;
 		return { ...credential, key: await this.resolver.resolve(credential.key, options?.signal, credential.env) };
 	}
 
 	async list(options?: AuthOperationOptions): Promise<readonly CredentialInfo[]> {
 		options?.signal?.throwIfAborted();
-		const entries = (await readCredentials(this.path, options?.signal)) ?? new Map<string, Credential>();
+		const document = await readCredentialDocument(this.path, options?.signal);
+		const entries = document ? allCredentials(this.path, document) : new Map<string, Credential>();
 		for (const providerId of this.overrides.keys()) entries.set(providerId, { type: "api_key" });
 		return Array.from(entries, ([providerId, credential]) => ({ providerId, type: credential.type }));
 	}
@@ -141,7 +151,13 @@ export class FileCredentialStore implements CredentialStore {
 		return withFileLock(
 			providerLock,
 			async () => {
-				const current = (await this.load(signal)).get(providerId);
+				const document = await this.load(signal);
+				const value = document.get(providerId);
+				const current = this.isolatedProvider
+					? value === undefined
+						? undefined
+						: checkedCredential(this.path, providerId, value)
+					: allCredentials(this.path, document).get(providerId);
 				signal?.throwIfAborted();
 				const next = await update(current);
 				if (next === undefined) return current;
@@ -151,6 +167,7 @@ export class FileCredentialStore implements CredentialStore {
 				// while this provider was refreshing. Cancellation no longer applies once update starts.
 				return withFileLock(this.path, async () => {
 					const entries = await this.load();
+					if (!this.isolatedProvider) allCredentials(this.path, entries);
 					if (next === null) entries.delete(providerId);
 					else entries.set(providerId, next);
 					await writeFileAtomic(this.path, formatJson(Object.fromEntries(entries)), { mode: 0o600 });
@@ -180,8 +197,9 @@ export class FileCredentialStore implements CredentialStore {
 
 	importPiCredentials(source = join(getPiAgentDir(), "auth.json")): Promise<string[]> {
 		return this.admit(async () => {
-			const entries = await readCredentials(source, undefined, true);
-			if (!entries) return [];
+			const document = await readCredentialDocument(source, undefined, true);
+			if (!document) return [];
+			const entries = allCredentials(source, document);
 			const imported: string[] = [];
 			for (const [providerId, credential] of entries) {
 				const stored = await this.transact(providerId, async (current) => (current ? undefined : credential));

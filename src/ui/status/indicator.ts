@@ -1,8 +1,7 @@
 import type { RgbColor } from "@better-pi/tui";
+import type { Theme, UiColor } from "../../config/index.ts";
 import { formatLiveDuration, formatPreciseDuration } from "../text/format.ts";
 import { blankRow, fitLine, textRows, wrapText } from "../text/layout.ts";
-import type { Theme } from "../theme/theme.ts";
-import type { UiColor } from "../theme/tokens.ts";
 import { fadeTowardBackground, shimmerSlice } from "./shimmer.ts";
 
 /** Why a compaction runs; it decides the message. */

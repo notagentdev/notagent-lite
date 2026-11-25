@@ -29,7 +29,7 @@
 	],
 	"scripts": {
 		"dev": "node src/cli.ts",
-		"build": "npm run build --workspace @better-pi/tui && tsc -p tsconfig.build.json",
+		"build": "npm run build --workspace @better-pi/tui && tsc -p tsconfig.build.json && node --input-type=module -e \"import { chmodSync } from 'node:fs'; chmodSync('dist/cli.js', 0o755);\"",
 		"typecheck": "tsc --noEmit",
 		"lint": "biome check .",
 		"format": "biome check --write .",

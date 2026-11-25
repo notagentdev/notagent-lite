@@ -71,23 +71,41 @@ const provider = Type.Object({
 	models: Type.Optional(Type.Array(model)),
 	modelOverrides: Type.Optional(Type.Record(Type.String(), override)),
 });
+const providerSchema = Compile(provider);
 const config = Compile(
 	Type.Object({
 		$schema: Type.Optional(Type.String()),
-		providers: Type.Record(text, provider),
+		providers: Type.Record(text, Type.Unknown()),
 	}),
 );
 
 export type UserProvider = Static<typeof provider>;
 export type ModelOverride = Static<typeof override>;
 export interface ModelConfig {
-	providers: ReadonlyMap<string, UserProvider>;
+	providers: Map<string, UserProvider>;
+	deferred?: Map<string, unknown>;
 	error?: string;
+}
+
+export function validateModelProvider(id: string, entry: unknown, hasBuiltin: boolean): UserProvider {
+	if (!providerSchema.Check(entry)) {
+		const errors = providerSchema.Errors(entry).map((error) => `${error.instancePath} ${error.message}`);
+		throw new Error(`Provider "${id}": ${errors.join("; ")}`);
+	}
+	if (entry.oauth && !entry.baseUrl) throw new Error(`Provider "${id}" requires baseUrl for Radius OAuth`);
+	for (const definition of entry.models ?? []) {
+		if (hasBuiltin || entry.oauth) continue;
+		if (!(definition.api ?? entry.api) || !(definition.baseUrl ?? entry.baseUrl)) {
+			throw new Error(`Model "${id}/${definition.id}" requires api and baseUrl`);
+		}
+	}
+	return entry;
 }
 
 export async function loadModelConfig(
 	path: string | undefined,
 	hasBuiltin: (id: string) => boolean,
+	selectedProvider?: string,
 ): Promise<ModelConfig> {
 	if (!path) return { providers: new Map() };
 	try {
@@ -103,16 +121,13 @@ export async function loadModelConfig(
 			const errors = config.Errors(parsed).map((error) => `${error.instancePath} ${error.message}`);
 			throw new Error(errors.join("; "));
 		}
+		const providers = new Map<string, UserProvider>();
+		const deferred = selectedProvider === undefined ? undefined : new Map<string, unknown>();
 		for (const [id, entry] of Object.entries(parsed.providers)) {
-			if (entry.oauth && !entry.baseUrl) throw new Error(`Provider "${id}" requires baseUrl for Radius OAuth`);
-			for (const definition of entry.models ?? []) {
-				if (hasBuiltin(id) || entry.oauth) continue;
-				if (!(definition.api ?? entry.api) || !(definition.baseUrl ?? entry.baseUrl)) {
-					throw new Error(`Model "${id}/${definition.id}" requires api and baseUrl`);
-				}
-			}
+			if (deferred && id.toLowerCase() !== selectedProvider) deferred.set(id, entry);
+			else providers.set(id, validateModelProvider(id, entry, hasBuiltin(id)));
 		}
-		return { providers: new Map(Object.entries(parsed.providers)) };
+		return { providers, deferred };
 	} catch (error) {
 		if (error instanceof Error && "code" in error && error.code === "ENOENT") return { providers: new Map() };
 		return {

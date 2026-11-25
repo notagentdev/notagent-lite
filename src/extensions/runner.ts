@@ -1,8 +1,8 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import type { ModelRegistry } from "../models/types.ts";
-import type { ResourceDiagnostic } from "../resources/types.ts";
-import type { ReadonlySessionManager } from "../session/types.ts";
-import type { KeybindingsConfig, Theme } from "../ui/types.ts";
+import type { ModelRegistryContract as ModelRegistry } from "../models/index.ts";
+import type { ResourceDiagnostic } from "../resources/index.ts";
+import type { ReadonlySessionManager } from "../session/index.ts";
+import type { KeybindingsConfig, ThemeContract as Theme } from "../ui/index.ts";
 import { bindModelRegistry, createContexts, withRegistryOwner } from "./context.ts";
 import { errorMessage } from "./helpers.ts";
 import { createEventReducers } from "./reducers.ts";

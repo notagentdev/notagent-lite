@@ -1,4 +1,4 @@
-import type { SessionEntry } from "../session/types.ts";
+import type { SessionEntry } from "../session/index.ts";
 
 /** `customType` of the entry that records a fold. Its entry id is the public fold id. */
 export const FOLD_ENTRY_TYPE = "context_fold";

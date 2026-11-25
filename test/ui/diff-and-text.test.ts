@@ -1,5 +1,6 @@
 import { TuiMainScreen } from "@better-pi/tui";
 import { describe, expect, it } from "vitest";
+import { createBuiltinTheme } from "../../src/config/theme/load.ts";
 import { diffInfoLine, renderDiffRows, washedAddedRow } from "../../src/ui/diff/diff.ts";
 import { BorderedLoader } from "../../src/ui/shared/bordered-loader.ts";
 import {
@@ -12,7 +13,6 @@ import {
 } from "../../src/ui/text/format.ts";
 import { shortenHome } from "../../src/ui/text/paths.ts";
 import { sanitizeLine, sanitizeText } from "../../src/ui/text/sanitize.ts";
-import { createBuiltinTheme } from "../../src/ui/theme/load.ts";
 import { darkTheme, frame, TestTerminal } from "./helpers.ts";
 
 const theme = darkTheme();

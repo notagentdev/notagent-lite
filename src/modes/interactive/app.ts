@@ -16,10 +16,10 @@ import {
 	TuiMainScreen,
 	VStack,
 } from "@better-pi/tui";
-import { getActiveTheme, setActiveTheme } from "../../compat/active-theme.ts";
 import { getAgentDir, VERSION } from "../../config/index.ts";
 import type { RuntimeEvent, SessionRuntime } from "../../core/index.ts";
 import type { EditorFactory } from "../../extensions/index.ts";
+import { bindShutdownSignals } from "../../process/index.ts";
 import {
 	type AnimationDemand,
 	AnimationScheduler,
@@ -32,6 +32,7 @@ import {
 	FileReferenceProvider,
 	Footer,
 	type FooterState,
+	getActiveTheme,
 	getEditorTheme,
 	mergeDemand,
 	NO_ANIMATION,
@@ -40,6 +41,7 @@ import {
 	StartupHeader,
 	StatusRegion,
 	sanitizeLine,
+	setActiveTheme,
 	type Theme,
 	Transcript,
 	type TrustChoice,
@@ -142,7 +144,10 @@ export class InteractiveApp {
 				: new TuiMainScreen(terminal, settings.getShowHardwareCursor());
 		this.tui.setClearOnShrink(settings.getClearOnShrink());
 		this.keys = new AppKeybindingsManager({
-			platform: { os: process.platform, wsl: Boolean(process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP) },
+			platform: {
+				os: options.platform ?? process.platform,
+				wsl: Boolean(process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP),
+			},
 			readUserConfig: () => (options.readKeybindings ? options.readKeybindings() : this.keyConfig),
 		});
 		this.themes = new Themes(settings, options.themes);
@@ -596,9 +601,10 @@ export class InteractiveApp {
 		this.footer.setState(this.footerState());
 	}
 	private refreshPending(): void {
+		const { steering, followUp } = this.runtime.getQueueSnapshot();
 		this.pending.setState({
-			steering: this.runtime.getSteeringMessages(),
-			followUp: this.runtime.getFollowUpMessages(),
+			steering: steering.map(({ text }) => text),
+			followUp: followUp.map(({ text }) => text),
 			dequeueKey: this.keys.keyDisplayText("app.message.dequeue"),
 		});
 	}
@@ -1056,12 +1062,11 @@ export class InteractiveApp {
 		const signal = this.options.signal;
 		if (signal?.aborted) onAbort();
 		else signal?.addEventListener("abort", onAbort, { once: true });
-		const sigint = () => this.quit.resolve(130);
-		const sigterm = () => this.quit.resolve(143);
-		const sighup = () => this.quit.resolve(129);
-		process.on("SIGINT", sigint);
-		process.on("SIGTERM", sigterm);
-		process.on("SIGHUP", sighup);
+		const unbindSignals = bindShutdownSignals(
+			this.options.signals ?? process,
+			(...[, code]) => this.quit.resolve(code),
+			this.options.platform,
+		);
 		process.on("uncaughtException", fatal);
 		process.on("unhandledRejection", fatal);
 		let exitCode = 1;
@@ -1073,6 +1078,7 @@ export class InteractiveApp {
 			}
 		});
 		try {
+			this.options.onSignalHandoff?.();
 			this.runtime.bindExtensions({
 				uiContext: this.extension.ui,
 				mode: "tui",
@@ -1101,6 +1107,7 @@ export class InteractiveApp {
 			fatal(error);
 		} finally {
 			this.lifetime.abort();
+			this.feed.resetPreviews();
 			this.git?.abort();
 			unsubscribe();
 			try {
@@ -1121,7 +1128,7 @@ export class InteractiveApp {
 				const resumeHint = this.runtime.settingsManager.getFullscreenExitOutput() === "resume-hint";
 				await this.terminalSession.stop(exitCode !== 0 || resumeHint);
 				if (exitCode === 0 && resumeHint && this.tui instanceof TuiAltScreen && this.runtime.sessionFile) {
-					await this.terminalSession.showResumeHint(this.runtime.sessionFile);
+					await this.terminalSession.showResumeHint(this.runtime.sessionFile, this.options.platform);
 				}
 			} catch (error) {
 				this.cleanupErrors.push(error);
@@ -1138,9 +1145,7 @@ export class InteractiveApp {
 					this.cleanupErrors.push(error);
 				}
 				signal?.removeEventListener("abort", onAbort);
-				process.off("SIGINT", sigint);
-				process.off("SIGTERM", sigterm);
-				process.off("SIGHUP", sighup);
+				unbindSignals();
 				process.off("uncaughtException", fatal);
 				process.off("unhandledRejection", fatal);
 				setKeybindings(previousKeys);

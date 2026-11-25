@@ -117,6 +117,7 @@ export class SessionRunHost implements RunHost {
 		signal.throwIfAborted();
 		const selected = selection?.model ?? generation.model;
 		if (!selected) throw new Error("No model selected");
+		generation.applyPendingFolding();
 		const system = generation.runSystem ?? generation.system;
 		const transcript = await this.prepareTranscript(system, selection?.messages);
 		const reason = this.failed ? "retry" : this.requestIndex === 0 ? "user" : "continuation";

@@ -3,9 +3,8 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { expect, it, vi } from "vitest";
-import { shellLiteral } from "../../src/cli/session.ts";
-import { bindShutdownSignals, requestChildShutdown } from "../../src/cli/signals.ts";
-import * as interactive from "../../src/modes/interactive/index.ts";
+import * as interactive from "../../src/modes/index.ts";
+import { bindShutdownSignals, requestChildShutdown, shellLiteral } from "../../src/process/index.ts";
 import { DARK_THEME } from "../../src/ui/index.ts";
 import { capture, fixture } from "./fixture.ts";
 
@@ -98,6 +97,6 @@ it("loads configuration and the RPC theme through public module entry points", a
 	expect(imports[0]).toContain('from "../config/index.ts"');
 	expect(imports[1]).toContain('from "../config/index.ts"');
 	expect(imports[2]).toContain('from "../config/index.ts"');
-	expect(imports[3]).toContain('from "../../ui/index.ts"');
+	expect(imports[3]).toContain('from "../../config/index.ts"');
 	expect(imports.join("\n")).not.toMatch(/from "[^"]*\/(?:config\/paths|ui\/theme\/load)\.ts"/);
 });

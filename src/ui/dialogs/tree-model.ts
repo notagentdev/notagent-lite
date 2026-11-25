@@ -1,7 +1,7 @@
-import type { SessionEntry, SessionTreeNode } from "../../session/types.ts";
+import type { UiColor } from "../../config/index.ts";
+import type { SessionEntry, SessionTreeNode } from "../../session/index.ts";
 import { shortenHome } from "../text/paths.ts";
 import { sanitizeLine } from "../text/sanitize.ts";
-import type { UiColor } from "../theme/tokens.ts";
 
 /** Which entries the tree shows. */
 export type TreeFilter = "default" | "no-tools" | "user-only" | "labeled-only" | "all";

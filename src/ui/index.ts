@@ -1,3 +1,23 @@
+export {
+	adaptTheme,
+	type BuiltinThemeName,
+	createBuiltinTheme,
+	createTheme,
+	DARK_THEME,
+	LIGHT_THEME,
+	loadThemeFile,
+	parseThemeJson,
+	type ResolvedColorValue,
+	THEME_TOKENS,
+	Theme,
+	type ThemeOptions,
+	type UiBg,
+	type UiColor,
+	type UiThemeJson,
+	type UiThemeStyle,
+	type UiToken,
+	validateThemeJson,
+} from "../config/index.ts";
 export { CustomEditor, PROMPT_GLYPH, scrollBorder } from "./chrome/custom-editor.ts";
 export { Footer, type FooterPrompt, type FooterState, type FooterUsage } from "./chrome/footer.ts";
 export { PendingMessages, type PendingMessagesState } from "./chrome/pending-messages.ts";
@@ -85,7 +105,7 @@ export { fadeTowardBackground, SHIMMER_FRAME_MS, shimmer } from "./status/shimme
 export { StatusRegion } from "./status/status-region.ts";
 export { formatDuration, formatLiveDuration, formatPreciseDuration, formatTokenCount } from "./text/format.ts";
 export { sanitizeLine, sanitizeText } from "./text/sanitize.ts";
-export { DARK_THEME, LIGHT_THEME } from "./theme/builtin.ts";
+export { getActiveTheme, liveTheme, setActiveTheme } from "./theme/active-theme.ts";
 export {
 	type ChatEditorTheme,
 	getEditorTheme,
@@ -95,17 +115,6 @@ export {
 } from "./theme/component-themes.ts";
 export { detectColorFgBgTheme, detectTerminalTheme, resolveThemeSetting } from "./theme/detect.ts";
 export { getLanguageFromPath, highlightCode, supportsLanguage } from "./theme/highlight.ts";
-export {
-	adaptTheme,
-	type BuiltinThemeName,
-	createBuiltinTheme,
-	createTheme,
-	loadThemeFile,
-	parseThemeJson,
-	validateThemeJson,
-} from "./theme/load.ts";
-export { type ResolvedColorValue, Theme, type ThemeOptions, type UiThemeStyle } from "./theme/theme.ts";
-export { THEME_TOKENS, type UiBg, type UiColor, type UiThemeJson, type UiToken } from "./theme/tokens.ts";
 export { type ChatEnvironment, type ChatKeys, chatKeysFrom, DEFAULT_CHAT_KEYS } from "./transcript/context.ts";
 export type {
 	AssistantItem,
@@ -126,3 +135,19 @@ export type {
 	UserItem,
 } from "./transcript/items.ts";
 export { Transcript, type TranscriptOptions, type TranscriptStats } from "./transcript/transcript.ts";
+export type {
+	AppKeybinding,
+	CustomEditorOptions,
+	KeybindingHints,
+	KeybindingsConfig,
+	KeybindingsManager,
+	ReadonlyFooterDataProvider,
+	Theme as ThemeContract,
+	ThemeAppearance,
+	ThemeBg,
+	ThemeColor,
+	ThemeColorValue,
+	ThemeJson,
+	ThemeStyle,
+	ThemeToken,
+} from "./types.ts";

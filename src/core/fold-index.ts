@@ -1,5 +1,30 @@
-import { FoldAnalysis, foldReplacements } from "../fold/index.ts";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { FOLD_REMINDER_TYPE, FoldAnalysis, foldReplacements } from "../fold/index.ts";
 import type { SessionEntry, SessionManager, SessionProjection, SessionProjectionView } from "../session/index.ts";
+
+export function withoutContextFolding(messages: readonly AgentMessage[]): AgentMessage[] {
+	return messages.flatMap((message): AgentMessage[] => {
+		if (message.role === "custom" && message.customType === FOLD_REMINDER_TYPE) return [];
+		if (message.role === "system" && message.toolsAdded?.some(({ name }) => name === "context_fold"))
+			return [{ ...message, toolsAdded: message.toolsAdded.filter(({ name }) => name !== "context_fold") }];
+		return [message];
+	});
+}
+
+type ProjectionOverlay = { raw: SessionProjectionView; processed: number; projection: SessionProjection };
+
+function appendOverlay(overlay: ProjectionOverlay, transform?: typeof withoutContextFolding): SessionProjection {
+	const { raw, projection } = overlay;
+	for (const entry of raw.entries.slice(overlay.processed)) {
+		const projected = transform ? { ...entry, messages: transform(entry.messages) } : entry;
+		projection.entries.push(projected);
+		projection.messages.push(...projected.messages);
+	}
+	overlay.processed = raw.entries.length;
+	projection.model = raw.model;
+	projection.thinkingLevel = raw.thinkingLevel;
+	return projection;
+}
 
 export class SessionFoldIndex {
 	private readonly session: SessionManager;
@@ -8,11 +33,8 @@ export class SessionFoldIndex {
 	private foldSet?: FoldAnalysis["folds"];
 	private lastFold?: FoldAnalysis["events"][number];
 	private currentReplacements: ReturnType<typeof foldReplacements> = [];
-	private overlay?: {
-		raw: SessionProjectionView;
-		processed: number;
-		projection: SessionProjection;
-	};
+	private overlay?: ProjectionOverlay;
+	private unfoldedOverlay?: ProjectionOverlay;
 
 	constructor(session: SessionManager) {
 		this.session = session;
@@ -64,16 +86,18 @@ export class SessionFoldIndex {
 				projection: { ...folded, entries: folded.entries.slice(), messages: folded.messages.slice() },
 			};
 		}
-		const { projection } = this.overlay;
-		// All new raw entries are beyond the fixed folded ranges. Reuse their validated
-		// projected contributions, including metadata which invalidates the manager overlay.
-		for (const entry of raw.entries.slice(this.overlay.processed)) {
-			projection.entries.push(entry);
-			projection.messages.push(...entry.messages);
+		return appendOverlay(this.overlay);
+	}
+
+	unfolded(): SessionProjectionView {
+		const raw = this.session.getProjectionView();
+		if (this.unfoldedOverlay?.raw !== raw) {
+			this.unfoldedOverlay = {
+				raw,
+				processed: 0,
+				projection: { ...raw, entries: [], messages: [] },
+			};
 		}
-		this.overlay.processed = raw.entries.length;
-		projection.model = raw.model;
-		projection.thinkingLevel = raw.thinkingLevel;
-		return projection;
+		return appendOverlay(this.unfoldedOverlay, withoutContextFolding);
 	}
 }

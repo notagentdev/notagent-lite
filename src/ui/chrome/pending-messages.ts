@@ -1,7 +1,7 @@
 import type { Component } from "@better-pi/tui";
+import type { Theme } from "../../config/index.ts";
 import { blankRow, fitLine, truncateLine } from "../text/layout.ts";
 import { sanitizeLine } from "../text/sanitize.ts";
-import type { Theme } from "../theme/theme.ts";
 
 /** Messages queued while the agent runs. */
 export interface PendingMessagesState {

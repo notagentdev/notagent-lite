@@ -63,6 +63,41 @@ function prepareArguments(input: unknown): EditToolInput {
 	return { ...args, edits } as EditToolInput;
 }
 
+async function checkEditAccess(path: string, canAccess: () => Promise<void>, signal?: AbortSignal): Promise<void> {
+	try {
+		await canAccess();
+	} catch (error) {
+		checkAbort(signal);
+		const message = error instanceof Error && "code" in error ? `Error code: ${error.code}` : String(error);
+		throw new Error(`Could not edit file: ${path}. ${message}.`, { cause: error });
+	}
+	checkAbort(signal);
+}
+
+function calculateEdit(path: string, buffer: Uint8Array, edits: EditToolInput["edits"]) {
+	let raw: string;
+	try {
+		raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer);
+	} catch (error) {
+		throw new Error(`Could not edit file: ${path}. File is not valid UTF-8.`, { cause: error });
+	}
+	const bom = raw.startsWith("\uFEFF") ? "\uFEFF" : "";
+	const { base, updated, content } = matchEdits(raw.slice(bom.length), edits, path);
+	return { content: bom + content, details: editDiff(path, base, updated) };
+}
+
+export async function previewEdit(cwd: string, input: unknown, signal?: AbortSignal): Promise<EditToolDetails> {
+	const { path, edits } = prepareArguments(isRecord(input) ? input : {});
+	if (typeof path !== "string" || !Array.isArray(edits) || !edits.length || !edits.every(isReplacement))
+		throw new Error("Edit tool input is invalid. Provide a path and at least one replacement.");
+	const absolute = await resolveToolPath(path, cwd, undefined, signal);
+	await checkEditAccess(path, () => access(absolute, constants.R_OK), signal);
+	if (!(await stat(absolute)).isFile()) throw new Error(`Cannot edit a non-regular file: ${path}`);
+	const buffer = await readFile(absolute, { signal });
+	checkAbort(signal);
+	return calculateEdit(path, buffer, edits).details;
+}
+
 export function createEditToolDefinition(
 	cwd: string,
 	options?: EditToolOptions,
@@ -99,32 +134,17 @@ export function createEditToolDefinition(
 			const absolute = await resolveToolPath(path, ctx?.cwd || cwd, exists, signal);
 			const edit = async () => {
 				checkAbort(signal);
-				try {
-					await canEdit(absolute);
-				} catch (error) {
-					checkAbort(signal);
-					const message = error instanceof Error && "code" in error ? `Error code: ${error.code}` : String(error);
-					throw new Error(`Could not edit file: ${path}. ${message}.`, { cause: error });
-				}
-				checkAbort(signal);
+				await checkEditAccess(path, () => canEdit(absolute), signal);
 				const destination = ops ? absolute : await mutationTarget(absolute);
 				checkAbort(signal);
 				if (!ops && !(await stat(destination)).isFile()) throw new Error(`Cannot edit a non-regular file: ${path}`);
 				checkAbort(signal);
 				const buffer = ops ? await ops.readFile(destination) : await readFile(destination, { signal });
 				checkAbort(signal);
-				let raw: string;
-				try {
-					raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buffer);
-				} catch (error) {
-					throw new Error(`Could not edit file: ${path}. File is not valid UTF-8.`, { cause: error });
-				}
-				const bom = raw.startsWith("\uFEFF") ? "\uFEFF" : "";
-				const { base, updated, content } = matchEdits(raw.slice(bom.length), edits, path);
-				const details = editDiff(path, base, updated);
+				const { content, details } = calculateEdit(path, buffer, edits);
 				checkAbort(signal);
-				if (ops) await ops.writeFile(destination, bom + content);
-				else await writeFileAtomic(destination, bom + content, { preserveMode: true, signal });
+				if (ops) await ops.writeFile(destination, content);
+				else await writeFileAtomic(destination, content, { preserveMode: true, signal });
 				return {
 					content: [{ type: "text" as const, text: `Successfully replaced ${edits.length} block(s) in ${path}.` }],
 					details,

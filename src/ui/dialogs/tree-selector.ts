@@ -1,5 +1,5 @@
 import type { Component, Focusable } from "@better-pi/tui";
-import type { SessionTreeNode } from "../../session/types.ts";
+import type { SessionTreeNode } from "../../session/index.ts";
 import { blankRow, fitLine, textRows } from "../text/layout.ts";
 import { sanitizeLine } from "../text/sanitize.ts";
 import { type DialogContext, framedRows, hintRows, keyHint, titleRows, typedText } from "./dialog-kit.ts";

@@ -3,7 +3,7 @@ import type { Model, SystemMessage } from "@earendil-works/pi-ai";
 import { InputQueue } from "../agent/index.ts";
 import type { SettingsManagerContract } from "../config/index.ts";
 import { createExtensionRuntime, ExtensionRunner } from "../extensions/index.ts";
-import { createContextFoldToolDefinition } from "../fold/index.ts";
+import { createContextFoldToolDefinition, FOLD_ENTRY_TYPE } from "../fold/index.ts";
 import { HookDispatcher, type HookEvent, type HookInvocation } from "../hooks/index.ts";
 import { effectiveThinkingLevel, isThinkingLevel, ModelRegistry } from "../models/index.ts";
 import type { BuildSystemPromptOptions, ResourceExtensionPaths, ResourceLoader } from "../resources/index.ts";
@@ -16,6 +16,7 @@ import { prepareSystem } from "./request.ts";
 import type { RuntimeState } from "./state.ts";
 import { ToolCatalog } from "./tool-catalog.ts";
 import { ToolWork } from "./tool-execution.ts";
+import type { QueueSnapshot } from "./types.ts";
 import { SessionWrites } from "./writes.ts";
 
 type Notification = Parameters<ExtensionRunner["emit"]>[0];
@@ -42,7 +43,8 @@ export class Generation {
 	readonly queue: InputQueue;
 	pausedQueue = false;
 	readonly queuedContext = new WeakMap<AgentMessage, AgentMessage>();
-	readonly folding: boolean;
+	private foldingEnabled: boolean;
+	private pendingFolding?: boolean;
 	readonly messageIds = new WeakMap<AgentMessage, string>();
 	readonly machine: RuntimeState;
 	readonly deferred: AgentMessage[] = [];
@@ -52,6 +54,7 @@ export class Generation {
 	model?: Model<string>;
 	thinking: ThinkingLevel = "off";
 	runSystem?: SystemMessage;
+	runSystemOptions?: BuildSystemPromptOptions;
 	private prompt: SystemMessage;
 	private promptOptions: BuildSystemPromptOptions;
 	turnNumber = 0;
@@ -80,7 +83,7 @@ export class Generation {
 		this.events = events;
 		this.options = options;
 		this.machine = machine;
-		this.folding = options.folding ?? true;
+		this.foldingEnabled = options.folding ?? this.settings.getContextFolding();
 		this.extensions =
 			dependencies.extensions ??
 			new ExtensionRunner(
@@ -109,7 +112,8 @@ export class Generation {
 			tools: options.customTools,
 			builtInOptions: options.toolOptions,
 			wrapTool: (tool) => this.toolWork.wrap(tool),
-			fold: this.folding ? createContextFoldToolDefinition(foldHost(this)) : undefined,
+			fold: createContextFoldToolDefinition(foldHost(this)),
+			folding: this.folding,
 		});
 		this.promptOptions = this.buildSystemOptions();
 		this.prompt = prepareSystem(this.promptOptions, this.inventory.declarations);
@@ -193,6 +197,42 @@ export class Generation {
 		});
 	}
 
+	get folding(): boolean {
+		return this.foldingEnabled;
+	}
+
+	get requestedFolding(): boolean {
+		return this.pendingFolding ?? this.folding;
+	}
+
+	requestFolding(enabled: boolean): void {
+		this.pendingFolding = enabled;
+		if (this.machine.phase === "idle") this.applyPendingFolding();
+	}
+
+	applyPendingFolding(): void {
+		const enabled = this.pendingFolding;
+		this.pendingFolding = undefined;
+		if (enabled === undefined || enabled === this.folding) return;
+		this.foldingEnabled = enabled;
+		this.inventory.setFolding(enabled);
+		this.rebuildSystem();
+		const previous = this.runSystemOptions;
+		if (!previous) return;
+		const tool = FOLD_ENTRY_TYPE;
+		const selectedTools = (previous.selectedTools ?? []).filter((name) => name !== tool);
+		if (this.promptOptions.selectedTools?.includes(tool)) selectedTools.push(tool);
+		this.runSystem = prepareSystem(
+			{
+				...previous,
+				selectedTools,
+				toolSnippets: { ...previous.toolSnippets, [tool]: this.promptOptions.toolSnippets?.[tool] ?? "" },
+				toolGuidelines: { ...previous.toolGuidelines, [tool]: this.promptOptions.toolGuidelines?.[tool] ?? [] },
+			},
+			this.inventory.declarations,
+		);
+	}
+
 	foldAnalysis() {
 		return this.foldIndex.analysis();
 	}
@@ -202,7 +242,7 @@ export class Generation {
 	}
 
 	project() {
-		return this.folding ? this.foldIndex.project() : this.session.getProjectionView();
+		return this.folding ? this.foldIndex.project() : this.foldIndex.unfolded();
 	}
 
 	private buildSystemOptions(): BuildSystemPromptOptions {
@@ -224,13 +264,15 @@ export class Generation {
 		this.prompt = prepareSystem(this.promptOptions, this.inventory.declarations);
 	}
 
-	pending() {
-		return this.queueText(this.queue.snapshot());
-	}
-
-	queueText(items: readonly { kind: "steer" | "followUp"; message: AgentMessage }[]) {
-		const result = { steering: [] as string[], followUp: [] as string[] };
-		for (const { kind, message } of items) result[kind === "steer" ? "steering" : "followUp"].push(userText(message));
+	queueInputs(items: readonly { kind: "steer" | "followUp"; message: AgentMessage }[]): QueueSnapshot {
+		const result: QueueSnapshot = { steering: [], followUp: [] };
+		for (const { kind, message } of items) {
+			const images =
+				(message.role === "user" || message.role === "custom") && typeof message.content !== "string"
+					? message.content.flatMap((part) => (part.type === "image" ? [{ ...part }] : []))
+					: [];
+			result[kind === "steer" ? "steering" : "followUp"].push({ text: userText(message), images });
+		}
 		return result;
 	}
 

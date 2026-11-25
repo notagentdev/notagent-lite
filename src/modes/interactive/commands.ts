@@ -223,6 +223,7 @@ export function createCommands(host: CommandHost) {
 				new SettingsSelector(host.context(), {
 					settings: [
 						{ kind: "boolean", id: "compaction", label: "Automatic compaction", value: runtime.autoCompactionEnabled },
+						{ kind: "boolean", id: "contextFolding", label: "Context folding", value: runtime.contextFoldingEnabled },
 						{ kind: "boolean", id: "retry", label: "Automatic retry", value: runtime.autoRetryEnabled },
 						{ kind: "boolean", id: "thinking", label: "Hide thinking blocks", value: manager.getHideThinkingBlock() },
 						{
@@ -251,6 +252,9 @@ export function createCommands(host: CommandHost) {
 						switch (id) {
 							case "compaction":
 								runtime.setAutoCompactionEnabled(value === true);
+								break;
+							case "contextFolding":
+								runtime.setContextFoldingEnabled(value === true);
 								break;
 							case "retry":
 								runtime.setAutoRetryEnabled(value === true);

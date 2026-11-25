@@ -1,6 +1,7 @@
 import type { SessionRuntime } from "../../core/index.ts";
 import { getResourceCommands } from "../../resources/index.ts";
 import type { SessionEntry, SessionManager } from "../../session/index.ts";
+import { queueText } from "../json.ts";
 import type { RpcCommands, RpcResults, RpcSessionState } from "./protocol.ts";
 import { forkMessages, lastAssistantText } from "./session-data.ts";
 
@@ -25,7 +26,7 @@ export function createCommandHandler(runtime: SessionRuntime) {
 		follow_up: async ({ message, images }) => ({
 			disposition: await runtime.followUp(message, images, { source: "rpc" }),
 		}),
-		clear_queue: () => runtime.clearQueue(),
+		clear_queue: () => queueText(runtime.clearQueue()),
 		new_session: ({ parentSession }) => runtime.newSession({ parentSession }),
 		get_state: (): RpcSessionState => ({
 			model: runtime.model,

@@ -1,8 +1,8 @@
 import { type EditorComponent, getNativeClipboard } from "@better-pi/tui";
 import type { ImageContent } from "@earendil-works/pi-ai";
-import type { SessionRuntime } from "../../core/index.ts";
+import type { QueuedInput, SessionRuntime } from "../../core/index.ts";
+import type { AppKeybinding } from "../../ui/index.ts";
 import { type AppKeybindingsManager, CustomEditor, type ExternalEditResult } from "../../ui/index.ts";
-import type { AppKeybinding } from "../../ui/types.ts";
 import { imageAttachment, resolveAttachments } from "./attachments.ts";
 import type { Notices } from "./notices.ts";
 
@@ -42,11 +42,14 @@ export function createInput(host: InputHost) {
 			})
 			.finally(host.changed);
 	};
-	const restore = (messages: string[]) => {
+	const restore = (messages: QueuedInput[]) => {
 		if (!messages.length) return;
 		const editor = host.editor();
 		const draft = editor.getExpandedText?.() ?? editor.getText();
-		editor.setText([...messages, draft].filter(Boolean).join("\n\n"));
+		const restoredImages = messages.flatMap(({ images }) => images);
+		attachments = [...restoredImages, ...attachments];
+		if (restoredImages.length) host.notices.show(`Image attached (${attachments.length} pending).`);
+		editor.setText([...messages.map(({ text }) => text), draft].filter(Boolean).join("\n\n"));
 	};
 	const dequeue = () => {
 		const { steering, followUp } = runtime.clearQueue();
@@ -91,8 +94,7 @@ export function createInput(host: InputHost) {
 					.finally(host.changed);
 			} catch (error) {
 				if (signal.aborted) return;
-				restore([text]);
-				attachments = [...images, ...attachments];
+				restore([{ text, images }]);
 				throw error;
 			}
 		};
@@ -117,7 +119,7 @@ export function createInput(host: InputHost) {
 		const image = host.pasteImage ? await host.pasteImage() : rawImage ? imageAttachment(rawImage) : undefined;
 		if (!current(signal)) return;
 		if (image) {
-			if (attachments.length === 16) throw new Error("At most 16 clipboard images can be attached per message");
+			if (attachments.length >= 16) throw new Error("At most 16 clipboard images can be attached per message");
 			attachments.push(image);
 			host.notices.show(`Image attached (${attachments.length} pending).`);
 			return;
@@ -215,7 +217,7 @@ export function createInput(host: InputHost) {
 			}
 			for (const [action, handler] of Object.entries(actions)) {
 				if (!isAction(action) || !handler || !keys.matches(data, action)) continue;
-				if (action === "app.exit" && readDraft()) return false;
+				if (action === "app.exit" && (readDraft() || attachments.length)) return false;
 				handler();
 				return true;
 			}

@@ -169,3 +169,7 @@ export function createAllToolDefinitions(cwd: string, options?: ToolsOptions): R
 export function createAllTools(cwd: string, options?: ToolsOptions): Record<ToolName, Tool> {
 	return createAll(tools, cwd, options);
 }
+
+export { readAttachment } from "./fs/attachment.ts";
+export { writePreviewLines } from "./fs/diff.ts";
+export { detectImage } from "./fs/image.ts";

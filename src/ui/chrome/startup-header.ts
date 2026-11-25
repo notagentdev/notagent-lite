@@ -1,7 +1,7 @@
 import { type Component, sliceByColumn, truncateToWidth, visibleWidth } from "@better-pi/tui";
+import type { Theme } from "../../config/index.ts";
 import { blankRow, fitLine } from "../text/layout.ts";
 import { sanitizeLine } from "../text/sanitize.ts";
-import type { Theme } from "../theme/theme.ts";
 
 export interface StartupInfo {
 	readonly appName: string;
