@@ -1,12 +1,23 @@
-import { EventEmitter } from "node:events";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { type ChildProcess, spawn } from "node:child_process";
+import { EventEmitter, once } from "node:events";
+import { mkdir, open, readFile, writeFile } from "node:fs/promises";
+import { join, win32 } from "node:path";
 import { Readable } from "node:stream";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { expect, it, vi } from "vitest";
+import { openModeOutput } from "../../src/cli/entry.ts";
 import * as interactive from "../../src/modes/index.ts";
-import { bindShutdownSignals, requestChildShutdown, shellLiteral } from "../../src/process/index.ts";
+import {
+	bindShutdownSignals,
+	processHost,
+	requestChildShutdown,
+	type SpawnProcess,
+	shellLiteral,
+	watchSignals,
+} from "../../src/process/index.ts";
+import { SessionManager } from "../../src/session/index.ts";
 import { DARK_THEME } from "../../src/ui/index.ts";
-import { capture, fixture } from "./fixture.ts";
+import { capture, fixture, piped } from "./fixture.ts";
 
 it("quotes resume paths literally for PowerShell and POSIX shells", () => {
 	expect(shellLiteral("C:\\Users\\O'Neil\\$project\\chat.jsonl", "win32")).toBe(
@@ -15,7 +26,7 @@ it("quotes resume paths literally for PowerShell and POSIX shells", () => {
 	expect(shellLiteral("/tmp/O'Neil/$project/chat.jsonl", "darwin")).toBe("'/tmp/O'\\''Neil/$project/chat.jsonl'");
 });
 
-it("delivers Windows Ctrl+Break to a worker over IPC and falls back to stdin EOF", () => {
+it("handles native Windows console signals in an IPC worker and retains IPC and EOF shutdown", () => {
 	const worker = new EventEmitter();
 	const host = new EventEmitter();
 	const kill = vi.fn();
@@ -29,8 +40,8 @@ it("delivers Windows Ctrl+Break to a worker over IPC and falls back to stdin EOF
 	const shutdown = vi.fn();
 	const closeWorker = bindShutdownSignals(worker, shutdown, "win32", true);
 	const closeHost = bindShutdownSignals(host, (signal) => requestChildShutdown(child, signal, "win32"), "win32");
-	worker.emit("SIGBREAK");
-	expect(shutdown).not.toHaveBeenCalled();
+	worker.emit("SIGINT");
+	expect(shutdown).toHaveBeenCalledWith("SIGINT", 130);
 	host.emit("SIGBREAK");
 	expect(shutdown).toHaveBeenCalledWith("SIGBREAK", 149);
 	expect(kill).not.toHaveBeenCalled();
@@ -40,6 +51,7 @@ it("delivers Windows Ctrl+Break to a worker over IPC and falls back to stdin EOF
 	closeWorker();
 	closeHost();
 	expect(worker.listenerCount("message")).toBe(0);
+	expect(worker.listenerCount("SIGINT")).toBe(0);
 	expect(host.listenerCount("SIGBREAK")).toBe(0);
 });
 
@@ -100,3 +112,155 @@ it("loads configuration and the RPC theme through public module entry points", a
 	expect(imports[3]).toContain('from "../../config/index.ts"');
 	expect(imports.join("\n")).not.toMatch(/from "[^"]*\/(?:config\/paths|ui\/theme\/load)\.ts"/);
 });
+
+it("honors the first Windows worker interrupt across console, IPC and disconnect", () => {
+	const worker = new EventEmitter();
+	const controller = new AbortController();
+	const interrupt = vi.fn();
+	const watching = watchSignals(worker, controller, interrupt, "win32", true);
+	worker.emit("SIGINT");
+	worker.emit("message", { type: "better-pi:shutdown", signal: "SIGINT" });
+	worker.emit("disconnect");
+	expect(watching.exitCode).toBe(130);
+	expect(controller.signal.aborted).toBe(true);
+	expect(interrupt).toHaveBeenCalledOnce();
+	watching.close();
+});
+
+it("uses console output for the Windows worker's terminal and preserves UTF-8 bytes on redirection", async () => {
+	const { cwd } = await fixture();
+	const terminal = capture();
+	const openConsole = vi.fn(() => terminal.stream);
+	const isConsole = vi.fn(() => true);
+	const options = { platform: "win32" as const, isConsole, openConsole };
+	expect(openModeOutput(3, options)).toBe(terminal.stream);
+	expect(isConsole).toHaveBeenCalledWith(3);
+	expect(openConsole).toHaveBeenCalledWith(3);
+
+	isConsole.mockReturnValue(false);
+	const path = join(cwd, "output");
+	const redirected = await open(path, "w");
+	const frame = '{"text":"ä€✓😀"}\n';
+	try {
+		const stream = openModeOutput(redirected.fd, options);
+		await new Promise<void>((resolve, reject) => {
+			stream.write(frame, "utf8", (error) => (error ? reject(error) : resolve()));
+		});
+		expect(openConsole).toHaveBeenCalledOnce();
+	} finally {
+		await redirected.close();
+	}
+	expect(await readFile(path)).toEqual(Buffer.from(frame, "utf8"));
+});
+
+it("answers without probing a blocked Windows shell when no tools or hooks need one", async () => {
+	const { baseArgs, run } = await fixture([fauxAssistantMessage("hello")]);
+	const access = vi.fn(async () => {
+		throw Object.assign(new Error("blocked by policy"), { code: "EACCES" });
+	});
+	const target = win32.join("D:\\Windows", "System32", "WindowsPowerShell", "v1.0");
+	const result = run([...baseArgs, "--print", "--no-tools", "--no-session", "prompt"], {
+		platform: "win32",
+		shellDiscovery: {
+			arch: "x64",
+			cwd: "D:\\workspace",
+			env: { Path: target, SystemRoot: "D:\\Windows" },
+			access,
+			spawn: processHost.spawn,
+		},
+	});
+	expect(await result.done, result.stderr.text()).toBe(0);
+	expect(result.stdout.text()).toContain("hello");
+	expect(access).not.toHaveBeenCalled();
+});
+
+it.each(["print", "json", "rpc"] as const)(
+	"waits for Windows process-tree shutdown and releases the %s session lock after Ctrl+C",
+	async (mode) => {
+		const { baseArgs, cwd, run } = await fixture([
+			fauxAssistantMessage([fauxToolCall("powershell", { command: "Start-Sleep -Seconds 60" })], {
+				stopReason: "toolUse",
+			}),
+		]);
+		const session = join(cwd, "session.jsonl");
+		const initialSession = SessionManager.inMemory(cwd);
+		await writeFile(session, `${JSON.stringify(initialSession.getHeader())}\n`);
+		await initialSession.close();
+		const executable = win32.join("D:\\bin", "pwsh.exe");
+		const taskkill = win32.join("D:\\Windows", "System32", "taskkill.exe");
+		const started = Promise.withResolvers<void>();
+		let tool: ChildProcess | undefined;
+		let treeFinished = false;
+		const input = mode === "rpc" ? piped() : undefined;
+		const launch: SpawnProcess = (file, args, options) => {
+			if (file === taskkill) {
+				const pid = String(args.at(-1));
+				const helper = spawn(
+					process.execPath,
+					["-e", "setTimeout(() => process.kill(Number(process.argv[1])), 2200)", pid],
+					options,
+				);
+				helper.once("exit", (code) => {
+					treeFinished = code === 0;
+				});
+				return helper;
+			}
+			expect(file).toBe(executable);
+			if (!options.env?.BPI_POWERSHELL_SCRIPT) {
+				return spawn(process.execPath, ["-e", "console.log('bpi-Core:7.6')"], { ...options, cwd });
+			}
+			tool = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { ...options, cwd });
+			tool.once("spawn", () => started.resolve());
+			return tool;
+		};
+		const result = run(
+			[
+				...baseArgs,
+				"--mode",
+				mode === "print" ? "text" : mode,
+				"--session",
+				session,
+				...(mode === "rpc" ? [] : ["prompt"]),
+			],
+			{
+				...(input ? { stdin: input } : {}),
+				platform: "win32",
+				ipcOnly: true,
+				shellDiscovery: {
+					arch: "x64",
+					cwd: "D:\\workspace",
+					env: { Path: "D:\\bin", SYSTEMROOT: "D:\\Windows" },
+					access: async (path) => {
+						expect(path).toBe(executable);
+					},
+					spawn: launch,
+				},
+			},
+		);
+		input?.write('{"type":"prompt","id":"run","message":"prompt"}\n');
+		try {
+			await Promise.race([
+				started.promise,
+				result.done.then((code) => {
+					throw new Error(`Exited early with ${code}: ${result.stderr.text()}`);
+				}),
+			]);
+			if (input) {
+				const eof = once(input, "end");
+				input.end();
+				await eof;
+			}
+			result.signals.emit("SIGINT");
+			expect(await result.done, result.stderr.text()).toBe(130);
+			expect(treeFinished).toBe(true);
+			expect(result.stderr.text()).not.toMatch(/cleanup failed|timed out cancelling/i);
+			if (mode !== "print") expect(result.stdout.text()).toContain('"type":"agent_settled","aborted":true');
+			const reopened = await SessionManager.open(session);
+			await reopened.close();
+		} finally {
+			tool?.kill();
+			input?.destroy();
+		}
+	},
+	10_000,
+);

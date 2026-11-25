@@ -11,12 +11,15 @@ pi’s audit findings in `docs/audit/`.
 
 Version 0.1.0. Built and tested on macOS with Node 26. Tests use faux providers without API keys.
 The isolated npm install check uses the local npm cache.
-Not yet verified on a real system:
+Every model test uses pi-ai's faux provider.
 
-- **Windows.** PowerShell support is implemented and tested against PowerShell 7 on macOS; shell
-  detection, console signals and process-tree handling for Windows are tested only with an injected
-  platform. No test has run on Windows.
-- **A real model provider.** Every test drives the model through pi-ai's faux provider.
+### Windows
+
+The GitHub Actions matrix includes Windows on Node 22 and 26. The tests in `test/windows/` cover
+real Windows PowerShell 5.1 and PowerShell 7 discovery and script transport, native process-tree
+termination and pipe drain, Windows file paths and mutation locking, session journals and atomic
+settings and credential replacement, the built CLI and extension imports, and offline installation
+from a local npm tarball. The Windows job has yet to run.
 
 ## Build and run
 

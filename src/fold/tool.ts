@@ -127,7 +127,8 @@ async function unfold(host: ContextFoldHost, foldId: string): Promise<string> {
 	const { appended } = await host.appendAtomically((analysis) => accepted(planUnfold(analysis, foldId)));
 	return (
 		`Unfolded ${foldId}. From your next request on, its steps are back in the context. ` +
-		`The context is rewritten from the start of ${foldId}: about ${appended.rewrittenTokens} tokens are re-sent without the prompt cache.`
+		`The context is rewritten from the start of ${foldId}: up to about ${appended.rewrittenTokens} tokens are re-sent without the prompt cache, ` +
+		`fewer if ${foldId} is only minutes old, because the provider may still hold the restored context from before it.`
 	);
 }
 

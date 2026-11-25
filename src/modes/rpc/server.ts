@@ -1,7 +1,7 @@
 import type { Readable, Writable } from "node:stream";
 import { inspect } from "node:util";
 import type { PromptDisposition, SessionRuntime } from "../../core/index.ts";
-import { bindShutdownSignals, type SignalSource } from "../../process/index.ts";
+import { bindShutdownSignals, type SignalSource, WINDOWS_SHUTDOWN_GRACE_MS } from "../../process/index.ts";
 import { createOutputChannel, type OutputWriter } from "../output.ts";
 import { createCommandHandler } from "./commands.ts";
 import { encodeResponse, maxRpcResponseBytes } from "./encode.ts";
@@ -26,7 +26,6 @@ export interface RpcModeOptions {
 
 const maxPendingCommands = 32;
 const maxQueries = 4;
-const terminationTimeoutMs = 2_000;
 
 function errorMessage(error: unknown): string {
 	return error instanceof Error
@@ -55,6 +54,7 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 	const output = writer;
 
 	const signals = options.signals ?? process;
+	const windows = (options.platform ?? process.platform) === "win32";
 	const closed = Promise.withResolvers<void>();
 	const force = Promise.withResolvers<void>();
 	const ui = createRpcUI(send);
@@ -192,7 +192,7 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 		for (const command of [...mutations.splice(0), ...queries.splice(0)])
 			failure(command, "RPC server is shutting down");
 		void runtime.abort().catch(report);
-		armTimeout(terminationTimeoutMs);
+		armTimeout(windows ? WINDOWS_SHUTDOWN_GRACE_MS : 2_000);
 		checkFinished();
 	}
 
@@ -370,8 +370,8 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 		signals,
 		(...[, code]) => {
 			signalsReceived++;
-			// One signal alongside stdin EOF is compatible with an orderly drain.
-			if (stopping && !interrupted && signalsReceived === 1) return;
+			// An isolated Windows worker treats an explicit interrupt during EOF drain as shutdown.
+			if (!(windows && options.ipcOnly) && stopping && !interrupted && signalsReceived === 1) return;
 			interrupt(code);
 			if (signalsReceived >= 2) force.resolve();
 		},

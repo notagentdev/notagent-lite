@@ -12,16 +12,16 @@ import type { HookDeclaration } from "../hooks/index.ts";
 import type { ModelRuntime, ScopedModel, StreamOptions } from "../models/index.ts";
 import type { ResourceExtensionPaths, ResourceLoader } from "../resources/index.ts";
 import type { SessionManager } from "../session/index.ts";
-import type { ShellBackend, ToolsOptions } from "../tools/index.ts";
+import type { ShellRunner, ToolsOptions } from "../tools/index.ts";
 import { SessionRuntime } from "./runtime.ts";
 
 export interface SessionDependencies {
 	settings: SettingsManagerContract;
 	models: ModelRuntime;
 	resources: ResourceLoader;
-	shell: ShellBackend;
+	shell: ShellRunner;
 	/** A backend invocation for hooks that omits the interactive shell prefix. */
-	hookShell?: ShellBackend;
+	hookShell?: ShellRunner;
 	hooks?: readonly HookDeclaration[];
 	projectTrusted?: boolean;
 	extensions?: ExtensionRunner;

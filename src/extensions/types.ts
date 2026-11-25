@@ -1714,7 +1714,10 @@ export interface ExtensionAPI {
 	/** Set or clear a label on an entry. Labels are user-defined markers for bookmarking/navigation. */
 	setLabel(entryId: string, label: string | undefined): void;
 
-	/** Execute a shell command. */
+	/**
+	 * Spawn an executable with an argument list. Windows .cmd and .bat shims require a shell.
+	 * Use the shell backend, a direct .exe, or invoke the .js entry with Node.
+	 */
 	exec(command: string, args: string[], options?: ExecOptions): Promise<ExecResult>;
 
 	/** Get the names of the active tools, which are the tools declared to the model. */

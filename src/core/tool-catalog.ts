@@ -8,11 +8,11 @@ import {
 	type ToolLoadout,
 	wrapRegisteredTool,
 } from "../extensions/index.ts";
-import type { ShellBackend } from "../tools/index.ts";
 import {
 	createCodingToolDefinitions,
 	createToolDefinition,
 	getDefaultToolNames,
+	type ShellRunner,
 	type ToolsOptions,
 } from "../tools/index.ts";
 
@@ -64,7 +64,7 @@ export class ToolCatalog {
 	constructor(
 		runner: ExtensionRunner,
 		cwd: string,
-		backend: ShellBackend,
+		backend: ShellRunner,
 		options: {
 			active?: string[];
 			tools?: readonly ToolDefinition[];

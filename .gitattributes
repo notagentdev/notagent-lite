@@ -1,0 +1,4 @@
+# Keep text in LF for exact fixture comparisons and consistent formatting.
+* text=auto eol=lf
+# Preserve native prebuild bytes.
+*.node -text !eol

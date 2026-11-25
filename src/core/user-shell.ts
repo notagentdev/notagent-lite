@@ -48,8 +48,8 @@ export async function userShell(
 		createLocalBashOperations({
 			backend: {
 				...backend,
-				run(command, options) {
-					const child = backend.run(command, options);
+				async run(command, options) {
+					const child = await backend.run(command, options);
 					void child.done.then(
 						(outcome) => {
 							localOutcome = outcome;

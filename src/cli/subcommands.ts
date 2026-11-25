@@ -14,7 +14,7 @@ export function isSubcommand(argv: readonly string[]): boolean {
 	return command !== undefined && (command === "auth" || packageCommands.has(command));
 }
 
-interface SubcommandOptions {
+interface SubcommandOptions extends Pick<MainOptions, "modelOptions" | "platform" | "shellDiscovery"> {
 	stdin: Readable;
 	output: OutputWriter;
 	stderr: Writable;
@@ -23,7 +23,6 @@ interface SubcommandOptions {
 	env: NodeJS.ProcessEnv;
 	signal: AbortSignal;
 	report: (message: string) => void;
-	modelOptions?: MainOptions["modelOptions"];
 	stdinIsTTY?: boolean;
 }
 
@@ -50,7 +49,7 @@ export async function runSubcommand(argv: readonly string[], options: Subcommand
 		throw new Error(packageUsage);
 	if (local && !["install", "remove", "uninstall"].includes(command ?? "")) throw new Error(packageUsage);
 	const { PackageManager } = await import("../packages/index.ts");
-	const { createModels, getProjectTrust, loadSettings } = await import("./startup.ts");
+	const { configuredShell, createModels, getProjectTrust, loadSettings } = await import("./startup.ts");
 	const startup = {
 		args,
 		cwd,
@@ -60,6 +59,8 @@ export async function runSubcommand(argv: readonly string[], options: Subcommand
 		mode: "print" as const,
 		report,
 		modelOptions: options.modelOptions,
+		platform: options.platform,
+		shellDiscovery: options.shellDiscovery,
 	};
 	const settings = await loadSettings(cwd, agentDir, await getProjectTrust(cwd, startup));
 	const manager = new PackageManager({
@@ -86,6 +87,7 @@ export async function runSubcommand(argv: readonly string[], options: Subcommand
 				},
 				cwd,
 				signal,
+				configuredShell(startup, cwd, settings.getShellPath()),
 			);
 			try {
 				if (runtime.getError()) return 1;
@@ -148,9 +150,11 @@ async function runAuth(
 		(interactiveAction && (!providerArg || args.model || args.provider))
 	)
 		throw new Error(authUsage);
-	const { createModels, getProjectTrust, loadExtensionsFor, loadSettings } = await import("./startup.ts");
+	const { configuredShell, createModels, getProjectTrust, loadExtensionsFor, loadSettings } = await import(
+		"./startup.ts"
+	);
 	const { resolveCliModel } = await import("../models/index.ts");
-	const { cwd, agentDir, env, signal, report, modelOptions } = options;
+	const { cwd, agentDir, env, signal, report, modelOptions, platform, shellDiscovery } = options;
 	const startup = {
 		args: { ...args, provider: providerArg },
 		argv: [],
@@ -160,10 +164,12 @@ async function runAuth(
 		mode: "print" as const,
 		report,
 		modelOptions,
+		platform,
+		shellDiscovery,
 	};
-	const runtime = await createModels(startup, cwd, signal);
+	const settings = await loadSettings(cwd, agentDir, await getProjectTrust(cwd, startup));
+	const runtime = await createModels(startup, cwd, signal, configuredShell(startup, cwd, settings.getShellPath()));
 	try {
-		const settings = await loadSettings(cwd, agentDir, await getProjectTrust(cwd, startup));
 		const { loaded } = await loadExtensionsFor(startup, cwd, settings, runtime);
 		try {
 			const selection = args.model

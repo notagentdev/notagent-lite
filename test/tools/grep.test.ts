@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createGrepTool, createGrepToolDefinition } from "../../src/tools/grep.ts";
 import { createAllToolDefinitions, resolveSearchBackend } from "../../src/tools/index.ts";
+import { posixOnly } from "../platform.ts";
 import { filesystem } from "./fs/fixtures.ts";
 
 describe("grep", () => {
@@ -55,13 +56,11 @@ describe("grep", () => {
 			host: {
 				platform: process.platform,
 				env: { PATH: base },
-				spawn: new Proxy(spawn, {
-					apply(target, receiver, args) {
-						expect(args[0]).toBe(executable);
-						expect(args[1]).toEqual(["--version"]);
-						return probe();
-					},
-				}),
+				spawn(file, args) {
+					expect(file).toBe(executable);
+					expect(args).toEqual(["--version"]);
+					return probe();
+				},
 			},
 		});
 		await expect(discovery).resolves.toBe(executable);
@@ -74,24 +73,27 @@ describe("grep", () => {
 		);
 	});
 
-	it.skipIf(process.platform === "win32")("standalone grep uses JavaScript without probing PATH", async () => {
-		const base = root();
-		const marker = join(base, "probed");
-		await writeFile(join(base, "rg"), '#!/bin/sh\n: > "$BPI_PROBE_MARKER"\nprintf "ripgrep 14.0\\n"\n', {
-			mode: 0o755,
-		});
-		await writeFile(join(base, "note"), "needle");
-		vi.stubEnv("PATH", base);
-		vi.stubEnv("BPI_PROBE_MARKER", marker);
-		const tool = createGrepToolDefinition(base);
-		expect(tool.description).toContain("JavaScript regular expressions");
-		await expect(tool.execute("1", { path: "note", pattern: "(?=needle)" })).resolves.toMatchObject({
-			content: [{ type: "text", text: "note:1: needle" }],
-		});
-		await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
-		await expect(resolveSearchBackend({ cwd: base })).resolves.toBe(join(base, "rg"));
-		await expect(stat(marker)).resolves.toBeDefined();
-	});
+	posixOnly("uses an executable rg fixture with a /bin/sh shebang").test(
+		"standalone grep uses JavaScript without probing PATH",
+		async () => {
+			const base = root();
+			const marker = join(base, "probed");
+			await writeFile(join(base, "rg"), '#!/bin/sh\n: > "$BPI_PROBE_MARKER"\nprintf "ripgrep 14.0\\n"\n', {
+				mode: 0o755,
+			});
+			await writeFile(join(base, "note"), "needle");
+			vi.stubEnv("PATH", base);
+			vi.stubEnv("BPI_PROBE_MARKER", marker);
+			const tool = createGrepToolDefinition(base);
+			expect(tool.description).toContain("JavaScript regular expressions");
+			await expect(tool.execute("1", { path: "note", pattern: "(?=needle)" })).resolves.toMatchObject({
+				content: [{ type: "text", text: "note:1: needle" }],
+			});
+			await expect(stat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+			await expect(resolveSearchBackend({ cwd: base })).resolves.toBe(join(base, "rg"));
+			await expect(stat(marker)).resolves.toBeDefined();
+		},
+	);
 
 	it("Grep describes the selected regex engine and keeps it for the lifetime of the tool", async (context) => {
 		const searchBackend = await resolveSearchBackend();
@@ -154,7 +156,7 @@ describe("grep", () => {
 		await expect(tool.execute("1", { pattern: "needle" }, controller.signal)).rejects.toThrow("Operation aborted");
 	});
 
-	it.skipIf(process.platform === "win32")(
+	posixOnly("uses a /bin/sh fixture to split stderr bytes with /bin/sleep").test(
 		"TOOL-08 decodes split stderr and reports real failures even after partial stdout",
 		async () => {
 			const bin = join(root(), "bin");

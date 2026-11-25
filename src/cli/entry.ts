@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
+import type { Writable } from "node:stream";
+import { isatty, WriteStream } from "node:tty";
 import { fileURLToPath } from "node:url";
 import { bindShutdownSignals, requestChildShutdown, signalExitCode } from "../process/index.ts";
 import { parseArgs } from "./args.ts";
@@ -8,6 +10,22 @@ import { isSubcommand } from "./subcommands.ts";
 
 const outputDescriptor = 3;
 const workerMarker = "BPI_INTERNAL_OUTPUT_WORKER";
+
+export function openModeOutput(
+	fd: number,
+	{
+		platform = process.platform,
+		isConsole = isatty,
+		openConsole = (fd: number) => new WriteStream(fd),
+	}: {
+		platform?: NodeJS.Platform;
+		isConsole?: (fd: number) => boolean;
+		openConsole?: (fd: number) => Writable;
+	} = {},
+): Writable {
+	return platform === "win32" && isConsole(fd) ? openConsole(fd) : createWriteStream("", { fd, autoClose: false });
+}
+
 async function isolateStdout(entryUrl: string, argv: readonly string[]): Promise<number> {
 	// Extensions and their children inherit fd 1. The CLI writer alone uses the
 	// inherited protocol descriptor, so native writes and inherited stdio are safe.
@@ -22,10 +40,23 @@ async function isolateStdout(entryUrl: string, argv: readonly string[]): Promise
 		],
 	});
 	let escalation: NodeJS.Timeout | undefined;
-	const close = bindShutdownSignals(process, (signal) => {
+	const forward: Parameters<typeof bindShutdownSignals>[1] = (signal) => {
 		requestChildShutdown(child, signal);
+		escalate();
+	};
+	const escalate = () => {
 		escalation ??= setTimeout(() => child.kill("SIGKILL"), 35_000);
-	});
+	};
+	const windows = process.platform === "win32";
+	// The attached Windows worker receives the same console event. Forwarding it
+	// as IPC as well would turn one Ctrl+C into RPC's forced second interrupt.
+	const close = bindShutdownSignals(
+		process,
+		windows ? escalate : forward,
+		process.platform,
+		windows && process.connected,
+		forward,
+	);
 	const onExit = () => {
 		if (child.connected) child.disconnect();
 	};
@@ -48,7 +79,7 @@ async function isolateStdout(entryUrl: string, argv: readonly string[]): Promise
 export async function runEntry(entryUrl: string, argv: readonly string[]): Promise<number> {
 	if (process.env[workerMarker] === "1") {
 		delete process.env[workerMarker];
-		const stdout = createWriteStream("", { fd: outputDescriptor, autoClose: false });
+		const stdout = openModeOutput(outputDescriptor);
 		const code = await main(argv, { stdout, ipcOnly: process.platform === "win32" && process.connected });
 		process.exit(code);
 	}

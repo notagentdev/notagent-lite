@@ -5,6 +5,7 @@ import { createModels, type OAuthCredential } from "@earendil-works/pi-ai";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ConfigValueResolver, FileCredentialStore, getAgentPaths } from "../../src/config/index.ts";
+import { posixOnly } from "../platform.ts";
 
 const expired: OAuthCredential = { type: "oauth", access: "expired", refresh: "old-token", expires: 0 };
 const fresh: OAuthCredential = { type: "oauth", access: "fresh", refresh: "new-token", expires: 2 ** 42 };
@@ -233,7 +234,7 @@ it("redacts the contents of malformed auth JSON from parse errors", async () => 
 	await expect(read).rejects.not.toThrow("malformed-secret");
 });
 
-it.skipIf(process.platform === "win32")(
+posixOnly("requires POSIX group and world permission bits").test(
 	"An existing group- or world-readable credential file is rejected or made private",
 	async () => {
 		await mkdir(agent);

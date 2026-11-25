@@ -3,7 +3,7 @@ import { PassThrough } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { type ProcessHost, processHost, terminateTree } from "./terminate.ts";
 
-export { type ProcessHost, processHost } from "./terminate.ts";
+export { type ProcessHost, processHost, type SpawnProcess } from "./terminate.ts";
 
 export interface SpawnOwnedOptions {
 	cwd: string;
@@ -118,7 +118,9 @@ export function spawnOwned(
 				const windowsRootGone = host.platform === "win32" && exit !== undefined;
 				const cleanup: ProcessCleanup = windowsRootGone ? { descendantsMayBeRunning: true } : {};
 				try {
-					if (pid !== undefined && !windowsRootGone) await terminateTree(pid, host);
+					if (pid !== undefined && !windowsRootGone && !(await terminateTree(pid, host))) {
+						cleanup.descendantsMayBeRunning = true;
+					}
 				} catch (error) {
 					cleanup.terminationError = new Error(`Process tree termination failed (${outcome.kind}): ${String(error)}`, {
 						cause: error,
@@ -132,7 +134,7 @@ export function spawnOwned(
 							? new AggregateError([outcome.error, cleanup.terminationError], outcome.error.message)
 							: outcome.error;
 						finish({ kind: "spawn-error", error });
-					} else if (windowsRootGone && (outcome.kind === "aborted" || outcome.kind === "timeout")) {
+					} else if (cleanup.descendantsMayBeRunning && (outcome.kind === "aborted" || outcome.kind === "timeout")) {
 						finish({ ...outcome, ...cleanup, drained: false });
 					} else {
 						finish({ ...outcome, ...cleanup });
@@ -253,6 +255,19 @@ export function execFileCaptured(
 	return captureOwned(spawnOwned(command, args, options, host), options.maxBytes);
 }
 
+export { powerShellArgs, runPowerShell } from "./powershell.ts";
+export {
+	createShellResolver,
+	deferShellBackend,
+	resolveShellBackend,
+	type ShellBackend,
+	type ShellDialect,
+	type ShellDiscovery,
+	type ShellResolver,
+	type ShellRunner,
+	type ShellRunOptions,
+	type ShellSettings,
+} from "./shell.ts";
 export { shellLiteral } from "./shell-literal.ts";
 export {
 	bindShutdownSignals,
@@ -260,5 +275,6 @@ export {
 	requestChildShutdown,
 	type SignalSource,
 	signalExitCode,
+	WINDOWS_SHUTDOWN_GRACE_MS,
 	watchSignals,
 } from "./signals.ts";

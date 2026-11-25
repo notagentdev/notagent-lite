@@ -2,6 +2,7 @@ import { mkdir, opendir, symlink, writeFile } from "node:fs/promises";
 import { join, win32 } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFindTool, createFindToolDefinition, relativizeFindResultPath } from "../../src/tools/find.ts";
+import { posixOnly } from "../platform.ts";
 import { filesystem } from "./fs/fixtures.ts";
 
 const filesystemCalls = vi.hoisted(() => ({ opendir: vi.fn<typeof opendir>() }));
@@ -33,7 +34,7 @@ describe("find", () => {
 		expect(reads).toBe(2);
 	});
 
-	it.skipIf(process.platform === "win32")(
+	posixOnly("requires a filename containing a newline, which Windows forbids").test(
 		"Find distinguishes one newline-bearing name from two separate rows",
 		async () => {
 			await writeFile(join(root(), "part\nother"), "");
@@ -76,7 +77,7 @@ describe("find", () => {
 		);
 	});
 
-	it.skipIf(process.platform === "win32")(
+	posixOnly("requires a newline and trailing space in filenames, which Windows cannot represent here").test(
 		"TOOL-04 preserves spaces, newlines and leading whitespace in filenames",
 		async () => {
 			const names = [" a file.txt", "b\nline.txt", "c.txt "];

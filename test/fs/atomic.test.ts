@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createFileAtomic, writeFileAtomic } from "../../src/fs/index.ts";
+import { posixOnly } from "../platform.ts";
 
 const filesystem = vi.hoisted(() => ({
 	link: vi.fn<typeof import("node:fs/promises").link>(),
@@ -59,7 +60,7 @@ it("publishes an initial file exclusively and preserves the first published cont
 	}
 });
 
-it.skipIf(process.platform === "win32")(
+posixOnly("requires POSIX permission modes from chmod and stat").test(
 	"preserves the existing mode and honours an explicit private mode",
 	async () => {
 		const dir = await mkdtemp(join(tmpdir(), "bpi-atomic-mode-"));
@@ -158,3 +159,61 @@ it("falls back to exclusive open when the filesystem cannot create hard links", 
 		await rm(dir, { recursive: true, force: true });
 	}
 });
+
+it("retries transient replacement failures and commits the same temporary file", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "bpi-atomic-retry-"));
+	try {
+		const path = join(dir, "settings.json");
+		await writeFile(path, "original");
+		const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+		const rename = vi
+			.fn<typeof actual.rename>()
+			.mockRejectedValueOnce(Object.assign(new Error("first lock"), { code: "EPERM" }))
+			.mockRejectedValueOnce(Object.assign(new Error("second lock"), { code: "EBUSY" }))
+			.mockImplementation(actual.rename);
+		const wait = vi.fn(async (milliseconds: number) => {
+			expect(milliseconds).toBeGreaterThan(0);
+			expect(await readFile(path, "utf8")).toBe("original");
+		});
+
+		await writeFileAtomic(path, "replacement", {}, { rename, wait });
+		expect(rename.mock.calls).toEqual(Array.from({ length: 3 }, () => rename.mock.calls[0]));
+		expect(wait.mock.calls.map(([milliseconds]) => milliseconds)).toEqual([25, 50]);
+		expect(await readFile(path, "utf8")).toBe("replacement");
+		expect(await readdir(dir)).toEqual(["settings.json"]);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+it.each([false, true])(
+	"cleans up after replacement retries are exhausted or cancelled (cancelled: %s)",
+	async (cancel) => {
+		const dir = await mkdtemp(join(tmpdir(), "bpi-atomic-exhausted-"));
+		try {
+			const path = join(dir, "settings.json");
+			await writeFile(path, "original");
+			const firstError = Object.assign(new Error("first access denial"), { code: "EACCES" });
+			const rename = vi
+				.fn<typeof import("node:fs/promises").rename>()
+				.mockRejectedValueOnce(firstError)
+				.mockRejectedValue(Object.assign(new Error("subsequent access denial"), { code: "EACCES" }));
+			const controller = new AbortController();
+			const cancelled = new Error("cancelled during backoff");
+			const wait = vi.fn(async (milliseconds: number, signal?: AbortSignal) => {
+				expect(milliseconds).toBeGreaterThan(0);
+				expect(signal).toBe(controller.signal);
+				if (cancel) controller.abort(cancelled);
+			});
+
+			await expect(writeFileAtomic(path, "replacement", { signal: controller.signal }, { rename, wait })).rejects.toBe(
+				cancel ? cancelled : firstError,
+			);
+			expect(rename).toHaveBeenCalledTimes(cancel ? 1 : 6);
+			expect(await readFile(path, "utf8")).toBe("original");
+			expect(await readdir(dir)).toEqual(["settings.json"]);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	},
+);

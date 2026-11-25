@@ -1,0 +1,597 @@
+/**
+ * Prompt-cache hit rate of context folding, measured against a SIMULATED Anthropic endpoint
+ * (`anthropic-simulator.ts`): the real session runtime, pi-ai's real Anthropic adapter, real HTTP and SSE,
+ * billed by Anthropic's documented cache rules. See docs/cache-hit-rate.md for the method and its limits.
+ */
+import { afterAll, describe, expect, it } from "vitest";
+import { FOLD_ENTRY_TYPE } from "../../src/fold/index.ts";
+import type { SessionManager } from "../../src/session/index.ts";
+import {
+	type FoldCall,
+	foldCall,
+	foldedId,
+	investigationFiles,
+	investigator,
+	type Policy,
+	parseStatus,
+	reportedRewrite,
+	type Status,
+	statusCall,
+	summaryOf,
+	unfoldCall,
+} from "./agent.ts";
+import type { BilledRequest } from "./anthropic-simulator.ts";
+import {
+	billedRewriteThrough,
+	blocksThrough,
+	costOf,
+	formatRow,
+	frameTokens,
+	promptTokens,
+	summaryIndex,
+	type Totals,
+	tokensThrough,
+	totals,
+} from "./metrics.ts";
+import { simulatedSession } from "./session.ts";
+
+const TASK = "Read every module file, one per step, and report whether all records are ok.";
+const TTL_MS = 5 * 60_000;
+const TIMEOUT = 120_000;
+
+/**
+ * Tolerance between what the fold tool reports as re-sent without the cache and what the simulation bills:
+ * one token per re-sent block (the tool rounds per message, the simulation per block) plus 40 tokens, which
+ * covers the first user prompt in front of a first fold (its cache entry expired long before; see the report).
+ */
+function tolerance(blocks: number): number {
+	return blocks + 40;
+}
+
+interface Run {
+	requests: BilledRequest[];
+	foldCalls: FoldCall[];
+	readRequests: number[];
+	session: SessionManager;
+	totals: Totals;
+}
+
+interface RunOptions {
+	files: number;
+	folding: boolean;
+	policy?: Policy;
+	turnEnds?: readonly number[];
+	/** Runs between two turns, before the user's "continue"; gets the simulated clock and the journal. */
+	between?: (context: {
+		advance: (ms: number) => void;
+		session: SessionManager;
+		foldCalls: FoldCall[];
+	}) => Promise<void>;
+}
+
+async function investigate(options: RunOptions): Promise<Run> {
+	const agent = investigator({ files: options.files, turnEnds: options.turnEnds, policy: options.policy });
+	const { runtime, session, simulator } = await simulatedSession({
+		script: agent.script,
+		folding: options.folding,
+		files: investigationFiles(options.files),
+	});
+	await runtime.prompt(TASK);
+	for (let turn = 0; turn < 40; turn++) {
+		const last = runtime.messages.findLast((message) => message.role === "assistant");
+		if (last?.role === "assistant" && last.stopReason === "error") throw new Error(last.errorMessage);
+		if (
+			last?.role === "assistant" &&
+			last.content.some((block) => block.type === "text" && block.text.startsWith("All "))
+		)
+			break;
+		await options.between?.({ advance: simulator.advance, session, foldCalls: agent.state.foldCalls });
+		await runtime.prompt("continue");
+	}
+	expect(simulator.errors).toEqual([]);
+	expect(agent.state.reads).toBe(options.files);
+	return {
+		requests: simulator.requests,
+		foldCalls: agent.state.foldCalls,
+		readRequests: agent.state.readRequests,
+		session,
+		totals: totals(simulator.requests),
+	};
+}
+
+function request(run: Run, index: number): BilledRequest {
+	const found = run.requests[index];
+	if (!found) throw new Error(`no request ${index}`);
+	return found;
+}
+
+/** Accepted plain or extending folds, in order, with the request right after each. */
+function acceptedFolds(run: Run) {
+	return run.foldCalls
+		.filter((call) => call.input.action === "fold" && call.result && !call.result.isError)
+		.map((call) => {
+			const text = call.result?.text ?? "";
+			return { call, foldId: foldedId(text), text, post: request(run, call.request + 1) };
+		});
+}
+
+/** Requests whose cache read covers less than the whole previous request: the expected misses. */
+function rewrites(run: Run): number[] {
+	return run.requests
+		.slice(1)
+		.filter((current) => current.usage.cache_read_input_tokens !== promptTokens(request(run, current.index - 1)))
+		.map((current) => current.index);
+}
+
+/** Cumulative cost of a run up to and including the request that issued read `n`, per read. */
+function costByRead(run: Run): number[] {
+	return run.readRequests.map((last) =>
+		run.requests.slice(0, last + 1).reduce((sum, billed) => sum + costOf(billed), 0),
+	);
+}
+
+/**
+ * Reads after a fold call until the folding run's cumulative cost is back at or below the baseline's at the same
+ * read: the fold's payback, counting the fold call's own request. Undefined when it never pays back.
+ */
+function paybackReads(run: Run, plain: Run, foldRequest: number): number | undefined {
+	const folding = costByRead(run);
+	const baseline = costByRead(plain);
+	const firstAfter = run.readRequests.findIndex((index) => index > foldRequest);
+	if (firstAfter < 0) return undefined;
+	const paid = folding.findIndex((cost, read) => read >= firstAfter && cost <= (baseline[read] ?? 0));
+	return paid < 0 ? undefined : paid - firstAfter + 1;
+}
+
+const rows: string[] = [];
+afterAll(() => {
+	if (rows.length === 0) return;
+	const header = "scenario | requests | cache read | cache write | uncached | hit rate | cost (input-token eq.) | vs A";
+	console.log(
+		["SIMULATED prompt-cache bill", header, "--- | ---: | ---: | ---: | ---: | ---: | ---: | ---:", ...rows].join("\n"),
+	);
+});
+
+/** Folds when a reminder asks, from and to exactly what it names. */
+const foldOnReminder: Policy = (turn) =>
+	turn.reminder && turn.foldTool ? foldCall(turn.reminder.from, turn.reminder.to) : undefined;
+
+function expectFrameReadOnEveryRequest(run: Run) {
+	// The system prompt and the tool declarations are read from cache on every request after the first.
+	for (const current of run.requests.slice(1)) {
+		expect({
+			request: current.index,
+			frameRead: current.usage.cache_read_input_tokens >= frameTokens(current),
+		}).toEqual({
+			request: current.index,
+			frameRead: true,
+		});
+	}
+}
+
+/**
+ * On the request right after a legal fold: the cache read reaches the fold's start (the pinned summary of the
+ * previous fold) or, for the first fold, at least the tools and system prompt, the only part of the session
+ * start still cached; only the replacement and the tail are written.
+ */
+function expectPrefixReadAfterFold(post: BilledRequest, foldId: string, first: boolean) {
+	const start = summaryIndex(post, foldId);
+	const before = tokensThrough(post, start - 1);
+	const read = post.usage.cache_read_input_tokens;
+	if (first) {
+		expect(read).toBeGreaterThanOrEqual(frameTokens(post));
+		expect(read).toBeLessThanOrEqual(before);
+		const uncachedStart = post.blocks.slice(0, start).filter((block) => block.cumulative > read);
+		expect(uncachedStart.every((block) => block.source === "user" && block.block.type === "text")).toBe(true);
+	} else {
+		expect(read).toBe(before);
+	}
+	expect(post.usage.cache_creation_input_tokens + post.usage.input_tokens).toBe(promptTokens(post) - read);
+}
+
+describe("SIMULATED Anthropic prompt cache: context folding", () => {
+	const baselines = new Map<string, Promise<Run>>();
+	/** Scenario A, the pi behaviour without folding, for the same script. */
+	const baseline = (key: string, options: Omit<RunOptions, "folding" | "policy">) => {
+		let run = baselines.get(key);
+		if (!run) {
+			run = investigate({ ...options, folding: false });
+			baselines.set(key, run);
+		}
+		return run;
+	};
+
+	it(
+		"A: without folding every request after the first reads the whole previous request from cache",
+		async () => {
+			const run = await baseline("34", { files: 34 });
+			expectFrameReadOnEveryRequest(run);
+			expect(rewrites(run)).toEqual([]);
+			expect(run.foldCalls).toEqual([]);
+			rows.push(formatRow("A (34 reads, no folding)", run.totals));
+		},
+		TIMEOUT,
+	);
+
+	it(
+		"B: one fold at the reminder reads the session start from cache, recovers at once and costs less than A",
+		async () => {
+			const [run, plain] = await Promise.all([
+				investigate({ files: 34, folding: true, policy: foldOnReminder }),
+				baseline("34", { files: 34 }),
+			]);
+			const folds = acceptedFolds(run);
+			expect(folds).toHaveLength(1);
+			const [fold] = folds;
+			if (!fold) throw new Error("no fold");
+			expectFrameReadOnEveryRequest(run);
+			expectPrefixReadAfterFold(fold.post, fold.foldId, true);
+			// Steady state again on the very next request: only the post-fold request misses.
+			expect(rewrites(run)).toEqual([fold.post.index]);
+			expect(run.totals.cost).toBeLessThan(plain.totals.cost);
+			// A fold up to the newest finished step pays back within three reads, as the tool's guidance says.
+			const payback = paybackReads(run, plain, fold.call.request);
+			expect(payback).toBeLessThanOrEqual(3);
+			const around = run.requests.slice(fold.call.request - 1, fold.post.index + 3).map(({ index, usage }) => ({
+				index,
+				read: usage.cache_read_input_tokens,
+				write: usage.cache_creation_input_tokens,
+				input: usage.input_tokens,
+			}));
+			console.log(`SIMULATED B: fold call in request ${fold.call.request}; around it: ${JSON.stringify(around)}`);
+			console.log(
+				`SIMULATED B: fold after read ${run.readRequests.findIndex((index) => index > fold.call.request)}, payback after ${payback} read(s)`,
+			);
+			rows.push(formatRow("B (34 reads, 1 fold)", run.totals, plain.totals));
+		},
+		TIMEOUT,
+	);
+
+	it(
+		"C: consecutive folds each read everything up to the previous summary and together cost less than A",
+		async () => {
+			const [run, plain] = await Promise.all([
+				investigate({ files: 80, folding: true, policy: foldOnReminder }),
+				baseline("80", { files: 80 }),
+			]);
+			const folds = acceptedFolds(run);
+			expect(folds.length).toBeGreaterThanOrEqual(3);
+			expectFrameReadOnEveryRequest(run);
+			for (const [index, fold] of folds.entries()) expectPrefixReadAfterFold(fold.post, fold.foldId, index === 0);
+			expect(rewrites(run)).toEqual(folds.map((fold) => fold.post.index));
+			expect(run.totals.cost).toBeLessThan(plain.totals.cost);
+			rows.push(formatRow("A (80 reads, no folding)", plain.totals));
+			rows.push(formatRow(`C (80 reads, ${folds.length} folds)`, run.totals, plain.totals));
+		},
+		TIMEOUT,
+	);
+
+	it(
+		"D: after a pause longer than the TTL everything is written again with or without folding, and a fold then still pays",
+		async () => {
+			const pause = {
+				files: 34,
+				turnEnds: [22],
+				between: async ({ advance }: { advance: (ms: number) => void }) => advance(TTL_MS + 60_000),
+			};
+			let status: Status | undefined;
+			const foldOnReturn: Policy = (turn, state) => {
+				if (turn.prompt === "continue" && turn.foldTool) return statusCall();
+				if (state.lastCall?.action === "status" && turn.result) {
+					status = parseStatus(turn.result.text);
+					const last = status.steps.at(-1);
+					if (last) return foldCall(status.nextStart, last.id);
+				}
+				return undefined;
+			};
+			const [run, plain] = await Promise.all([
+				investigate({ ...pause, folding: true, policy: foldOnReturn }),
+				baseline("34-pause", pause),
+			]);
+			for (const current of [run, plain]) {
+				const cold = current.requests.find(
+					(billed, index) => index > 0 && billed.at - request(current, index - 1).at > TTL_MS,
+				);
+				if (!cold) throw new Error("no request after the pause");
+				// Every entry expired: nothing is read, not even the tools and the system prompt.
+				expect(cold.usage.cache_read_input_tokens).toBe(0);
+				expect(cold.usage.cache_creation_input_tokens).toBe(promptTokens(cold));
+			}
+			const folds = acceptedFolds(run);
+			expect(folds).toHaveLength(1);
+			const [fold] = folds;
+			if (!fold) throw new Error("no fold");
+			expectPrefixReadAfterFold(fold.post, fold.foldId, true);
+			expect(run.totals.cost).toBeLessThan(plain.totals.cost);
+			rows.push(formatRow("A (34 reads, 6 min pause)", plain.totals));
+			rows.push(formatRow("D (34 reads, pause, fold on return)", run.totals, plain.totals));
+		},
+		TIMEOUT,
+	);
+
+	/**
+	 * Folds at the first reminder, extends that fold six reads later (status, then a fold from the fold to the
+	 * newest finished step), and unfolds the extension `unfoldAfter` reads after that.
+	 */
+	async function extendThenUnfold(files: number, unfoldAfter: number) {
+		let first: string | undefined;
+		let extended: string | undefined;
+		let foldedAt = 0;
+		const policy: Policy = (turn, state) => {
+			if (state.lastCall?.action === "fold" && turn.result && !turn.result.isError) {
+				const id = foldedId(turn.result.text);
+				if (first === undefined) first = id;
+				else extended ??= id;
+				foldedAt = state.reads;
+			}
+			const afterRead = state.lastCall?.name === "read";
+			if (state.lastCall?.action === "status" && turn.result && first) {
+				const status = parseStatus(turn.result.text);
+				const last = status.steps.at(-1);
+				if (status.extendFold === first && last) return foldCall(first, last.id);
+			}
+			if (first && !extended && afterRead && state.reads === foldedAt + 6) return statusCall();
+			if (extended && afterRead && state.reads === foldedAt + unfoldAfter) return unfoldCall(extended);
+			return first ? undefined : foldOnReminder(turn, state);
+		};
+		const run = await investigate({ files, folding: true, policy });
+		const extension = acceptedFolds(run).find((fold) => fold.foldId === extended);
+		const unfold = run.foldCalls.find((call) => call.input.action === "unfold");
+		if (!extension || !unfold?.result || !first) throw new Error("the scenario did not extend and unfold");
+		expect(extension.text).toContain(`This extends fold ${first}`);
+		expect(unfold.result.isError).toBe(false);
+		expectFrameReadOnEveryRequest(run);
+
+		const extensionId = request(run, extension.call.request).toolUseIds[0] ?? "";
+		const unfoldPost = request(run, unfold.request + 1);
+		const unfoldId = request(run, unfold.request).toolUseIds[0] ?? "";
+		// The unfold restores the covered first fold, whose summary is in the context again.
+		summaryIndex(unfoldPost, first);
+		return {
+			run,
+			extension: {
+				reported: reportedRewrite(extension.text),
+				billed: billedRewriteThrough(extension.post, extensionId, summaryIndex(extension.post, extension.foldId)),
+				blocks: blocksThrough(extension.post, extensionId),
+			},
+			unfold: {
+				reported: reportedRewrite(unfold.result.text),
+				billed: billedRewriteThrough(unfoldPost, unfoldId),
+				blocks: blocksThrough(unfoldPost, unfoldId),
+				minutesAfterExtension: (unfoldPost.at - extension.post.at) / 60_000,
+			},
+		};
+	}
+
+	it(
+		"E: an extension, and an unfold after the cache lifetime, re-send what their tool messages say",
+		async () => {
+			const [{ run, extension, unfold }, plain] = await Promise.all([
+				extendThenUnfold(48, 16),
+				baseline("48", { files: 48 }),
+			]);
+			expect(unfold.minutesAfterExtension).toBeGreaterThan(TTL_MS / 60_000);
+			expect(Math.abs(extension.billed - extension.reported)).toBeLessThanOrEqual(tolerance(extension.blocks));
+			expect(Math.abs(unfold.billed - unfold.reported)).toBeLessThanOrEqual(tolerance(unfold.blocks));
+			console.log(`SIMULATED E: extension ${JSON.stringify(extension)}; unfold ${JSON.stringify(unfold)}`);
+			rows.push(formatRow("A (48 reads, no folding)", plain.totals));
+			rows.push(formatRow("E (48 reads, fold, extend, unfold 6 min later)", run.totals, plain.totals));
+		},
+		TIMEOUT,
+	);
+
+	it(
+		"E: an unfold minutes after the fold re-sends less than its message's upper bound, because the old prefix is still cached",
+		async () => {
+			const [{ run, unfold }, plain] = await Promise.all([extendThenUnfold(40, 3), baseline("40", { files: 40 })]);
+			expect(unfold.minutesAfterExtension).toBeLessThan(TTL_MS / 60_000);
+			expect(unfold.billed).toBeLessThan(unfold.reported / 2);
+			console.log(`SIMULATED E warm: unfold ${JSON.stringify(unfold)}`);
+			rows.push(formatRow("A (40 reads, no folding)", plain.totals));
+			rows.push(formatRow("E (40 reads, fold, extend, unfold 1 min later)", run.totals, plain.totals));
+		},
+		TIMEOUT,
+	);
+
+	describe("F: the folds the guard refuses", () => {
+		/** A fold call the guard refused because of the tail it would leave behind. */
+		function isRefusedOverTail(call: FoldCall): boolean {
+			return call.input.action === "fold" && call.result?.isError === true && call.result.text.includes("leaves about");
+		}
+
+		/** Appends a fold record the tool refused, as if there were no guard: the counterfactual. */
+		async function forceFold(session: SessionManager, from: string, to: string, status: Status) {
+			const branch = session.getBranch();
+			let end = branch.findIndex((entry) => entry.id === to);
+			const isResult = (index: number) => {
+				const entry = branch[index];
+				return entry?.type === "message" && entry.message.role === "toolResult";
+			};
+			while (isResult(end + 1)) end++;
+			const lastEntry = branch[end];
+			if (!lastEntry) throw new Error(`no step ${to}`);
+			const ids = status.steps.map((step) => step.id);
+			const included = status.steps.slice(ids.indexOf(from), ids.indexOf(to) + 1);
+			await session.appendCustomEntry(FOLD_ENTRY_TYPE, {
+				firstEntryId: from,
+				lastEntryId: lastEntry.id,
+				summary: summaryOf(from, to),
+				steps: included.length,
+				foldedTokens: included.reduce((sum, step) => sum + step.tokens, 0),
+			});
+		}
+
+		/** Per refused fold: the request after the forced record, the tool's reported tail and the billed rewrite. */
+		function counterfactualBills(run: Run, refused: FoldCall[]) {
+			return refused.map((call) => {
+				const text = call.result?.text ?? "";
+				const callId = request(run, call.request).toolUseIds[0] ?? "";
+				const post = run.requests.find((billed) => billed.index > call.request + 1);
+				if (!post) throw new Error("no request after the forced fold");
+				const foldIndex = post.blocks.findIndex(
+					({ block }) =>
+						typeof block.text === "string" &&
+						block.text.includes(summaryOf(String(call.input.from), String(call.input.to))),
+				);
+				return {
+					reported: reportedRewrite(text),
+					billed: billedRewriteThrough(post, callId, foldIndex),
+					blocks: blocksThrough(post, callId),
+				};
+			});
+		}
+
+		it(
+			"refuses many small folds early on, and forcing them costs what the guard says and more than not folding",
+			async () => {
+				const attemptAt = [4, 5, 6, 7, 8];
+				const smallFolds = (forced: boolean): RunOptions => {
+					const attempted = new Set<number>();
+					const statuses = new Map<number, Status>();
+					const policy: Policy = (turn, state) => {
+						if (state.lastCall?.action === "fold" && turn.result) return { text: "The fold was refused; continuing." };
+						if (state.lastCall?.action === "status" && turn.result) {
+							const status = parseStatus(turn.result.text);
+							const oldest = status.steps[0];
+							if (!oldest) return undefined;
+							statuses.set(state.foldCalls.length, status);
+							return foldCall(oldest.id, oldest.id);
+						}
+						if (attemptAt.includes(state.reads) && !attempted.has(state.reads) && turn.foldTool) {
+							attempted.add(state.reads);
+							return statusCall();
+						}
+						return undefined;
+					};
+					return {
+						files: 12,
+						folding: true,
+						policy,
+						between: async ({ session, foldCalls }) => {
+							const call = foldCalls.at(-1);
+							const status = statuses.get(foldCalls.length - 1);
+							if (!forced || call?.input.action !== "fold" || !status) return;
+							await forceFold(session, String(call.input.from), String(call.input.to), status);
+						},
+					};
+				};
+				const [guarded, forced, plain] = await Promise.all([
+					investigate(smallFolds(false)),
+					investigate(smallFolds(true)),
+					baseline("12", { files: 12 }),
+				]);
+				const refused = guarded.foldCalls.filter((call) => call.input.action === "fold");
+				expect(refused).toHaveLength(attemptAt.length);
+				for (const call of refused) {
+					expect(call.result?.isError).toBe(true);
+					expect(call.result?.text).toMatch(/is re-sent without the prompt cache/);
+				}
+				expect(
+					guarded.session.getEntries().some((entry) => entry.type === "custom" && entry.customType === FOLD_ENTRY_TYPE),
+				).toBe(false);
+
+				// Forcing reaches the small status steps too, which the guard refuses as not shrinking the context
+				// at all; only the refusals over a large tail report a re-sent count to compare.
+				const bills = counterfactualBills(forced, forced.foldCalls.filter(isRefusedOverTail));
+				expect(bills.length).toBeGreaterThanOrEqual(3);
+				for (const bill of bills)
+					expect(Math.abs(bill.billed - bill.reported)).toBeLessThanOrEqual(tolerance(bill.blocks));
+				expect(forced.totals.cost).toBeGreaterThan(guarded.totals.cost);
+				console.log(`SIMULATED F1 forced small folds, reported vs billed: ${JSON.stringify(bills)}`);
+				rows.push(formatRow("A (12 reads, no folding)", plain.totals));
+				rows.push(formatRow("F1 guarded (5 refused small folds)", guarded.totals, plain.totals));
+				rows.push(formatRow("F1 forced (5 small folds, no guard)", forced.totals, plain.totals));
+			},
+			TIMEOUT,
+		);
+
+		it(
+			"refuses a fold out of order and a short fold with a large tail; the newest-step fold the refusal recommends pays, the minimum one barely",
+			async () => {
+				/** What the model does after the refusal: fold where the refusal says, at its minimum, or force the refused fold. */
+				type Reaction = "newest" | "minimum" | "forced";
+				const farBack = (reaction: Reaction): RunOptions => {
+					let status: Status | undefined;
+					let target: string | undefined;
+					let done = false;
+					const policy: Policy = (turn, state) => {
+						if (done) return undefined;
+						const [oldest, second, third] = status?.steps ?? [];
+						if (turn.reminder && turn.foldTool && !status) return statusCall();
+						if (state.lastCall?.action === "status" && turn.result) {
+							status = parseStatus(turn.result.text);
+							const [, start, , end] = status.steps;
+							if (start && end) return foldCall(start.id, end.id);
+						}
+						if (
+							state.lastCall?.action === "fold" &&
+							turn.result?.text.startsWith("folds go in order") &&
+							oldest &&
+							third
+						) {
+							return foldCall(oldest.id, third.id);
+						}
+						if (state.lastCall?.action === "fold" && turn.result?.isError) {
+							const advice = /extend it to at least (\S+), better to (\S+), the newest finished step/.exec(
+								turn.result.text,
+							);
+							target = reaction === "newest" ? advice?.[2] : advice?.[1];
+							return { text: "The fold was refused; continuing." };
+						}
+						if (turn.prompt === "continue" && oldest && second) {
+							done = true;
+							if (reaction !== "forced" && target) return foldCall(oldest.id, target);
+						}
+						return undefined;
+					};
+					return {
+						files: 34,
+						folding: true,
+						policy,
+						between: async ({ session, foldCalls }) => {
+							const call = foldCalls.at(-1);
+							if (reaction !== "forced" || !status || call?.input.action !== "fold") return;
+							await forceFold(session, String(call.input.from), String(call.input.to), status);
+						},
+					};
+				};
+				const [newest, minimum, forced, plain] = await Promise.all([
+					investigate(farBack("newest")),
+					investigate(farBack("minimum")),
+					investigate(farBack("forced")),
+					baseline("34", { files: 34 }),
+				]);
+				const [outOfOrder, short] = newest.foldCalls.filter((call) => call.input.action === "fold");
+				expect(outOfOrder?.result?.text).toMatch(/^folds go in order: start at /);
+				expect(short?.result?.text).toMatch(/leaves about \d+ tokens after .* extend it to at least \S+, better to /);
+				const paybacks: Record<string, number | undefined> = {};
+				for (const [name, run] of Object.entries({ newest, minimum })) {
+					const folds = acceptedFolds(run);
+					expect(folds).toHaveLength(1);
+					const [fold] = folds;
+					if (!fold) throw new Error("no fold");
+					expectPrefixReadAfterFold(fold.post, fold.foldId, true);
+					paybacks[name] = paybackReads(run, plain, fold.call.request);
+				}
+
+				const bills = counterfactualBills(forced, forced.foldCalls.filter(isRefusedOverTail));
+				expect(bills).toHaveLength(1);
+				for (const bill of bills)
+					expect(Math.abs(bill.billed - bill.reported)).toBeLessThanOrEqual(tolerance(bill.blocks));
+				expect(newest.totals.cost).toBeLessThan(plain.totals.cost);
+				expect(newest.totals.cost).toBeLessThan(minimum.totals.cost);
+				expect(minimum.totals.cost).toBeLessThan(forced.totals.cost);
+				// Both paybacks include the requests the two refused attempts took.
+				expect(paybacks.newest).toBeDefined();
+				expect(paybacks.newest ?? 0).toBeLessThan(paybacks.minimum ?? Number.POSITIVE_INFINITY);
+				console.log(
+					`SIMULATED F2 forced short fold, reported vs billed: ${JSON.stringify(bills)}; payback in reads: ${JSON.stringify(paybacks)}`,
+				);
+				rows.push(formatRow("F2 refused twice, then fold to newest step", newest.totals, plain.totals));
+				rows.push(formatRow("F2 refused twice, then fold to minimum", minimum.totals, plain.totals));
+				rows.push(formatRow("F2 forced short fold (no guard)", forced.totals, plain.totals));
+			},
+			TIMEOUT,
+		);
+	});
+});

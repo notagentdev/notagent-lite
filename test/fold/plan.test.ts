@@ -171,8 +171,14 @@ describe("planning a fold", () => {
 		});
 		const tail = (a2?.tokens ?? 0) + (a3?.tokens ?? 0) + now;
 		expect(errorOf(fold(log, "a1", "a1"))).toBe(
-			`the fold saves about ${removed - summary} tokens (it removes about ${removed}, its summary adds about ${summary}) but leaves about ${tail} tokens after a1, and everything after a fold is re-sent without the prompt cache; extend it to at least a2`,
+			`the fold saves about ${removed - summary} tokens (it removes about ${removed}, its summary adds about ${summary}) but leaves about ${tail} tokens after a1, and everything after a fold is re-sent without the prompt cache; extend it to at least a2, better to a3, the newest finished step (a fold that re-sends as much as it removes pays that back only after about twelve more requests, one up to the newest finished step after two or three)`,
 		);
+		expect(fold(log, "a1", "a2").ok).toBe(true);
+	});
+
+	it("names the newest finished step alone when the guard's minimum already reaches it", () => {
+		const log = logWithSteps(2, [4000, 4000]);
+		expect(errorOf(fold(log, "a1", "a1"))).toMatch(/; extend it to a2, the newest finished step$/);
 		expect(fold(log, "a1", "a2").ok).toBe(true);
 	});
 

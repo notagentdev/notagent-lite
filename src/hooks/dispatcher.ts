@@ -1,4 +1,4 @@
-import type { ShellBackend } from "../tools/index.ts";
+import type { ShellRunner } from "../tools/index.ts";
 import { matcherNames } from "./load.ts";
 import { type HookIdentity, hookStdin } from "./payload.ts";
 import { HookRunner, type HookRunResult } from "./runner.ts";
@@ -8,7 +8,7 @@ export interface HookDispatcherOptions extends HookIdentity {
 	/** Load these declarations using the same workspace cwd as this dispatcher. */
 	hooks: readonly HookDeclaration[];
 	/** Workspace shell backend configured without a command prefix. */
-	backend: ShellBackend;
+	backend: ShellRunner;
 }
 
 type Verdict =

@@ -27,7 +27,7 @@ describe("fold status", () => {
 				`- a2 ~${a2?.tokens} tokens: grep | step a2`,
 				`- a3 ~${a3?.tokens} tokens: grep | step a3`,
 				"The next fold starts at a1.",
-				`A fold from a1 must reach at least a2: it then removes about ${folded} tokens and leaves about ${tail} after it, which are re-sent without the prompt cache, so its summary message may take at most about ${folded - tail} tokens.`,
+				`A fold from a1 must reach at least a2: it then removes about ${folded} tokens and leaves about ${tail} after it, which are re-sent without the prompt cache, so its summary message may take at most about ${folded - tail} tokens. Up to a3, the newest finished step, it leaves about ${messageTokens(branch.slice(-2))}; prefer that: a fold that re-sends as much as it removes pays that back only after about twelve more requests, one up to the newest finished step after two or three.`,
 			].join("\n"),
 		);
 	});

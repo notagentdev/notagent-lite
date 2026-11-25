@@ -1,5 +1,5 @@
 import type { ProcessOutcome } from "../process/index.ts";
-import type { ShellBackend } from "../tools/index.ts";
+import type { ShellRunner } from "../tools/index.ts";
 import { HOOK_OUTPUT_LIMIT, type HookOutput, parseHookOutput, truncateText } from "./output.ts";
 import type { HookDeclaration } from "./types.ts";
 
@@ -46,9 +46,9 @@ function capture(stream: NodeJS.ReadableStream) {
 }
 
 export class HookRunner {
-	readonly #backend: ShellBackend;
+	readonly #backend: ShellRunner;
 
-	constructor(backend: ShellBackend) {
+	constructor(backend: ShellRunner) {
 		this.#backend = backend;
 	}
 
@@ -63,7 +63,7 @@ export class HookRunner {
 		let stderr: StreamCapture = { text: "", truncated: false };
 		if (!signal?.aborted) {
 			try {
-				const child = this.#backend.run(hook.command, {
+				const child = await this.#backend.run(hook.command, {
 					cwd,
 					stdin,
 					signal,

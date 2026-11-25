@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { lstat, open, rename, rm } from "node:fs/promises";
+import { lstat, open, rm } from "node:fs/promises";
+import { renameWithRetry } from "../fs/index.ts";
 import { SessionFormatError, SessionTree } from "./tree.ts";
 import type { FileEntry, SessionEntry, SessionHeader } from "./types.ts";
 import { hasCode } from "./writer-lock.ts";
@@ -376,10 +377,13 @@ export async function publishSession(
 		} finally {
 			await file.close();
 		}
-		if (!replace) await requireMissingDestination(path);
-		await assertHeld();
-		signal?.throwIfAborted();
-		await rename(temporary, path);
+		await renameWithRetry(temporary, path, {
+			signal,
+			async beforeRename() {
+				if (!replace) await requireMissingDestination(path);
+				await assertHeld();
+			},
+		});
 	} catch (error) {
 		try {
 			await rm(temporary, { force: true });

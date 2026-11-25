@@ -1,6 +1,6 @@
 import { type FoldAnalysis, type FoldInput, type IndexRange, type Step, toAnalysis } from "./folds.ts";
 import { foldMessageTokenBound } from "./message.ts";
-import { foldBalance, guardedEnd } from "./plan.ts";
+import { foldBalance, guardedEnd, PAYBACK_NOTE } from "./plan.ts";
 
 /** How full the context is: estimated tokens of the live messages and the model's window (0 = unknown). */
 export interface ContextFill {
@@ -44,10 +44,16 @@ function reachLine(analysis: FoldAnalysis, oldest: Step): string {
 			`tokens and leave about ${tailTokens} after it, which are re-sent without the prompt cache.`
 		);
 	}
-	return (
+	const minimum =
 		`A fold from ${oldest.id} must reach at least ${reach.id}: it then removes about ${removedTokens} tokens and ` +
 		`leaves about ${tailTokens} after it, which are re-sent without the prompt cache, so its summary message may ` +
-		`take at most about ${removedTokens - tailTokens} tokens.`
+		`take at most about ${removedTokens - tailTokens} tokens.`;
+	const newest = analysis.lastFoldable;
+	if (newest === undefined || newest.end <= reach.end) return minimum;
+	const newestTail = foldBalance(analysis, { start: foldStart, end: newest.end }, 0).tailTokens;
+	return (
+		`${minimum} Up to ${newest.id}, the newest finished step, it leaves about ${newestTail}; prefer that: ` +
+		`${PAYBACK_NOTE}.`
 	);
 }
 

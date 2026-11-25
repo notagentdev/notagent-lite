@@ -5,7 +5,7 @@ import { createGrepTool, createGrepToolDefinition } from "./grep.ts";
 import { createLsTool, createLsToolDefinition } from "./ls.ts";
 import { createPowerShellTool, createPowerShellToolDefinition } from "./powershell.ts";
 import { createReadTool, createReadToolDefinition } from "./read.ts";
-import type { ShellBackend } from "./shell/index.ts";
+import type { ShellRunner } from "./shell/index.ts";
 import type { ShellDefinition, ShellToolOptions } from "./shell/tool.ts";
 import type { Tool, ToolDef, ToolName, ToolsOptions } from "./types.ts";
 import { createWriteTool, createWriteToolDefinition } from "./write.ts";
@@ -36,7 +36,7 @@ export type { ShellDefinition, ShellOperationsOptions, ShellToolOptions } from "
 export type { BashExecutionResult, Tool, ToolDef, ToolName, ToolsOptions } from "./types.ts";
 export * from "./write.ts";
 
-type BackendSelection = Pick<ShellBackend, "dialect">;
+type BackendSelection = Pick<ShellRunner, "dialect">;
 export const readOnlyToolNames = ["read", "grep", "find", "ls"] as const;
 export const allToolNames: ReadonlySet<ToolName> = new Set([
 	"read",
@@ -84,7 +84,7 @@ function shellDefinition(
 	};
 }
 
-type Factory<Result> = (cwd: string, options?: ToolsOptions, backend?: ShellBackend) => Result;
+type Factory<Result> = (cwd: string, options?: ToolsOptions, backend?: ShellRunner) => Result;
 const definitions: Record<ToolName, Factory<ToolDef>> = {
 	read: (cwd, options) => createReadToolDefinition(cwd, options?.read),
 	bash: (cwd, options, backend) =>
@@ -132,11 +132,11 @@ export function createTool(name: ToolName, cwd: string, options?: ToolsOptions):
 	return create(cwd, options);
 }
 
-export function createCodingToolDefinitions(cwd: string, options?: ToolsOptions, backend?: ShellBackend): ToolDef[] {
+export function createCodingToolDefinitions(cwd: string, options?: ToolsOptions, backend?: ShellRunner): ToolDef[] {
 	return getDefaultToolNames(backend).map((name) => definitions[name](cwd, options, backend));
 }
 
-export function createCodingTools(cwd: string, options?: ToolsOptions, backend?: ShellBackend): Tool[] {
+export function createCodingTools(cwd: string, options?: ToolsOptions, backend?: ShellRunner): Tool[] {
 	return getDefaultToolNames(backend).map((name) => tools[name](cwd, options, backend));
 }
 

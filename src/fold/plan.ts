@@ -27,7 +27,10 @@ export interface PlannedFold {
 export interface PlannedUnfold {
 	customType: typeof UNFOLD_ENTRY_TYPE;
 	data: UnfoldRecord;
-	/** Estimated tokens from the fold's start on that the next request re-sends without the prompt cache. */
+	/**
+	 * Estimated tokens from the fold's start on that the next request re-sends without the prompt cache, at most:
+	 * a provider that still holds the context from before the fold reads the restored part from its cache.
+	 */
 	rewrittenTokens: number;
 }
 
@@ -131,11 +134,33 @@ export function guardedEnd(
 	});
 }
 
-function guardError(to: string, balance: FoldBalance, reach: Step | ActiveFold | undefined): string {
+/**
+ * Why a fold should reach the newest finished step rather than the guard's minimum: on Anthropic's prices a
+ * re-sent token is written to the cache at 1.25 and a saved one would have been read at 0.1, so a fold that
+ * re-sends as much as it removes pays back only after about twelve later requests (measured in
+ * test/cache/chr.test.ts and docs/cache-hit-rate.md); one up to the newest finished step re-sends almost nothing
+ * and is paid back once the fold call's own request is, two or three requests later.
+ */
+export const PAYBACK_NOTE =
+	"a fold that re-sends as much as it removes pays that back only after about twelve more requests, " +
+	"one up to the newest finished step after two or three";
+
+/** Where a refused fold should reach: the guard's minimum, and the newest finished step if that is further. */
+function reachAdvice(reach: Step | ActiveFold, newest: Step | undefined): string {
+	if (newest === undefined || newest.end <= reach.end) return `extend it to ${reach.id}, the newest finished step`;
+	return `extend it to at least ${reach.id}, better to ${newest.id}, the newest finished step (${PAYBACK_NOTE})`;
+}
+
+function guardError(
+	to: string,
+	balance: FoldBalance,
+	reach: Step | ActiveFold | undefined,
+	newest: Step | undefined,
+): string {
 	const { removedTokens, summaryTokens, tailTokens } = balance;
 	const saved = removedTokens - summaryTokens;
 	const later = reach
-		? `extend it to at least ${reach.id}`
+		? reachAdvice(reach, newest)
 		: "no finished step reaches far enough yet, so fold later, when more finished work is behind you";
 	if (saved <= 0) {
 		return (
@@ -190,7 +215,8 @@ export function planFold(input: FoldInput, request: FoldRequest): PlanResult<Pla
 	if (!paysOff(balance)) {
 		const summaryFor = (candidate: IndexRange) =>
 			foldMessageTokenBound(recordFor(analysis, candidate, [first.entryId, last.entryId], summary));
-		return failure(guardError(to, balance, guardedEnd(analysis, range.start, range.end + 1, summaryFor)));
+		const reach = guardedEnd(analysis, range.start, range.end + 1, summaryFor);
+		return failure(guardError(to, balance, reach, analysis.lastFoldable));
 	}
 	return {
 		ok: true,

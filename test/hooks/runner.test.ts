@@ -6,6 +6,7 @@ import { expect, test } from "vitest";
 import { HookDispatcher, HookRunner } from "../../src/hooks/index.ts";
 import { execFileCaptured, type OwnedProcess, spawnOwned } from "../../src/process/index.ts";
 import { resolveShellBackend } from "../../src/tools/index.ts";
+import { posixOnly } from "../platform.ts";
 import { backend, command, declaration, emit, workspace } from "./helpers.ts";
 
 const cwd = workspace();
@@ -106,7 +107,7 @@ test.each(["UserPromptSubmit", "Stop"] as const)(
 	},
 );
 
-test.skipIf(process.platform === "win32").each(["timeout", "cancel"] as const)(
+posixOnly("uses the POSIX shell exec fixture").test.each(["timeout", "cancel"] as const)(
 	"Terminates the hook and its owned descendant on %s",
 	async (kind) => {
 		const hook = declaration(
@@ -126,7 +127,7 @@ test.skipIf(process.platform === "win32").each(["timeout", "cancel"] as const)(
 	},
 );
 
-test.skipIf(process.platform === "win32")(
+posixOnly("uses POSIX detached processes and signal-based PID checks").test(
 	"Leaves a detached descendant with redirected streams running after normal exit",
 	async () => {
 		const result = await run(command(startsDescendant("setTimeout(() => {}, 10_000);", { detached: true })));
@@ -176,10 +177,10 @@ const psHook = `
 `;
 
 for (const { shell, script, available } of [
-	{ shell: "sh", script: shHook, available: process.platform !== "win32" },
+	{ shell: "sh", script: shHook, available: true },
 	{ shell: "pwsh", script: psHook, available: hasPwsh },
 ]) {
-	test.skipIf(!available)(
+	posixOnly("checks POSIX process-group cleanup with ps", available).test(
 		`Terminates a descendant retaining stdout after a timely ${shell} hook exit`,
 		async () => {
 			const selected = shell === "pwsh" ? await resolveShellBackend({ shell }) : backend;
@@ -238,7 +239,7 @@ for (const { shell, script, available } of [
 	);
 }
 
-test.skipIf(process.platform === "win32")(
+posixOnly("uses a detached POSIX process group with inherited pipes").test(
 	"Bounds drain when a detached descendant keeps the pipes open",
 	async () => {
 		const hook = declaration(
@@ -274,7 +275,7 @@ test.skipIf(process.platform === "win32")(
 	7_000,
 );
 
-test.skipIf(process.platform === "win32")(
+posixOnly("uses a detached POSIX process group that survives termination of the root group").test(
 	"Settles a timeout without waiting for EOF from a detached descendant",
 	async () => {
 		const hook = declaration(
@@ -297,7 +298,7 @@ test.skipIf(process.platform === "win32")(
 	6_000,
 );
 
-test.skipIf(process.platform === "win32")(
+posixOnly("requires a Bash prefix using printf").test(
 	"A session shell prefix does not alter a hook’s structured verdict",
 	async () => {
 		const prefixed = await resolveShellBackend({ shell: "bash", shellCommandPrefix: "printf 'session banner\\n'" });

@@ -21,7 +21,7 @@ import type {
 	BashToolOutput,
 	TypeBoxAgentTool,
 } from "../types.ts";
-import { resolveShellBackend, type ShellBackend, type ShellSettings } from "./index.ts";
+import { resolveShellBackend, type ShellRunner, type ShellSettings } from "./index.ts";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
 const STRUCTURED_MAX_BYTES = 1024 * 1024;
@@ -59,8 +59,8 @@ export type ShellDefinition = Omit<Definition, "execute"> & {
 	): ReturnType<Execute>;
 };
 
-export type ShellToolOptions = BashToolOptions & ShellSettings & { backend?: ShellBackend };
-export type ShellOperationsOptions = ShellSettings & { backend?: ShellBackend; agentDir?: string };
+export type ShellToolOptions = BashToolOptions & ShellSettings & { backend?: ShellRunner };
+export type ShellOperationsOptions = ShellSettings & { backend?: ShellRunner; agentDir?: string };
 
 export const SHELL_GUIDELINES = [
 	"You can inspect PI_* environment variables for current model and session details.",
@@ -103,7 +103,7 @@ async function runLocal(
 
 type ToolName = "bash" | "powershell";
 
-function backendForTool(name: ToolName, options: ShellOperationsOptions): Promise<ShellBackend> {
+function backendForTool(name: ToolName, options: ShellOperationsOptions): Promise<ShellRunner> {
 	if (options.backend) return Promise.resolve(options.backend);
 	const settings: ShellSettings = { ...options };
 	if (settings.shell === undefined && settings.shellPath === undefined) {
@@ -113,7 +113,7 @@ function backendForTool(name: ToolName, options: ShellOperationsOptions): Promis
 }
 
 export function createLocalOperations(name: ToolName, options: ShellOperationsOptions = {}): BashOperations {
-	let pending: Promise<ShellBackend> | undefined;
+	let pending: Promise<ShellRunner> | undefined;
 	return {
 		async exec(command, cwd, { onData, signal, timeout, env }) {
 			if (signal?.aborted) throw new Error("aborted");
@@ -121,7 +121,7 @@ export function createLocalOperations(name: ToolName, options: ShellOperationsOp
 			pending ??= backendForTool(name, options);
 			const backend = await pending;
 			return runLocal(
-				backend.run(command, {
+				await backend.run(command, {
 					cwd,
 					env: env ?? shellEnvironment(options.agentDir),
 					signal,
@@ -190,7 +190,7 @@ function formatOutput(snapshot: OutputSnapshot, emptyText: string): string {
 	return `${text}\n\n[${shown}. ${location}]`;
 }
 
-function metadata(name: ToolName, cwd: string, options: ShellToolOptions, backend?: ShellBackend) {
+function metadata(name: ToolName, cwd: string, options: ShellToolOptions, backend?: ShellRunner) {
 	const dialect = backend?.dialect;
 	const legacy = dialect === "powershell";
 	const shellName =
@@ -203,12 +203,15 @@ function metadata(name: ToolName, cwd: string, options: ShellToolOptions, backen
 				: name === "powershell" || dialect === "pwsh"
 					? "PowerShell"
 					: "bash";
-	const version = backend ? ` ${backend.version === "unknown" ? "(version unavailable)" : backend.version}` : "";
-	const advice = legacy
-		? " Use PowerShell 5.1 syntax and avoid PowerShell 7-only syntax. Unix command names can be aliases for cmdlets. Use -LiteralPath for paths and exit $LASTEXITCODE immediately after a native command when its exact exit code is needed."
-		: name === "powershell"
-			? " Use exit $LASTEXITCODE immediately after a native command to preserve its exact status in a compound statement."
-			: "";
+	const version = backend?.version
+		? ` ${backend.version === "unknown" ? "(version unavailable)" : backend.version}`
+		: "";
+	const advice =
+		legacy || (name === "powershell" && !backend?.version && !backend?.executable)
+			? " For compatibility with Windows PowerShell 5.1, avoid PowerShell 7-only syntax. Unix command names can be aliases for cmdlets. Use -LiteralPath for paths and exit $LASTEXITCODE immediately after a native command when its exact exit code is needed."
+			: name === "powershell"
+				? " Use exit $LASTEXITCODE immediately after a native command to preserve its exact status in a compound statement."
+				: "";
 	return {
 		name,
 		label: name,
@@ -229,7 +232,7 @@ function define(
 	name: ToolName,
 	cwd: string,
 	options: ShellToolOptions,
-	backend: ShellBackend | undefined,
+	backend: ShellRunner | undefined,
 ): ShellDefinition {
 	return {
 		...metadata(name, cwd, options, backend),
@@ -267,7 +270,13 @@ function define(
 					});
 				} else if (backend) {
 					execution = await runLocal(
-						backend.run(spawn.command, { cwd: spawn.cwd, env: spawn.env, signal, timeoutMs, afterDrain: "terminate" }),
+						await backend.run(spawn.command, {
+							cwd: spawn.cwd,
+							env: spawn.env,
+							signal,
+							timeoutMs,
+							afterDrain: "terminate",
+						}),
 						onData,
 						timeout,
 					);
@@ -332,7 +341,7 @@ function define(
 	};
 }
 
-export type ResolvedShellToolOptions = ShellToolOptions & ({ backend: ShellBackend } | { operations: BashOperations });
+export type ResolvedShellToolOptions = ShellToolOptions & ({ backend: ShellRunner } | { operations: BashOperations });
 
 export function createShellToolDefinition(
 	name: ToolName,

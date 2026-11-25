@@ -1,12 +1,13 @@
 import { readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { expect, test } from "vitest";
 import { createBashTool, createBashToolDefinition, createLocalBashOperations } from "../../src/tools/bash.ts";
 import { resolveShellBackend } from "../../src/tools/shell/index.ts";
+import { posixOnly } from "../platform.ts";
 
 const cwd = process.cwd();
 
-describe.skipIf(process.platform === "win32")("Bash tool on a real shell", () => {
+posixOnly("runs a real Bash shell with POSIX commands").suite("Bash tool on a real shell", () => {
 	test("describes the probed shell and returns streaming output and nonzero status", async () => {
 		const tool = await createBashToolDefinition(cwd, { shellCommandPrefix: "export VALUE=hello" });
 		const updates: string[] = [];
@@ -92,7 +93,7 @@ test("delegates to extension operations with a spawn hook, prefix and streamed c
 	});
 });
 
-test.skipIf(process.platform === "win32")(
+posixOnly("requires Bash background jobs and POSIX printf and sleep").test(
 	"The shell tool reports incomplete output when a descendant outlives pipe drain",
 	async () => {
 		const shell = await resolveShellBackend({ shell: "bash" });

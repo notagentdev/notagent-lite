@@ -31,7 +31,7 @@ export async function prepareWorkspace(
 	const hooks = dependencies.hooks ?? hookConfig?.hooks;
 	const hookShell =
 		dependencies.hookShell ??
-		(hooks?.length && settings.getShellCommandPrefix()
+		(hooks?.length && settings.getShellCommandPrefix() && shell.executable
 			? await resolveShellBackend({ shell: shell.dialect, shellPath: shell.executable })
 			: shell);
 	const searchBackend = toolOptions?.searchBackend ?? (await resolveSearchBackend({ cwd, signal }));

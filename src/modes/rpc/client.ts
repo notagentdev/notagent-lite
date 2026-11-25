@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { PromptDisposition } from "../../core/index.ts";
-import { requestChildShutdown } from "../../process/index.ts";
+import { requestChildShutdown, WINDOWS_SHUTDOWN_GRACE_MS } from "../../process/index.ts";
 import { maxRpcResponseBytes } from "./encode.ts";
 import { attachJsonlReader, maxRpcFrameBytes } from "./jsonl.ts";
 import type {
@@ -152,7 +152,8 @@ export class RpcClient {
 			void this.writeTail.then(() => child.stdin?.end());
 			if (await Promise.race([closed.then(() => true), delay(2_000, false, { ref: false })])) return;
 			requestChildShutdown(child, "SIGTERM");
-			if (await Promise.race([closed.then(() => true), delay(2_500, false, { ref: false })])) return;
+			const interruptGrace = process.platform === "win32" ? WINDOWS_SHUTDOWN_GRACE_MS + 2_500 : 2_500;
+			if (await Promise.race([closed.then(() => true), delay(interruptGrace, false, { ref: false })])) return;
 			child.kill("SIGKILL");
 			await closed;
 		})();

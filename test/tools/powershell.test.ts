@@ -90,20 +90,17 @@ suite(available ? "PowerShell on local pwsh" : "PowerShell skipped because pwsh 
 	});
 
 	test("removes private script files after cancellation and normal completion", async () => {
-		const created: { path: string; args: string[] }[] = [];
+		const created: { path: string; args: readonly string[] }[] = [];
 		const discovery: ShellDiscovery = {
 			access,
 			arch: process.arch,
 			env: process.env,
 			cwd,
-			spawn: new Proxy(spawn, {
-				apply(target, receiver, args) {
-					const [, flags, options] = args;
-					const path = options?.env?.BPI_POWERSHELL_SCRIPT;
-					if (typeof path === "string") created.push({ path, args: flags });
-					return Reflect.apply(target, receiver, args);
-				},
-			}),
+			spawn(file, args, options) {
+				const path = options.env?.BPI_POWERSHELL_SCRIPT;
+				if (path !== undefined) created.push({ path, args });
+				return spawn(file, args, options);
+			},
 		};
 		const shell = await resolveShellBackend(noPrefix, process.platform, discovery);
 		const complete = await captureOwned(shell.run("Write-Output 'script contents'", { cwd }), 100);

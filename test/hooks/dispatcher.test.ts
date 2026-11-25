@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "vitest";
@@ -293,19 +293,17 @@ test("Reports observational faults and ignored decisions while running every sel
 });
 
 test("A timed-out blocking hook refuses even when tree cleanup fails", async () => {
-	let root: ReturnType<typeof spawn> | undefined;
+	let root: ChildProcess | undefined;
 	const processHost: ProcessHost = {
 		platform: "win32",
 		env: {},
-		spawn: new Proxy(spawn, {
-			apply(target, receiver, args) {
-				if (args[0] === process.execPath) {
-					root = Reflect.apply(target, receiver, args);
-					return root;
-				}
-				return spawn(process.execPath, ["-e", "process.exit(128)"], args[2]);
-			},
-		}),
+		spawn(file, args, options) {
+			if (file === process.execPath) {
+				root = spawn(file, args, options);
+				return root;
+			}
+			return spawn(process.execPath, ["-e", "process.exit(128)"], options);
+		},
 	};
 	const hook = declaration("UserPromptSubmit", "timeout", { timeout_ms: 15 });
 	const dispatch = new HookDispatcher({

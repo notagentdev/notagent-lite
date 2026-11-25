@@ -13,7 +13,13 @@ import type { InlineExtension } from "../extensions/index.ts";
 import type { HookDeclaration, HookLoadDiagnostic } from "../hooks/index.ts";
 import type { ModelRuntimeOptions } from "../models/index.ts";
 import { createOutputChannel, jsonEventWriter, type OutputChannel, runJsonMode, runPrintMode } from "../modes/index.ts";
-import { boundedAfterAbort, type SignalSource, watchSignals } from "../process/index.ts";
+import {
+	boundedAfterAbort,
+	type ShellDiscovery,
+	type SignalSource,
+	WINDOWS_SHUTDOWN_GRACE_MS,
+	watchSignals,
+} from "../process/index.ts";
 import type { SessionManager } from "../session/index.ts";
 import { type Args, helpText, parseArgs } from "./args.ts";
 import { prepareInitialMessage, readPipedStdin } from "./initial-message.ts";
@@ -25,6 +31,7 @@ export interface MainOptions {
 	stderr?: Writable;
 	signals?: SignalSource;
 	platform?: NodeJS.Platform;
+	shellDiscovery?: ShellDiscovery;
 	ipcOnly?: boolean;
 	cwd?: string;
 	agentDir?: string;
@@ -91,6 +98,7 @@ export async function main(argv: readonly string[], options: MainOptions = {}): 
 		if (!streams.stderr.destroyed && !streams.stderr.writableEnded) streams.stderr.write(`bpi: ${message}\n`);
 	};
 	const controller = new AbortController();
+	const shutdownGrace = (options.platform ?? process.platform) === "win32" ? WINDOWS_SHUTDOWN_GRACE_MS : undefined;
 	let runtime: SessionRuntime | undefined;
 	let output: OutputChannel | undefined;
 	let outputError: unknown;
@@ -115,8 +123,11 @@ export async function main(argv: readonly string[], options: MainOptions = {}): 
 					signal: controller.signal,
 					report,
 					modelOptions: options.modelOptions,
+					platform: options.platform,
+					shellDiscovery: options.shellDiscovery,
 				}),
 				controller.signal,
+				shutdownGrace,
 			);
 		} else {
 			const args = parseArgs(argv);
@@ -178,6 +189,7 @@ export async function main(argv: readonly string[], options: MainOptions = {}): 
 					},
 				}),
 				controller.signal,
+				shutdownGrace,
 			);
 			if (outputError !== undefined) throw outputError;
 		}
@@ -215,9 +227,15 @@ async function start({
 	onJsonError,
 	onModeHandoff,
 }: StartOptions): Promise<number> {
-	const { createModels, buildServices, getProjectTrust, loadExtensionsFor, loadSettings, selectedTools } = await import(
-		"./startup.ts"
-	);
+	const {
+		configuredShell,
+		createModels,
+		buildServices,
+		getProjectTrust,
+		loadExtensionsFor,
+		loadSettings,
+		selectedTools,
+	} = await import("./startup.ts");
 	const { signal } = controller;
 	signal.throwIfAborted();
 	const cwd = options.cwd ?? process.cwd();
@@ -228,7 +246,7 @@ async function start({
 		if (!output) throw new Error("Model listing requires an output channel.");
 		const settings = await loadSettings(cwd, agentDir, await getProjectTrust(cwd, startup));
 		for (const { path, scope, error } of settings.drainErrors()) report(`${path ?? scope}: ${error.message}`);
-		const models = await createModels(startup, cwd, signal);
+		const models = await createModels(startup, cwd, signal, configuredShell(startup, cwd, settings.getShellPath()));
 		try {
 			const extensions =
 				args.noExtensions &&

@@ -7,6 +7,9 @@ export interface SignalSource {
 
 const exitCodes = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129, SIGBREAK: 149 } as const;
 type ShutdownSignal = keyof typeof exitCodes;
+// Allow the bounded taskkill attempt and session disposal before forcing exit.
+export const WINDOWS_SHUTDOWN_GRACE_MS = 10_000;
+
 const shutdownMessage = "better-pi:shutdown";
 
 function isShutdownSignal(signal: unknown): signal is ShutdownSignal {
@@ -21,13 +24,11 @@ export function bindShutdownSignals(
 	source: SignalSource,
 	onSignal: (signal: ShutdownSignal, code: number) => void,
 	platform = process.platform,
-	ipcOnly = false,
+	watchDisconnect = false,
+	onIpcSignal = onSignal,
 ): () => void {
-	const names: readonly ShutdownSignal[] = ipcOnly
-		? []
-		: platform === "win32"
-			? ["SIGINT", "SIGBREAK", "SIGHUP"]
-			: ["SIGINT", "SIGTERM", "SIGHUP"];
+	const names: readonly ShutdownSignal[] =
+		platform === "win32" ? ["SIGINT", "SIGBREAK", "SIGHUP"] : ["SIGINT", "SIGTERM", "SIGHUP"];
 	const handlers = names.map((signal) => {
 		const handler = () => onSignal(signal, exitCodes[signal]);
 		source.on(signal, handler);
@@ -36,15 +37,15 @@ export function bindShutdownSignals(
 	const onMessage = (message: unknown) => {
 		if (typeof message !== "object" || message === null || !("type" in message) || message.type !== shutdownMessage)
 			return;
-		if ("signal" in message && isShutdownSignal(message.signal)) onSignal(message.signal, exitCodes[message.signal]);
+		if ("signal" in message && isShutdownSignal(message.signal)) onIpcSignal(message.signal, exitCodes[message.signal]);
 	};
-	const onDisconnect = () => onSignal("SIGTERM", exitCodes.SIGTERM);
+	const onDisconnect = () => onIpcSignal("SIGTERM", exitCodes.SIGTERM);
 	if (platform === "win32") source.on("message", onMessage);
-	if (ipcOnly) source.on("disconnect", onDisconnect);
+	if (watchDisconnect) source.on("disconnect", onDisconnect);
 	return () => {
 		for (const { signal, handler } of handlers) source.off(signal, handler);
 		if (platform === "win32") source.off("message", onMessage);
-		if (ipcOnly) source.off("disconnect", onDisconnect);
+		if (watchDisconnect) source.off("disconnect", onDisconnect);
 	};
 }
 
@@ -81,7 +82,8 @@ export function watchSignals(
 	const close = bindShutdownSignals(
 		source,
 		(signal, code) => {
-			exitCode ??= code;
+			if (exitCode !== undefined) return;
+			exitCode = code;
 			controller.abort(new Error(`Received ${signal}.`));
 			interrupt();
 		},

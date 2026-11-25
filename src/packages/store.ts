@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, realpath, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import lockfile from "proper-lockfile";
-import { writeFileAtomic } from "../fs/index.ts";
+import { renameWithRetry, writeFileAtomic } from "../fs/index.ts";
 import { execFileCaptured } from "../process/index.ts";
 import { fileStat, isMissing, isRecord, readManifest, readText } from "./files.ts";
 import { isNpmRange, legacyGitIdentity, type PackageSourceSpec, parsePackageSource } from "./source.ts";
@@ -333,7 +333,7 @@ async function discardPackageDirectory(root: string, directory: string): Promise
 	if (!(await exists(directory))) return;
 	const trash = await mkdtemp(join(root, ".remove-"));
 	try {
-		await rename(directory, join(trash, "package"));
+		await renameWithRetry(directory, join(trash, "package"));
 	} finally {
 		await rm(trash, { recursive: true, force: true });
 	}

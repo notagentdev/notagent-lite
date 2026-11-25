@@ -1,3 +1,4 @@
+import { access } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Minimatch } from "minimatch";
@@ -14,8 +15,14 @@ import {
 import type { SessionDependencies } from "../core/index.ts";
 import type { ExtensionRunner, InlineExtension } from "../extensions/index.ts";
 import { ModelRuntime, type ModelRuntimeOptions } from "../models/index.ts";
+import {
+	createShellResolver,
+	deferShellBackend,
+	processHost,
+	type ShellDiscovery,
+	type ShellRunner,
+} from "../process/index.ts";
 import type { SessionManager } from "../session/index.ts";
-import type { ShellBackend } from "../tools/index.ts";
 import { type Args, parseArgs } from "./args.ts";
 
 export interface StartupOptions {
@@ -28,21 +35,41 @@ export interface StartupOptions {
 	modelOptions?: ModelRuntimeOptions;
 	report: (message: string) => void;
 	mode: AppMode;
+	platform?: NodeJS.Platform;
+	shellDiscovery?: ShellDiscovery;
 }
 
 const absolutePaths = (paths: string[] | undefined, base: string) =>
 	paths?.map((path) => (path.startsWith("builtin:") ? path : resolve(base, expandHome(path))));
 
-export async function createModels(startup: StartupOptions, cwd: string, signal: AbortSignal): Promise<ModelRuntime> {
+export function configuredShell(startup: StartupOptions, cwd: string, shellPath?: string): ShellRunner {
+	const { env, platform, shellDiscovery } = startup;
+	const selection = { shellPath };
+	const discover = createShellResolver(
+		selection,
+		platform,
+		shellDiscovery ?? { ...processHost, cwd, env, arch: process.arch, access },
+	);
+	return deferShellBackend(discover, selection, platform);
+}
+
+export async function createModels(
+	startup: StartupOptions,
+	cwd: string,
+	signal: AbortSignal,
+	shell = configuredShell(startup, cwd),
+): Promise<ModelRuntime> {
 	const { args, agentDir, env, modelOptions = {} } = startup;
 	const provider = explicitProvider(startup);
 	const offline = args.offline || env.BPI_OFFLINE === "1";
+	const configValues = { cwd, env, shell };
 	const models = await ModelRuntime.create({
 		agentDir,
-		credentials: new FileCredentialStore(agentDir, new ConfigValueResolver({ cwd, env }), {
+		credentials: new FileCredentialStore(agentDir, new ConfigValueResolver(configValues), {
 			isolatedProvider: provider !== undefined,
 		}),
 		...modelOptions,
+		configValues,
 		...(provider ? { selectedProvider: provider, allowModelNetwork: false, refreshOnCreate: false } : {}),
 		...(offline ? { allowModelNetwork: false, refreshOnCreate: false } : {}),
 		signal,
@@ -162,19 +189,18 @@ interface GenerationOptions extends StartupOptions {
 export async function buildServices(options: GenerationOptions) {
 	const { args, agentDir, session, settings, signal, report } = options;
 	const cwd = session.getCwd();
-	const [{ ResourceLoader }, { resolveShellBackend }, { loadHooks }, { ExtensionRunner }, { ModelRegistry }] =
-		await Promise.all([
-			import("../resources/index.ts"),
-			import("../tools/index.ts"),
-			import("../hooks/index.ts"),
-			import("../extensions/index.ts"),
-			import("../models/index.ts"),
-		]);
+	const [{ ResourceLoader }, { loadHooks }, { ExtensionRunner }, { ModelRegistry }] = await Promise.all([
+		import("../resources/index.ts"),
+		import("../hooks/index.ts"),
+		import("../extensions/index.ts"),
+		import("../models/index.ts"),
+	]);
 	reportSettings(settings, report);
 	if (args.useTheme) settings.applyOverrides({ theme: args.useTheme });
 	if (args.tuiMode) settings.applyOverrides({ tuiMode: args.tuiMode });
 	if (args.verbose) settings.applyOverrides({ quietStartup: false });
-	const models = await createModels(options, cwd, signal);
+	const hookShell = configuredShell(options, cwd, settings.getShellPath());
+	const models = await createModels(options, cwd, signal, hookShell);
 	let extensions: ExtensionRunner | undefined;
 	try {
 		const { loaded, packages, parsed } = await loadExtensionsFor(options, cwd, settings, models);
@@ -193,7 +219,6 @@ export async function buildServices(options: GenerationOptions) {
 			systemPrompt: args.systemPrompt,
 			appendSystemPrompt: args.appendSystemPrompt,
 		});
-		const shellPath = settings.getShellPath();
 		const prefix = settings.getShellCommandPrefix();
 		const packagePaths = {
 			skillPaths: args.noSkills
@@ -207,14 +232,13 @@ export async function buildServices(options: GenerationOptions) {
 						.filter(({ kind }) => kind === "prompts")
 						.map(({ path, sourceInfo }) => ({ path, metadata: sourceInfo })),
 		};
-		const [hookShell, hookConfig] = await Promise.all([
-			resolveShellBackend({ shellPath }),
+		const [hookConfig] = await Promise.all([
 			loadHooks({ agentDir, cwd, projectTrusted }),
 			packagePaths.skillPaths.length || packagePaths.promptPaths.length
 				? resources.reload({ extensionPaths: packagePaths })
 				: undefined,
 		]);
-		const shell: ShellBackend = prefix
+		const shell: ShellRunner = prefix
 			? { ...hookShell, run: (script, spawn) => hookShell.run(`${prefix}\n${script}`, spawn) }
 			: hookShell;
 		signal.throwIfAborted();

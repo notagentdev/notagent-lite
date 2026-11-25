@@ -1,21 +1,24 @@
 import { createHash } from "node:crypto";
 import { addAbortListener } from "node:events";
-import { execFileCaptured } from "../process/index.ts";
+import { captureOwned, createShellResolver, deferShellBackend, type ShellRunner } from "../process/index.ts";
 
 export interface ConfigValueOptions {
 	cwd: string;
 	env?: NodeJS.ProcessEnv;
 	timeoutMs?: number;
+	shell?: ShellRunner;
 }
 
 const COMMAND_CACHE_SIZE = 64;
 
 export class ConfigValueResolver {
 	private readonly options: ConfigValueOptions;
+	private readonly shell: ShellRunner;
 	private readonly commands = new Map<string, { config: string; pending: Promise<string | undefined> }>();
 
 	constructor(options: ConfigValueOptions) {
 		this.options = { ...options };
+		this.shell = options.shell ?? deferShellBackend(createShellResolver({}), {});
 	}
 
 	invalidate(config?: string): void {
@@ -96,17 +99,9 @@ export class ConfigValueResolver {
 	}
 
 	private async runCommand(command: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
-		const windows = process.platform === "win32";
-		const shell = windows ? "powershell.exe" : "/bin/sh";
-		const args = windows ? ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command] : ["-c", command];
 		const { cwd, timeoutMs = 10_000 } = this.options;
-		const result = await execFileCaptured(shell, args, {
-			cwd,
-			env,
-			timeoutMs,
-			maxBytes: 64 * 1024,
-			afterDrain: "terminate",
-		});
+		const child = await this.shell.run(command, { cwd, env, timeoutMs, afterDrain: "terminate" });
+		const result = await captureOwned(child, 64 * 1024);
 		const { outcome } = result;
 		if (outcome.kind !== "exited" || outcome.code !== 0 || !outcome.drained || result.truncated) {
 			const reason = result.truncated

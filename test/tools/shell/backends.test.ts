@@ -2,9 +2,10 @@ import { spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
-import { describe, expect, test } from "vitest";
+import { expect, test } from "vitest";
 import { captureOwned } from "../../../src/process/index.ts";
 import { createShellResolver, resolveShellBackend, type ShellDiscovery } from "../../../src/tools/shell/index.ts";
+import { posixOnly } from "../../platform.ts";
 
 const cwd = process.cwd();
 
@@ -13,7 +14,7 @@ function windowsDiscovery(
 	env: NodeJS.ProcessEnv = {},
 	arch: NodeJS.Architecture = "x64",
 ) {
-	const launches: { file: string; args: string[] }[] = [];
+	const launches: { file: string; args: readonly string[] }[] = [];
 	const checked: string[] = [];
 	const io: ShellDiscovery = {
 		arch,
@@ -24,19 +25,12 @@ function windowsDiscovery(
 			checked.push(file);
 			if (!Object.hasOwn(executables, file)) throw Object.assign(new Error("Missing"), { code: "ENOENT" });
 		},
-		spawn: new Proxy(spawn, {
-			apply(target, receiver, args) {
-				const [file, flags, options] = args;
-				launches.push({ file, args: flags });
-				const version = executables[file];
-				if (version === undefined) throw Object.assign(new Error("Missing"), { code: "ENOENT" });
-				return Reflect.apply(target, receiver, [
-					process.execPath,
-					["-e", `process.stdout.write(${JSON.stringify(version)})`],
-					{ ...options, cwd },
-				]);
-			},
-		}),
+		spawn(file, args, options) {
+			launches.push({ file, args });
+			const version = executables[file];
+			if (version === undefined) throw Object.assign(new Error("Missing"), { code: "ENOENT" });
+			return spawn(process.execPath, ["-e", `process.stdout.write(${JSON.stringify(version)})`], { ...options, cwd });
+		},
 	};
 	return { checked, io, launches };
 }
@@ -143,7 +137,7 @@ test("probes and runs the legacy WSL Bash launcher with the script on stdin", as
 	]);
 });
 
-test.skipIf(process.platform === "win32")(
+posixOnly("substitutes /bin/bash for the injected WSL launcher").test(
 	"delivers exact caller input while the legacy WSL script itself uses stdin",
 	async () => {
 		const launcher = "D:\\Windows\\System32\\bash.exe";
@@ -152,11 +146,10 @@ test.skipIf(process.platform === "win32")(
 			arch: process.arch,
 			env: { SystemRoot: "D:\\Windows" },
 			access: async () => {},
-			spawn: new Proxy(spawn, {
-				apply(target, receiver, args) {
-					return Reflect.apply(target, receiver, ["/bin/bash", ...args.slice(1)]);
-				},
-			}),
+			spawn(file, args, options) {
+				expect(file).toBe(launcher);
+				return spawn("/bin/bash", args, options);
+			},
 		};
 		const backend = await resolveShellBackend({ shellPath: launcher }, "win32", io);
 		const stdin = "quoted 'é' input\nsecond line\n";
@@ -167,7 +160,7 @@ test.skipIf(process.platform === "win32")(
 	},
 );
 
-describe.skipIf(process.platform === "win32")("Local POSIX shell", () => {
+posixOnly("uses POSIX shell syntax, cat, and pwd -P").suite("Local POSIX shell", () => {
 	test("runs in the requested directory, accepts stdin and applies the prefix without a startup file", async () => {
 		const directory = await mkdtemp(join(tmpdir(), "bpi-bash-test-"));
 		const startup = join(directory, "startup");

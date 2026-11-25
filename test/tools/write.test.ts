@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 import { createWriteTool, createWriteToolDefinition } from "../../src/tools/write.ts";
+import { posixOnly } from "../platform.ts";
 import { filesystem } from "./fs/fixtures.ts";
 
 describe("write", () => {
@@ -93,7 +94,7 @@ describe("write", () => {
 		expect(await readFile(join(root(), path), "utf8")).toBe("value");
 	});
 
-	it.skipIf(process.platform === "win32")(
+	posixOnly("requires POSIX chmod bits and an unprivileged file symlink").test(
 		"TOOL-02 atomically replaces a symlink target and preserves its mode",
 		async () => {
 			const path = join(root(), "note");

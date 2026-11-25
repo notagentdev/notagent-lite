@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { type FileHandle, link, open, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 export interface AtomicWriteOptions {
 	mode?: number;
@@ -56,6 +57,46 @@ function errorCode(error: unknown) {
 	return error instanceof Error && "code" in error ? error.code : undefined;
 }
 
+export interface RenameIO {
+	rename: typeof rename;
+	wait: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
+}
+
+const renameIO: RenameIO = {
+	rename,
+	wait: (milliseconds, signal) => delay(milliseconds, undefined, { signal }),
+};
+const renameBackoff = [25, 50, 100, 200, 400];
+
+export async function renameWithRetry(
+	temporary: string,
+	path: string,
+	{ signal, beforeRename }: { signal?: AbortSignal; beforeRename?: () => Promise<void> } = {},
+	io: RenameIO = renameIO,
+): Promise<void> {
+	let firstError: unknown;
+	for (let attempt = 0; ; attempt++) {
+		signal?.throwIfAborted();
+		if (beforeRename) await beforeRename();
+		signal?.throwIfAborted();
+		try {
+			await io.rename(temporary, path);
+			return;
+		} catch (error) {
+			if (!["EPERM", "EBUSY", "EACCES"].includes(String(errorCode(error)))) throw error;
+			firstError ??= error;
+			const milliseconds = renameBackoff[attempt];
+			if (milliseconds === undefined) throw firstError;
+			try {
+				await io.wait(milliseconds, signal);
+			} catch (waitError) {
+				signal?.throwIfAborted();
+				throw waitError;
+			}
+		}
+	}
+}
+
 async function writeExclusive(path: string, data: string, { mode, signal }: PublishOptions): Promise<boolean> {
 	signal?.throwIfAborted();
 	let file: FileHandle;
@@ -89,14 +130,14 @@ export async function writeFileAtomic(
 	path: string,
 	data: string | Uint8Array,
 	options: AtomicWriteOptions = {},
+	io?: RenameIO,
 ): Promise<void> {
 	const { mode, signal, preserveMode } = options;
 	signal?.throwIfAborted();
 	const existingMode = preserveMode && mode === undefined ? await existingFileMode(path) : undefined;
 	const temporary = await writeTemporary(path, data, { mode, signal, existingMode });
 	try {
-		signal?.throwIfAborted();
-		await rename(temporary, path);
+		await renameWithRetry(temporary, path, { signal }, io);
 	} catch (error) {
 		await removeAfterFailure(temporary, error);
 	}

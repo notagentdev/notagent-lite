@@ -23,7 +23,7 @@ import {
 	type Provider,
 	type ThinkingLevelMap,
 } from "@earendil-works/pi-ai";
-import { ConfigValueResolver } from "../config/index.ts";
+import { type ConfigValueOptions, ConfigValueResolver } from "../config/index.ts";
 import { builtinProviderFactories, hasAmbientCredential } from "./builtins.ts";
 import { loadModelConfig, type ModelConfig, validateModelProvider } from "./config.ts";
 import { runtimeCredentials } from "./credentials.ts";
@@ -61,6 +61,7 @@ export interface ModelRuntimeOptions extends CreateModelRuntimeOptions {
 	providerFactories?: Readonly<Record<string, () => Provider>>;
 	authContext?: NonNullable<Parameters<typeof createModels>[0]>["authContext"];
 	observers?: ProviderObservers;
+	configValues?: ConfigValueOptions;
 }
 
 export class ModelRuntime implements Runtime {
@@ -92,7 +93,7 @@ export class ModelRuntime implements Runtime {
 		this.#options = options;
 		this.#path = path;
 		this.#selectedProvider = options.selectedProvider?.trim().toLowerCase();
-		this.#values = new ConfigValueResolver({ cwd: process.cwd() });
+		this.#values = new ConfigValueResolver(options.configValues ?? { cwd: process.cwd() });
 		this.#config = config;
 		this.#factories = new Map(Object.entries(options.providerFactories ?? builtinProviderFactories));
 		this.#context = options.authContext ?? defaultProviderAuthContext();

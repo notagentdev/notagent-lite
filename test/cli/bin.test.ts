@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { expect, it, vi } from "vitest";
+import { posixOnly } from "../platform.ts";
 import { fixture } from "./fixture.ts";
 
 const exec = promisify(execFile);
@@ -198,7 +199,7 @@ it("accepts an RPC extension string whose separate value starts with @", async (
 	expect(diagnostics).toContain('["@value",true]');
 });
 
-it.skipIf(process.platform === "win32")(
+posixOnly("requires delivery of SIGTERM to the binary as a POSIX signal").test(
 	"returns from binary SIGTERM when an RPC startup hook holds a live handle",
 	async () => {
 		const { cwd, agentDir } = await fixture();

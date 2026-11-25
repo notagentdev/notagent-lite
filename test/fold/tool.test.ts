@@ -151,7 +151,7 @@ describe("the context_fold tool", () => {
 		const text = await call(host, { action: "unfold", fold_id: "e1" });
 		expect(log.entries.at(-1)).toMatchObject({ id: "e2", customType: "context_unfold", data: { foldId: "e1" } });
 		expect(text).toMatch(
-			/^Unfolded e1\. From your next request on, its steps are back in the context\. The context is rewritten from the start of e1: about \d+ tokens are re-sent without the prompt cache\.$/,
+			/^Unfolded e1\. From your next request on, its steps are back in the context\. The context is rewritten from the start of e1: up to about \d+ tokens are re-sent without the prompt cache, fewer if e1 is only minutes old, because the provider may still hold the restored context from before it\.$/,
 		);
 		expect(foldReplacements(branchOf(log))).toEqual([]);
 	});

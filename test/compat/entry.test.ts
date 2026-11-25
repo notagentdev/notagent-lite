@@ -15,6 +15,7 @@ import {
 	liveTheme,
 	setActiveTheme,
 } from "../../src/ui/index.ts";
+import { posixOnly } from "../platform.ts";
 import { TestTerminal } from "../ui/helpers.ts";
 
 function tableNames(markdown: string): string[] {
@@ -163,7 +164,7 @@ it("uses the active theme in a cancellable loader and retains the container API"
 	}
 });
 
-it.skipIf(process.platform === "win32")(
+posixOnly("runs real Bash printf commands").test(
 	"creates a synchronous bash tool that discovers a real backend on execution",
 	async () => {
 		const tool = entry.createBashTool(process.cwd());

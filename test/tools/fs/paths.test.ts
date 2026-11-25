@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { resolveToolPath } from "../../../src/tools/fs/paths.ts";
+import { posixOnly } from "../../platform.ts";
 import { filesystem } from "./fixtures.ts";
 
 describe("file paths", () => {
@@ -18,7 +19,7 @@ describe("file paths", () => {
 		await expect(resolveToolPath("@it’s", base)).resolves.toBe(join(base, "it’s"));
 	});
 
-	it.skipIf(process.platform === "win32")(
+	posixOnly("requires POSIX symlink traversal and a slash-delimited literal path").test(
 		"lets the filesystem interpret parent traversal through a symlink",
 		async () => {
 			const base = root();

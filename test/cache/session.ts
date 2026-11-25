@@ -1,0 +1,83 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach } from "vitest";
+import { SettingsManager } from "../../src/config/index.ts";
+import { createSessionRuntime } from "../../src/core/index.ts";
+import { ExtensionRunner, loadExtensions } from "../../src/extensions/index.ts";
+import { ModelRegistry, ModelRuntime } from "../../src/models/index.ts";
+import { spawnOwned } from "../../src/process/index.ts";
+import { ResourceLoader } from "../../src/resources/index.ts";
+import { SessionManager } from "../../src/session/index.ts";
+import type { ShellBackend } from "../../src/tools/index.ts";
+import { type AnthropicSimulator, type Script, startAnthropicSimulator } from "./anthropic-simulator.ts";
+
+/** The model the simulation bills: a real catalog entry of pi-ai's Anthropic provider. */
+export const MODEL_ID = "claude-sonnet-4-6";
+
+/** Simulated time per request: one generation plus one tool run. */
+export const STEP_MS = 20_000;
+
+const cleanups: (() => Promise<void>)[] = [];
+afterEach(async () => {
+	for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+export interface SimulatedSessionOptions {
+	script: Script;
+	folding: boolean;
+	/** Files the scripted model reads, written into the session's working directory. */
+	files: Record<string, string>;
+}
+
+/**
+ * A real session runtime whose Anthropic provider talks to the simulation over HTTP. The redirection uses
+ * the supported route: a `models.json` entry for the built-in `anthropic` provider with a `baseUrl` and an
+ * API key, read by the real model runtime; pi-ai's own adapter builds and sends every request.
+ */
+export async function simulatedSession(options: SimulatedSessionOptions) {
+	const cwd = await mkdtemp(join(tmpdir(), "bpi-cache-"));
+	const simulator: AnthropicSimulator = await startAnthropicSimulator({ script: options.script, stepMs: STEP_MS });
+	cleanups.push(() => rm(cwd, { recursive: true, force: true }), simulator.close);
+	await Promise.all(Object.entries(options.files).map(([name, content]) => writeFile(join(cwd, name), content)));
+	const modelsPath = join(cwd, "models.json");
+	await writeFile(
+		modelsPath,
+		JSON.stringify({ providers: { anthropic: { baseUrl: simulator.url, apiKey: "simulation-key" } } }),
+	);
+	const models = await ModelRuntime.create({ modelsPath });
+	const model = models.getModel("anthropic", MODEL_ID);
+	if (model === undefined) throw new Error(`pi-ai has no anthropic/${MODEL_ID}`);
+	const settings = SettingsManager.inMemory({ compaction: { enabled: false }, contextFolding: options.folding });
+	const shell: ShellBackend = {
+		dialect: "bash",
+		executable: process.execPath,
+		version: process.version,
+		run: (command, spawnOptions) => spawnOwned(process.execPath, ["-e", command], spawnOptions),
+	};
+	const session = SessionManager.inMemory(cwd);
+	const extensionsFor = async (journal: SessionManager) => {
+		const load = await loadExtensions([], {
+			cwd,
+			inlineExtensions: [],
+			codingAgentEntry: fileURLToPath(new URL("../../src/core/index.ts", import.meta.url)),
+		});
+		if (load.errors.length) throw new Error(load.errors.map(({ error }) => error).join("\n"));
+		return new ExtensionRunner(load.extensions, load.runtime, cwd, journal, new ModelRegistry(models));
+	};
+	const base = { models, settings, shell, model };
+	const runtime = await createSessionRuntime({
+		...base,
+		session,
+		resources: new ResourceLoader({ cwd, agentDir: cwd }),
+		extensions: await extensionsFor(session),
+		buildGeneration: async (journal: SessionManager) => ({
+			...base,
+			resources: new ResourceLoader({ cwd, agentDir: cwd }),
+			extensions: await extensionsFor(journal),
+		}),
+	});
+	cleanups.push(() => runtime.dispose());
+	return { runtime, session, simulator };
+}
