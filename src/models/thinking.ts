@@ -26,19 +26,24 @@ export function effectiveThinkingLevel(
 	model: Model<Api> | undefined,
 	options: {
 		explicit?: ModelThinkingLevel;
-		selected?: ModelThinkingLevel;
-		session?: ModelThinkingLevel;
+		session?: {
+			model: { provider: string; id: string; reasoning?: boolean };
+			thinkingLevel?: ModelThinkingLevel;
+		};
 		saved?: Readonly<Record<string, ModelThinkingLevel>>;
 		defaultLevel?: ModelThinkingLevel;
 	} = {},
 ): ModelThinkingLevel {
 	if (!model?.reasoning) return "off";
+	const { session } = options;
+	const sameModel =
+		session?.model.provider === model.provider && session.model.id === model.id && session.model.reasoning !== false;
 	return clampThinkingLevel(
 		model,
 		options.explicit ??
-			options.selected ??
-			options.session ??
+			(sameModel ? session.thinkingLevel : undefined) ??
 			options.saved?.[`${model.provider}/${model.id}`] ??
+			(session?.model.reasoning ? session.thinkingLevel : undefined) ??
 			options.defaultLevel ??
 			DEFAULT_THINKING_LEVEL,
 	);

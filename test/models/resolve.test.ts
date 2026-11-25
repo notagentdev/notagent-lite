@@ -123,6 +123,7 @@ describe("model scopes and thinking", () => {
 		const options = {
 			defaultProvider: "provider",
 			defaultModelId: "first",
+			modelThinkingLevels: { "provider/second": "minimal" as const },
 			session: { provider: "provider", modelId: "second", thinkingLevel: "high" as const },
 		};
 		expect(selectInitialModel(options, [first, second])).toMatchObject({ model: second, thinkingLevel: "high" });
@@ -134,8 +135,20 @@ describe("model scopes and thinking", () => {
 		).toMatchObject({ model: first, thinkingLevel: "low", fallbackMessage: undefined });
 		expect(selectInitialModel(options, [first])).toMatchObject({
 			model: first,
+			thinkingLevel: "medium",
 			fallbackMessage: expect.stringContaining("provider/second"),
 		});
+	});
+
+	it("uses both provider and ID to distinguish a restored selection from a switch at startup", () => {
+		const first = model("first", "shared");
+		const second = model("second", "shared");
+		const options = {
+			modelThinkingLevels: { "first/shared": "low" as const, "second/shared": "minimal" as const },
+			session: { provider: first.provider, modelId: first.id, thinkingLevel: "high" as const },
+		};
+		expect(selectInitialModel({ ...options, explicit: { model: first } }, []).thinkingLevel).toBe("high");
+		expect(selectInitialModel({ ...options, explicit: { model: second } }, [first]).thinkingLevel).toBe("minimal");
 	});
 
 	it("uses the saved model in scope, otherwise the first scoped, preferred or first available model", () => {
@@ -167,5 +180,14 @@ describe("model scopes and thinking", () => {
 		expect(effectiveThinkingLevel(constrained, { explicit: "max" })).toBe("xhigh");
 		expect(effectiveThinkingLevel(constrained, { explicit: "off" })).toBe("off");
 		expect(effectiveThinkingLevel({ ...reasoning, reasoning: false }, { explicit: "high" })).toBe("off");
+	});
+
+	it("ignores forced off when a model gains reasoning support under the same ID", () => {
+		const reasoning = model("p", "model");
+		expect(
+			effectiveThinkingLevel(reasoning, {
+				session: { model: { ...reasoning, reasoning: false }, thinkingLevel: "off" },
+			}),
+		).toBe("medium");
 	});
 });

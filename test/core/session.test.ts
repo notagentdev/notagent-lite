@@ -15,6 +15,7 @@ it("persists a model and thinking level and restores selection when resuming", a
 	expect(runtime.sessionManager.getEntries().map(({ type }) => type)).toEqual([
 		"model_change",
 		"thinking_level_change",
+		"thinking_level_change",
 		"message",
 		"message",
 	]);
@@ -23,6 +24,170 @@ it("persists a model and thinking level and restores selection when resuming", a
 	expect(await runtime.switchSession(path)).toEqual({ cancelled: false });
 	expect(runtime.model?.id).toBe("reasoning");
 	expect(runtime.thinkingLevel).toBe("high");
+});
+
+it.each([
+	{ settings: {}, level: "medium" },
+	{ settings: { defaultThinkingLevel: "high" as const }, level: "high" },
+])("selects $level when a reasoning model is the first active model", async ({ settings, level }) => {
+	const { runtime, model, session } = await fixture([], {
+		model: undefined,
+		models: [{ id: "reasoning", reasoning: true }],
+		settings,
+	});
+	const levels: string[] = [];
+	runtime.subscribe((event) => {
+		if (event.type === "thinking_level_changed") levels.push(event.level);
+	});
+	expect(runtime.model).toBeUndefined();
+	expect(runtime.thinkingLevel).toBe("off");
+	await runtime.setModel(model);
+	expect(runtime.thinkingLevel).toBe(level);
+	expect(session.getEntries()).toMatchObject([
+		{ type: "model_change", modelId: model.id },
+		{ type: "thinking_level_change", thinkingLevel: level },
+	]);
+	expect(levels).toEqual([level]);
+});
+
+it("uses the target model's saved level ahead of an active reasoning level and the default", async () => {
+	const { runtime, models } = await fixture([], {
+		models: [
+			{ id: "start", reasoning: true },
+			{ id: "target", reasoning: true },
+		],
+		thinkingLevel: "high",
+		settings: { defaultThinkingLevel: "low", modelThinkingLevels: { "runtime-test/target": "medium" } },
+	});
+	await runtime.setModel(required(models.getModel("runtime-test", "target")));
+	expect(runtime.thinkingLevel).toBe("medium");
+});
+
+it("carries high across reasoning models and clamps it to the levels supported by the target model", async () => {
+	const { runtime, faux, session } = await fixture([], {
+		models: [
+			{ id: "start", reasoning: true },
+			{ id: "target", reasoning: true },
+			{ id: "limited", reasoning: true },
+		],
+		thinkingLevel: "high",
+	});
+	const levels: string[] = [];
+	runtime.subscribe((event) => {
+		if (event.type === "thinking_level_changed") levels.push(event.level);
+	});
+	await runtime.setModel(required(faux.getModel("target")));
+	expect(runtime.thinkingLevel).toBe("high");
+	const limited = required(faux.getModel("limited"));
+	await runtime.setModel({ ...limited, thinkingLevelMap: { high: null } });
+	expect(runtime.thinkingLevel).toBe("medium");
+	expect(session.getEntries().filter(({ type }) => type === "thinking_level_change")).toMatchObject([
+		{ thinkingLevel: "medium" },
+	]);
+	expect(levels).toEqual(["medium"]);
+});
+
+it.each([
+	{
+		settings: { modelThinkingLevels: { "runtime-test/target": "low" as const }, defaultThinkingLevel: "high" as const },
+		level: "low",
+	},
+	{ settings: { defaultThinkingLevel: "high" as const }, level: "high" },
+	{ settings: {}, level: "medium" },
+])("uses $level after switching through a model without reasoning", async ({ settings, level }) => {
+	const { runtime, models } = await fixture([], {
+		models: [{ id: "start", reasoning: true }, { id: "plain" }, { id: "target", reasoning: true }],
+		thinkingLevel: "high",
+		settings,
+	});
+	await runtime.setModel(required(models.getModel("runtime-test", "plain")));
+	expect(runtime.thinkingLevel).toBe("off");
+	await runtime.setModel(required(models.getModel("runtime-test", "target")));
+	expect(runtime.thinkingLevel).toBe(level);
+});
+
+it("prefers the thinking level requested by a scoped model entry when cycling models", async () => {
+	const { runtime, model, models } = await fixture([], {
+		models: [
+			{ id: "start", reasoning: true },
+			{ id: "target", reasoning: true },
+		],
+		thinkingLevel: "medium",
+		settings: { defaultThinkingLevel: "high", modelThinkingLevels: { "runtime-test/target": "low" } },
+	});
+	const target = required(models.getModel("runtime-test", "target"));
+	runtime.setScopedModels([{ model }, { model: target, thinkingLevel: "minimal" }]);
+	await expect(runtime.cycleModel()).resolves.toEqual({ model: target, thinkingLevel: "minimal", isScoped: true });
+});
+
+it("carries a deliberately selected off level and clamps it when the target requires reasoning", async () => {
+	const { runtime, faux } = await fixture([], {
+		models: [
+			{ id: "start", reasoning: true },
+			{ id: "target", reasoning: true },
+			{ id: "required", reasoning: true },
+		],
+		settings: { defaultThinkingLevel: "high" },
+	});
+	await runtime.setThinkingLevel("off");
+	await runtime.setModel(required(faux.getModel("target")));
+	expect(runtime.thinkingLevel).toBe("off");
+	const target = required(faux.getModel("required"));
+	await runtime.setModel({ ...target, thinkingLevelMap: { off: null } });
+	expect(runtime.thinkingLevel).toBe("minimal");
+});
+
+it("keeps the current level when reselecting the active model after its saved level changes", async () => {
+	const { runtime, faux, session, settings } = await fixture([], { models: [{ id: "reasoning", reasoning: true }] });
+	const model = faux.getModel();
+	await runtime.setThinkingLevel("high");
+	settings.setModelThinkingLevel(model.provider, model.id, "low");
+	const events: string[] = [];
+	runtime.subscribe((event) => {
+		if (event.type === "thinking_level_changed") events.push(event.level);
+	});
+	await runtime.setModel({ ...model });
+	expect(runtime.thinkingLevel).toBe("high");
+	expect(session.getEntries().filter(({ type }) => type === "thinking_level_change")).toMatchObject([
+		{ thinkingLevel: "high" },
+	]);
+	expect(events).toEqual([]);
+});
+
+it("uses the default reasoning level in a new session after starting without a model", async () => {
+	const { runtime, model, settings } = await fixture([], {
+		model: undefined,
+		thinkingLevel: "off",
+		models: [{ id: "reasoning", reasoning: true }],
+	});
+	expect(runtime.model).toBeUndefined();
+	settings.setDefaultProvider(model.provider);
+	settings.setDefaultModel(model.id);
+	expect(await runtime.newSession()).toEqual({ cancelled: false });
+	expect(runtime.model?.id).toBe(model.id);
+	expect(runtime.thinkingLevel).toBe("medium");
+});
+
+it("uses the restored model's saved level when the branch records no thinking level", async () => {
+	const { runtime, model, session } = await fixture([], {
+		persist: true,
+		models: [
+			{ id: "start", reasoning: true },
+			{ id: "restored", reasoning: true },
+		],
+		thinkingLevel: "high",
+		settings: { defaultThinkingLevel: "minimal", modelThinkingLevels: { "runtime-test/restored": "low" } },
+	});
+	expect(runtime.thinkingLevel).toBe("high");
+	await session.appendModelChange(model.provider, "restored");
+	await session.appendMessage({ role: "user", content: "Earlier session", timestamp: 1 });
+	const path = required(runtime.sessionFile);
+	expect(await runtime.newSession()).toEqual({ cancelled: false });
+	expect(runtime.thinkingLevel).toBe("minimal");
+	expect(await runtime.switchSession(path)).toEqual({ cancelled: false });
+	expect(runtime.model?.id).toBe("restored");
+	expect(runtime.thinkingLevel).toBe("low");
+	expect(runtime.sessionManager.getEntries().map(({ type }) => type)).toEqual(["model_change", "message"]);
 });
 
 it("CORE-17 leaves the active leaf intact when abort arrives during a tree policy", async () => {

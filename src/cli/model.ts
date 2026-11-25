@@ -64,6 +64,7 @@ export async function selectModel(
 			session: previous && {
 				provider: previous.provider,
 				modelId: previous.modelId,
+				reasoning: modelRuntime.getModel(previous.provider, previous.modelId)?.reasoning,
 				thinkingLevel: thinking !== undefined && isThinkingLevel(thinking) ? thinking : undefined,
 			},
 			scopedModels,
@@ -76,5 +77,5 @@ export async function selectModel(
 		available,
 	);
 	if (selected.fallbackMessage) report(selected.fallbackMessage);
-	return { model: selected.model, thinkingLevel: selected.thinkingLevel, scopedModels };
+	return { model: selected.model, thinkingLevel: selected.model ? selected.thinkingLevel : undefined, scopedModels };
 }

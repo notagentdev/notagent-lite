@@ -543,7 +543,12 @@ export class SessionRuntime {
 			generation.model = model;
 			await this.persistThinking(
 				generation,
-				effectiveThinkingLevel(model, { explicit: thinking ?? generation.thinking }),
+				effectiveThinkingLevel(model, {
+					explicit: thinking,
+					session: previousModel && { model: previousModel, thinkingLevel: generation.thinking },
+					saved: generation.settings.getAllModelThinkingLevels(),
+					defaultLevel: generation.settings.getDefaultThinkingLevel(),
+				}),
 			);
 			if (options?.persist) {
 				generation.settings.setDefaultProvider(model.provider);

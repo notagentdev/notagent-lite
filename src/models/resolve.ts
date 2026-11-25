@@ -375,7 +375,7 @@ export function cycleModel(
 interface InitialSelection {
 	explicit?: ScopedModel;
 	explicitThinking?: ThinkingLevel;
-	session?: { provider: string; modelId: string; thinkingLevel?: ThinkingLevel };
+	session?: { provider: string; modelId: string; reasoning?: boolean; thinkingLevel?: ThinkingLevel };
 	scopedModels?: readonly ScopedModel[];
 	defaultProvider?: string;
 	defaultModelId?: string;
@@ -385,12 +385,12 @@ interface InitialSelection {
 
 export function selectInitialModel(options: InitialSelection, available: readonly ChatModel[]): InitialModelResult {
 	const scope = options.scopedModels ?? [];
+	const previous = options.session;
 	const saved = available.find(
 		(model) => model.provider === options.defaultProvider && model.id === options.defaultModelId,
 	);
 	const session =
-		options.session &&
-		available.find((model) => model.provider === options.session?.provider && model.id === options.session?.modelId);
+		previous && available.find((model) => model.provider === previous.provider && model.id === previous.modelId);
 	const scoped = options.session
 		? undefined
 		: (scope.find(({ model }) => saved && modelsAreEqual(model, saved)) ?? scope[0]);
@@ -406,9 +406,15 @@ export function selectInitialModel(options: InitialSelection, available: readonl
 	return {
 		model,
 		thinkingLevel: effectiveThinkingLevel(model, {
-			explicit: options.explicitThinking,
-			selected: selected?.thinkingLevel,
-			session: options.session?.thinkingLevel,
+			explicit: options.explicitThinking ?? selected?.thinkingLevel,
+			session: previous && {
+				model: {
+					provider: previous.provider,
+					id: previous.modelId,
+					reasoning: session?.reasoning ?? previous.reasoning,
+				},
+				thinkingLevel: previous.thinkingLevel,
+			},
 			saved: options.modelThinkingLevels,
 			defaultLevel: options.defaultThinkingLevel,
 		}),
