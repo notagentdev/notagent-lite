@@ -520,10 +520,13 @@ const md = new Markdown(
   1,              // paddingX
   1,              // paddingY
   theme,          // MarkdownTheme
-  defaultStyle    // optional DefaultTextStyle
+  defaultStyle,   // optional DefaultTextStyle
+  { tableFallback: "records" } // optional MarkdownOptions
 );
 md.setText("Updated markdown");
 ```
+
+Set `MarkdownOptions.tableFallback` to `"records"` to render cramped tables as one record per row, with bold column labels and a `─` rule spanning the available content width between records. When at least 12 value cells fit beside the labels, the values start on the same line after the aligned labels and a two-cell gap. At narrower widths, values wrap beneath their labels with up to two cells of indentation, leaving at least one cell for the value. The default uses box tables and falls back to raw Markdown when the box cannot fit.
 
 **Features:**
 - Headings, bold, italic, code blocks, lists, links, blockquotes

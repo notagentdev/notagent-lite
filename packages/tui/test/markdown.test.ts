@@ -403,6 +403,115 @@ describe("Markdown component", () => {
 	});
 
 	describe("Tables", () => {
+		describe("Record fallback", () => {
+			function records(source: string): Markdown {
+				return new Markdown(source, 0, 0, defaultMarkdownTheme, undefined, { tableFallback: "records" });
+			}
+
+			function frame(markdown: Markdown, width: number): string[] {
+				const lines = markdown.render(width);
+				assert.ok(lines.every((line) => visibleWidth(line) === width));
+				return lines.map((line) => stripAnsi(line).trimEnd());
+			}
+
+			it("switches to records one cell below the minimum box width", () => {
+				const markdown = records("| A | B |\n| --- | --- |\n| 1 | 2 |");
+				assert.deepEqual(frame(markdown, 9), ["┌───┬───┐", "│ A │ B │", "├───┼───┤", "│ 1 │ 2 │", "└───┴───┘"]);
+				assert.deepEqual(frame(markdown, 8), ["A", "  1", "B", "  2"]);
+			});
+
+			it("aligns labels when at least twelve value cells fit and stacks them one cell narrower", () => {
+				const markdown = records(`| Key | ID |
+| --- | --- |
+| alpha beta | abcdefghijklmnopqrst |
+| tiny | zyxwvutsrqponmlkjihg |`);
+				assert.deepEqual(frame(markdown, 17), [
+					"Key  alpha beta",
+					"ID   abcdefghijkl",
+					"     mnopqrst",
+					"─────────────────",
+					"Key  tiny",
+					"ID   zyxwvutsrqpo",
+					"     nmlkjihg",
+				]);
+				assert.deepEqual(frame(markdown, 16), [
+					"Key",
+					"  alpha beta",
+					"ID",
+					"  abcdefghijklmn",
+					"  opqrst",
+					"────────────────",
+					"Key",
+					"  tiny",
+					"ID",
+					"  zyxwvutsrqponm",
+					"  lkjihg",
+				]);
+			});
+
+			it("switches a single-column table when a word wraps to a third box row", () => {
+				const markdown = records("| ID |\n| --- |\n| abcdefghi |");
+				assert.deepEqual(frame(markdown, 9), [
+					"┌───────┐",
+					"│ ID    │",
+					"├───────┤",
+					"│ abcde │",
+					"│ fghi  │",
+					"└───────┘",
+				]);
+				assert.deepEqual(frame(markdown, 8), ["ID", "  abcdef", "  ghi"]);
+			});
+
+			it("requires enough affected rows before switching a box that fits", () => {
+				const header = "| H |\n| --- |\n";
+				const short = "| ok |\n";
+				const affected = "| abcdefghi |\n";
+				assert.match(records(header + short.repeat(5) + affected.repeat(2)).render(8)[0], /^┌/);
+				assert.equal(frame(records(header + short.repeat(4) + affected.repeat(3)), 8)[0], "H");
+			});
+
+			it("switches for two four-line cells or a narrow seven-line cell", () => {
+				const fourLines = "aa bb cc dd";
+				const sevenLines = "aa bb cc dd ee ff gg";
+				const source = (left: string, right: string) => `| A | B |\n| --- | --- |\n| ${left} | ${right} |`;
+				assert.match(records(source(fourLines, "ok")).render(11)[0], /^┌/);
+				assert.equal(frame(records(source(fourLines, fourLines)), 11)[0], "A");
+				assert.equal(frame(records(source(sevenLines, "ok")), 11)[0], "A");
+			});
+
+			it("styles labels and preserves inline markdown across wrapped values", () => {
+				const markdown = records("| *Name* | ID |\n| --- | --- |\n| `abcdefghij` | ~~old~~ |");
+				const lines = markdown.render(8).map((line) => line.trimEnd());
+				assert.deepEqual(frame(markdown, 8), ["Name", "  abcdef", "  ghij", "ID", "  old"]);
+				assert.equal(lines[0], chalk.bold(chalk.italic("Name")));
+				assert.ok(lines[1].startsWith("  \x1b[33mabcdef"));
+				assert.equal(lines[2], "  " + chalk.yellow("ghij"));
+				assert.equal(lines[3], chalk.bold("ID"));
+				assert.equal(lines[4], "  " + chalk.strikethrough("old"));
+			});
+
+			it("keeps empty cells in stacked and aligned records", () => {
+				const markdown = records("| A | B |\n| --- | --- |\n| abcdefghijklmnop | |");
+				assert.deepEqual(frame(markdown, 8), ["A", "  abcdef", "  ghijkl", "  mnop", "B", ""]);
+				assert.deepEqual(frame(markdown, 15), ["A  abcdefghijkl", "   mnop", "B"]);
+			});
+
+			it("wraps wide graphemes in both labels and values down to one terminal cell", () => {
+				const markdown = records("| 界👩‍💻 |\n| --- |\n| 👩‍💻界x |\n| y |");
+				assert.deepEqual(frame(markdown, 3), ["界", "👩‍💻", "  �", "  �", "  x", "───", "界", "👩‍💻", "  y"]);
+				assert.deepEqual(frame(markdown, 2), ["界", "👩‍💻", " �", " �", " x", "──", "界", "👩‍💻", " y"]);
+				assert.deepEqual(frame(markdown, 1), ["�", "�", "�", "�", "x", "─", "�", "�", "y"]);
+			});
+
+			it("keeps the default box layout and raw fallback when record mode is omitted", () => {
+				const source = "| ID |\n| --- |\n| abcdefghi |";
+				const markdown = new Markdown(source, 0, 0, defaultMarkdownTheme);
+				assert.match(markdown.render(8)[0], /^┌/);
+				assert.deepEqual(frame(markdown, 4), ["| ID", "|", "|", "---", "|", "|", "abcd", "efgh", "i |"]);
+				assert.deepEqual(frame(records("| ID |\n| --- |"), 4), ["| ID", "|", "|", "---", "|"]);
+			});
+		});
+
 		it("should render simple table", () => {
 			const markdown = new Markdown(
 				`| Name | Age |

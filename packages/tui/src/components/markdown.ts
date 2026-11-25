@@ -294,6 +294,8 @@ export interface MarkdownOptions {
 	transform?: (markdown: string, availableWidth: number) => string;
 	/** Render supported LaTeX math expressions as Unicode text (default: true). */
 	renderLatex?: boolean;
+	/** Render cramped tables as records. */
+	tableFallback?: "records";
 }
 
 interface InlineStyleContext {
@@ -676,9 +678,12 @@ export class Markdown implements Component {
 			}
 
 			case "table": {
-				const tableLines = this.renderTable(token as Tokens.Table, width, nextTokenType, styleContext);
-				lines.push(...tableLines);
-				break;
+				const table = token as Tokens.Table;
+				const tableLines = this.renderTable(table, width, styleContext);
+				if (table.header.length > 0 && nextTokenType && nextTokenType !== "space") {
+					tableLines.push("");
+				}
+				return tableLines;
 			}
 
 			case "blockquote": {
@@ -991,16 +996,84 @@ export class Markdown implements Component {
 		});
 	}
 
+	private tableShouldRenderRecords(
+		rows: Tokens.TableCell[][],
+		columnWidths: number[],
+		styleContext?: InlineStyleContext,
+	): boolean {
+		const threshold = rows.length === 1 ? 1 : Math.max(2, Math.ceil(rows.length / 3));
+		let affectedRows = 0;
+		for (const row of rows) {
+			let crampedCells = 0;
+			for (let column = 0; column < Math.min(row.length, columnWidths.length); column++) {
+				const text = this.renderInlineTokens(row[column].tokens, styleContext);
+				const width = columnWidths[column];
+				const height = wrapTextWithAnsi(text, width).length;
+				if (height >= 4) {
+					crampedCells++;
+				}
+				if (
+					crampedCells >= 2 ||
+					(width < 12 && height >= 7) ||
+					(height >= 3 && this.getLongestWordWidth(text) > width)
+				) {
+					affectedRows++;
+					break;
+				}
+			}
+			if (affectedRows >= threshold) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private renderTableRecords(
+		{ header, rows }: Tokens.Table,
+		availableWidth: number,
+		styleContext?: InlineStyleContext,
+	): string[] {
+		const labels = header.map((cell) => {
+			const text = this.renderInlineTokens(cell.tokens, styleContext);
+			return { text, width: visibleWidth(text) };
+		});
+		const labelWidth = labels.reduce((width, label) => Math.max(width, label.width), 0);
+		const aligned = labelWidth + 2 + 12 <= availableWidth;
+		const valueIndent = " ".repeat(aligned ? labelWidth + 2 : Math.min(2, availableWidth - 1));
+		const valueWidth = availableWidth - valueIndent.length;
+		const labelLines = labels.map(({ text, width }) =>
+			aligned
+				? [this.theme.bold(text + " ".repeat(labelWidth - width)) + "  "]
+				: this.wrapCellText(this.theme.bold(text), availableWidth, styleContext?.stylePrefix),
+		);
+
+		const lines: string[] = [];
+		for (const [rowIndex, row] of rows.entries()) {
+			if (rowIndex > 0) {
+				lines.push("─".repeat(availableWidth));
+			}
+			for (const [column, label] of labelLines.entries()) {
+				const value = this.renderInlineTokens(row[column]?.tokens ?? [], styleContext);
+				const valueLines = this.wrapCellText(value, valueWidth, styleContext?.stylePrefix);
+				if (!aligned) {
+					for (const line of label) {
+						lines.push(line);
+					}
+				}
+				for (const [lineIndex, line] of valueLines.entries()) {
+					const prefix = aligned && lineIndex === 0 ? label[0] : valueIndent;
+					lines.push(prefix + line);
+				}
+			}
+		}
+		return lines;
+	}
+
 	/**
 	 * Render a table with width-aware cell wrapping.
 	 * Cells that don't fit are wrapped to multiple lines.
 	 */
-	private renderTable(
-		token: Tokens.Table,
-		availableWidth: number,
-		nextTokenType?: string,
-		styleContext?: InlineStyleContext,
-	): string[] {
+	private renderTable(token: Tokens.Table, availableWidth: number, styleContext?: InlineStyleContext): string[] {
 		const lines: string[] = [];
 		const numCols = token.header.length;
 
@@ -1012,13 +1085,12 @@ export class Markdown implements Component {
 		// = 2 + (n-1) * 3 + 2 = 3n + 1
 		const borderOverhead = 3 * numCols + 1;
 		const availableForCells = availableWidth - borderOverhead;
+		const useRecords = this.options.tableFallback === "records";
 		if (availableForCells < numCols) {
-			// Too narrow to render a stable table. Fall back to raw markdown.
-			const fallbackLines = token.raw ? wrapTextWithAnsi(token.raw, availableWidth) : [];
-			if (nextTokenType && nextTokenType !== "space") {
-				fallbackLines.push("");
+			if (useRecords && token.rows.length > 0) {
+				return this.renderTableRecords(token, availableWidth, styleContext);
 			}
-			return fallbackLines;
+			return token.raw ? wrapTextWithAnsi(token.raw, availableWidth) : [];
 		}
 
 		const maxUnbrokenWordWidth = 30;
@@ -1112,6 +1184,10 @@ export class Markdown implements Component {
 			}
 		}
 
+		if (useRecords && this.tableShouldRenderRecords(token.rows, columnWidths, styleContext)) {
+			return this.renderTableRecords(token, availableWidth, styleContext);
+		}
+
 		// Render top border
 		const topBorderCells = columnWidths.map((w) => "─".repeat(w));
 		lines.push(`┌─${topBorderCells.join("─┬─")}─┐`);
@@ -1163,9 +1239,6 @@ export class Markdown implements Component {
 		const bottomBorderCells = columnWidths.map((w) => "─".repeat(w));
 		lines.push(`└─${bottomBorderCells.join("─┴─")}─┘`);
 
-		if (nextTokenType && nextTokenType !== "space") {
-			lines.push(""); // Add spacing after table
-		}
 		return lines;
 	}
 }
