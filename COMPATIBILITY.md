@@ -13,6 +13,19 @@ example needs to handle an unavailable `custom<T>()` result before reading its f
 notagent-lite adds ClinePass (`cline-pass`) to the pi 1.6.0 provider catalog. It uses the
 OpenAI chat-completions API and authenticates with `CLINE_API_KEY` or a key saved through `/login`.
 
+## Session transcripts
+
+V3 session journals store pi-compatible `message` entries with role `system`, named `sections`,
+`toolsAdded` and `toolsRemoved`. A null section removes its name. Compactions carry the consolidated
+`systemMessage` snapshot in pi's checkpoint format. Older journals keep their original prefix and
+receive their first declaration before the next pending input, at the current end of the transcript.
+The provider adapter handles the resulting transcript without a leading system message. Legacy pi
+entries with omitted or null system content are read as empty text.
+
+Plain print emits the assistant response. JSON and RPC carry system messages in the normal message
+lifecycle events, and RPC includes them in `get_messages`. The interactive transcript omits system
+rows and the tree shows them under its all-entries filter.
+
 ## Package exports
 
 | Export | Compatibility |

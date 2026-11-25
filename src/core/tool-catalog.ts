@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import type { Tool } from "@earendil-works/pi-ai";
+import { type Tool, toToolDeclaration } from "@earendil-works/pi-ai";
 import type { ExecutableTool } from "../agent/index.ts";
 import {
 	type ExtensionRunner,
@@ -50,13 +50,15 @@ export class ToolCatalog {
 	private entries = new Map<string, CatalogEntry>();
 	private requested: Set<string>;
 	private initialized = false;
+	private readonly initialActive: string[];
+	private readonly restoredPending = new Set<string>();
 	// Explicit discovery and namespace snapshots retain declared metadata through disconnects.
 	private readonly discoveryDeclarations = new Map<string, CatalogEntry>();
 	declarations: Tool[] = [];
 	active: string[] = [];
 	callable: AgentTool[] = [];
 	hidden: string[] = [];
-	private hiddenNames = new Set<string>();
+	hiddenNames: ReadonlySet<string> = new Set();
 	snippets: Record<string, string> = {};
 	guidelines: Record<string, string[]> = {};
 	private callableByName = new Map<string, AgentTool>();
@@ -92,6 +94,7 @@ export class ToolCatalog {
 		this.custom = (options.tools ?? []).map(builtIn);
 		this.requested = new Set(options.active ?? [...getDefaultToolNames(backend), options.fold.name]);
 		this.refresh();
+		this.initialActive = this.requestedTools;
 	}
 
 	get requestedTools(): string[] {
@@ -139,6 +142,12 @@ export class ToolCatalog {
 			this.initialized = true;
 		}
 		this.entries = entries;
+		for (const name of this.restoredPending) {
+			const definition = this.getDefinition(name);
+			if (!definition) continue;
+			this.restoredPending.delete(name);
+			if (definition.exposure !== "hidden") this.requested.add(name);
+		}
 		this.prepare();
 	}
 
@@ -158,6 +167,20 @@ export class ToolCatalog {
 		}
 		this.prepare();
 		return true;
+	}
+
+	restoreActive(recorded: string[], mentioned: ReadonlySet<string>): void {
+		this.restoredPending.clear();
+		for (const name of recorded)
+			if (!this.entries.has(name) && name !== this.fold.definition.name) this.restoredPending.add(name);
+		const builtIns = new Set(this.builtIns.map(({ definition }) => definition.name));
+		builtIns.add(this.fold.definition.name);
+		const added = this.initialActive.filter((name) => !builtIns.has(name) && !mentioned.has(name));
+		this.setActive([...recorded, ...added]);
+	}
+
+	finishRestoration(): void {
+		this.restoredPending.clear();
 	}
 
 	getAll(): ToolInfo[] {
@@ -230,10 +253,8 @@ export class ToolCatalog {
 		}
 		this.hiddenNames = hidden;
 		this.hidden = [...hidden];
-		this.declarations = declared.flatMap(({ tool: { name, description, parameters, constrainedSampling } }) =>
-			hidden.has(name)
-				? []
-				: [{ name, description: descriptions.get(name) ?? description, parameters, constrainedSampling }],
+		this.declarations = declared.map(({ tool }) =>
+			toToolDeclaration({ ...tool, description: descriptions.get(tool.name) ?? tool.description }),
 		);
 		this.snippets = Object.fromEntries(
 			declared.map(({ registration: { definition } }) => [definition.name, definition.promptSnippet ?? ""]),

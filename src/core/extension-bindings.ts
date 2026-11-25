@@ -74,7 +74,7 @@ export function bindExtensionActions(runtime: SessionRuntime, generation: Genera
 		hasPendingMessages: () => generation.queue.pendingCount > 0,
 		shutdown: guarded(() => runtime.requestShutdown()),
 		getContextUsage: () => runtime.getContextUsage(),
-		getSystemPrompt: () => String(generation.requestSystem.content),
+		getSystemPrompt: () => generation.requestSystemPrompt,
 		getSystemPromptOptions: () => structuredClone(generation.systemOptions),
 		compact: guarded((options) => {
 			generation.detach(

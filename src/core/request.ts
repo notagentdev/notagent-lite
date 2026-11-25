@@ -1,8 +1,13 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { Context, Message, Model, SystemMessage, Tool } from "@earendil-works/pi-ai";
+import {
+	type Context,
+	getCurrentSystemMessage,
+	type Message,
+	type Model,
+	type SystemMessage,
+} from "@earendil-works/pi-ai";
 import { pinFoldFrontier } from "../fold/index.ts";
 import type { StreamOptions } from "../models/index.ts";
-import { type BuildSystemPromptOptions, buildSystemPrompt } from "../resources/index.ts";
 import type { BashExecutionMessage } from "../session/index.ts";
 import type { Generation } from "./generation.ts";
 import { awaitPolicy } from "./policy.ts";
@@ -59,27 +64,38 @@ export function convertToLlm(messages: readonly AgentMessage[]): Message[] {
 	});
 }
 
-export function systemMessage(content: string, tools: readonly Tool[]): SystemMessage {
-	return { role: "system", content, toolsAdded: [...tools], timestamp: 0 };
-}
-
 export function isContextMessage(message: AgentMessage): boolean {
 	return message.role !== "assistant" || (message.stopReason !== "error" && message.stopReason !== "aborted");
 }
 
-export function requestTranscript(
-	system: SystemMessage,
-	messages: readonly AgentMessage[],
-	replaceSystem = false,
-): AgentMessage[] {
-	return [
-		system,
-		...messages.filter((message) => (!replaceSystem || message.role !== "system") && isContextMessage(message)),
-	];
+export function projectSystemMessage(message: SystemMessage, hidden: ReadonlySet<string>): SystemMessage {
+	if (hidden.size === 0 || (!message.toolsAdded && !message.toolsRemoved)) return message;
+	const { toolsAdded, toolsRemoved, ...rest } = message;
+	const added = toolsAdded?.filter(({ name }) => !hidden.has(name)) ?? [];
+	const removed = toolsRemoved?.filter(({ name }) => !hidden.has(name)) ?? [];
+	return {
+		...rest,
+		...(added.length ? { toolsAdded: added } : {}),
+		...(removed.length ? { toolsRemoved: removed } : {}),
+	};
 }
 
-export function prepareSystem(options: BuildSystemPromptOptions, tools: readonly Tool[]): SystemMessage {
-	return systemMessage(buildSystemPrompt(options), tools);
+export function projectRequestSystem(
+	messages: readonly AgentMessage[],
+	hidden: ReadonlySet<string>,
+	forced?: string,
+): readonly AgentMessage[] {
+	if (forced !== undefined) {
+		const system = getCurrentSystemMessage(messages);
+		const head = projectSystemMessage(
+			{ role: "system", content: forced, toolsAdded: system?.toolsAdded, timestamp: system?.timestamp ?? Date.now() },
+			hidden,
+		);
+		return [head, ...messages.filter(({ role }) => role !== "system")];
+	}
+	return hidden.size
+		? messages.map((message) => (message.role === "system" ? projectSystemMessage(message, hidden) : message))
+		: messages;
 }
 
 export function streamRequest(

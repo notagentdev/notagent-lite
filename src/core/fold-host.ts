@@ -1,8 +1,6 @@
-import { estimateRequestTokens } from "../compaction/index.ts";
 import { type ContextFoldHost, contextTokensSinceUsage, FOLD_REMINDER_TYPE, reminder } from "../fold/index.ts";
-import { estimateContextTokens } from "../session/index.ts";
+import { estimateTokens } from "../session/index.ts";
 import type { Generation } from "./generation.ts";
-import { requestTranscript } from "./request.ts";
 
 export function foldHost(generation: Generation): ContextFoldHost {
 	return {
@@ -24,24 +22,24 @@ export function foldHost(generation: Generation): ContextFoldHost {
 	};
 }
 
-export function measureContext(generation: Generation, system = generation.system): number {
-	const projected = generation.project();
-	const messages = requestTranscript(system, projected.messages, generation.runSystem !== undefined);
-	const estimate = estimateContextTokens(messages);
-	if (estimate.lastUsageIndex === null) return estimateRequestTokens({ messages });
-	if (!generation.folding) return estimate.tokens;
-	const anchor = messages[estimate.lastUsageIndex];
-	if (anchor?.role !== "assistant") return estimate.tokens;
-	const id =
-		generation.messageIds.get(anchor) ??
-		projected.entries.findLast(({ messages }) => messages.includes(anchor))?.sourceEntry.id;
-	const corrected = id ? contextTokensSinceUsage(generation.foldAnalysis(), id, anchor.usage) : undefined;
-	return corrected ?? estimateRequestTokens({ messages });
+export function measureContext(generation: Generation): number {
+	const view = generation.requestView();
+	const forced = generation.forcedHead();
+	if (forced) return view.conversationTokens + estimateTokens(forced);
+	const { anchor, tokens } = view;
+	if (!anchor || generation.catalog.hiddenNames.size) return tokens;
+	if (!generation.folding) return anchor.tokens + tokens - anchor.through;
+	return contextTokensSinceUsage(generation.foldAnalysis(), anchor.id, anchor.message.usage) ?? tokens;
 }
 
-export async function applyReminder(generation: Generation, contextWindow: number, signal: AbortSignal) {
+export async function applyReminder(
+	generation: Generation,
+	contextWindow: number,
+	signal: AbortSignal,
+	tokens?: number,
+) {
 	if (!generation.folding) return false;
-	const text = reminder(generation.foldAnalysis(), measureContext(generation), contextWindow);
+	const text = reminder(generation.foldAnalysis(), tokens ?? measureContext(generation), contextWindow);
 	if (text)
 		await generation.commit(
 			{

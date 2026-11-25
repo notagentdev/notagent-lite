@@ -1,7 +1,7 @@
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
 import { afterEach, expect, it, vi } from "vitest";
 import { createCodemodeExtension, createToolSearchExtension } from "../../src/codemode/index.ts";
 import { getAgentPaths } from "../../src/config/index.ts";
@@ -66,7 +66,7 @@ it("serializes identical provider tools and system prompt after late startup, ca
 				if (!Array.isArray(payload.messages)) throw new Error("Expected provider messages");
 				const systemMessages = payload.messages.filter((message) => message.role === "system");
 				declarations.push(JSON.stringify(systemMessages.flatMap((message) => message.toolsAdded ?? [])));
-				system.push(JSON.stringify(systemMessages.map((message) => message.content)));
+				system.push(getCurrentSystemPrompt(payload.messages));
 				payloads.push(structuredClone(payload.messages));
 			},
 		},
@@ -94,7 +94,6 @@ it("serializes identical provider tools and system prompt after late startup, ca
 		expect(declarations).toHaveLength(6);
 		expect(new Set(declarations)).toEqual(new Set([initial]));
 		expect(new Set(system)).toEqual(new Set([system[0]]));
-		expect(payloads.at(-1)?.map(text).join("\n")).toContain("mcp");
 		expect(payloads.at(-1)?.map(text).join("\n")).toContain("is no longer available");
 		expect(api?.getAllTools().some(({ name }) => name === "mcp__late__late_arrival")).toBe(false);
 	} finally {

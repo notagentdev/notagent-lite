@@ -321,6 +321,16 @@ function migrateRecord(value: unknown, version: number, index: number, ids: stri
 	return value;
 }
 
+function normalizeSystemContent(value: unknown): unknown {
+	if (!isRecord(value)) return value;
+	const key = value.type === "message" ? "message" : value.type === "compaction" ? "systemMessage" : undefined;
+	if (key === undefined) return value;
+	const message = value[key];
+	return isRecord(message) && message.role === "system" && message.content == null
+		? { ...value, [key]: { ...message, content: "" } }
+		: value;
+}
+
 export function decodeSession(content: string): { tree: SessionTree; migrated: boolean } {
 	const lines = content.split("\n");
 	if (lines.at(-1) === "") lines.pop();
@@ -329,7 +339,7 @@ export function decodeSession(content: string): { tree: SessionTree; migrated: b
 	// Stable even when the same v1 journal is loaded in independent processes.
 	const ids = version === 1 ? lines.map((line, index) => (index + 1).toString(16).padStart(8, "0")) : [];
 	const entries = lines.map((line, index) => {
-		const value = migrateRecord(jsonLine(line, index + 2), version, index, ids);
+		const value = normalizeSystemContent(migrateRecord(jsonLine(line, index + 2), version, index, ids));
 		validateEntry(value, index + 2);
 		return { ...value, timestamp: normalizeTimestamp(value.timestamp) ?? value.timestamp };
 	});

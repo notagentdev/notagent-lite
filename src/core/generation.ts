@@ -1,19 +1,33 @@
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { Model, SystemMessage } from "@earendil-works/pi-ai";
+import {
+	contentText,
+	getCurrentSystemMessage,
+	getToolStateChanges,
+	type Model,
+	type SystemMessage,
+} from "@earendil-works/pi-ai";
 import { InputQueue } from "../agent/index.ts";
 import type { SettingsManagerContract } from "../config/index.ts";
 import { createExtensionRuntime, ExtensionRunner } from "../extensions/index.ts";
-import { createContextFoldToolDefinition, FOLD_ENTRY_TYPE } from "../fold/index.ts";
+import { createContextFoldToolDefinition } from "../fold/index.ts";
 import { HookDispatcher, type HookEvent, type HookInvocation } from "../hooks/index.ts";
 import { effectiveThinkingLevel, isThinkingLevel, ModelRegistry } from "../models/index.ts";
-import type { BuildSystemPromptOptions, ResourceExtensionPaths, ResourceLoader } from "../resources/index.ts";
+import {
+	type BuildSystemPromptOptions,
+	buildSystemPrompt,
+	buildSystemPromptSections,
+	diffSystemPromptSections,
+	type ResourceExtensionPaths,
+	type ResourceLoader,
+} from "../resources/index.ts";
 import type { SessionManager } from "../session/index.ts";
 import type { CreateSessionRuntimeOptions, SessionDependencies } from "./create.ts";
 import type { RuntimeEvent, SessionEvents } from "./events.ts";
 import { foldHost } from "./fold-host.ts";
 import { SessionFoldIndex } from "./fold-index.ts";
 import { awaitPolicy } from "./policy.ts";
-import { prepareSystem } from "./request.ts";
+import { projectSystemMessage } from "./request.ts";
+import { RequestProjection } from "./request-projection.ts";
 import type { RuntimeState } from "./state.ts";
 import { ToolCatalog } from "./tool-catalog.ts";
 import { ToolWork } from "./tool-execution.ts";
@@ -52,11 +66,10 @@ export class Generation {
 	readonly nextTurn: AgentMessage[] = [];
 	readonly hooks?: HookDispatcher;
 	private readonly foldIndex: SessionFoldIndex;
+	private readonly requestProjection = new RequestProjection();
 	model?: Model<string>;
 	thinking: ThinkingLevel = "off";
-	runSystem?: SystemMessage;
 	runSystemOptions?: BuildSystemPromptOptions;
-	private prompt: SystemMessage;
 	private promptOptions: BuildSystemPromptOptions;
 	turnNumber = 0;
 	acceptActions = false;
@@ -118,7 +131,7 @@ export class Generation {
 			folding: this.folding,
 		});
 		this.promptOptions = this.buildSystemOptions();
-		this.prompt = prepareSystem(this.promptOptions, this.inventory.declarations);
+		if (options.activeTools === undefined) this.restoreTools();
 		this.restoreSelection();
 		this.requestOptionProvider = options.model?.provider ?? this.model?.provider;
 	}
@@ -128,14 +141,76 @@ export class Generation {
 		return this.inventory;
 	}
 
-	get system(): SystemMessage {
-		this.refreshTools();
-		return this.prompt;
+	get requestSystemOptions(): BuildSystemPromptOptions {
+		const base = this.systemOptions;
+		const run = this.runSystemOptions;
+		if (!run) return base;
+		return {
+			...run,
+			selectedTools: base.selectedTools,
+			hiddenTools: base.hiddenTools,
+			toolSnippets: { ...base.toolSnippets, ...run.toolSnippets },
+			toolGuidelines: { ...base.toolGuidelines, ...run.toolGuidelines },
+		};
 	}
 
-	get requestSystem(): SystemMessage {
-		this.refreshTools();
-		return this.runSystem ?? this.prompt;
+	systemSnapshot(): SystemMessage {
+		const prior = getCurrentSystemMessage(this.session.getProjectionView().messages);
+		const options = this.requestSystemOptions;
+		return {
+			role: "system",
+			content: prior ? contentText(prior.content) : "",
+			sections: buildSystemPromptSections(options),
+			...(this.inventory.declarations.length ? { toolsAdded: this.inventory.declarations } : {}),
+			timestamp: prior?.timestamp ?? 0,
+		};
+	}
+
+	checkpointSystem(): SystemMessage {
+		const system = this.systemSnapshot();
+		const forced = this.runSystemOptions?.forceSystemPrompt;
+		const { sections, ...header } = system;
+		return projectSystemMessage(
+			forced === undefined ? system : { ...header, content: forced },
+			this.catalog.hiddenNames,
+		);
+	}
+
+	get requestSystemPrompt(): string {
+		return buildSystemPrompt(this.requestSystemOptions);
+	}
+
+	requestView() {
+		return this.requestProjection.update(this.project(), this.catalog.hiddenNames);
+	}
+
+	forcedHead(): SystemMessage | undefined {
+		const forced = this.runSystemOptions?.forceSystemPrompt;
+		if (forced === undefined) return undefined;
+		const hidden = this.catalog.hiddenNames;
+		const { tools, timestamp } = this.session.getSystemState();
+		const toolsAdded = [...tools.values()].filter(({ name }) => !hidden.has(name));
+		return {
+			role: "system",
+			content: forced,
+			...(toolsAdded.length ? { toolsAdded } : {}),
+			timestamp: timestamp ?? Date.now(),
+		};
+	}
+
+	promptPatch(): SystemMessage | undefined {
+		const { sections, tools } = this.session.getSystemState();
+		const patch = diffSystemPromptSections(sections, buildSystemPromptSections(this.requestSystemOptions));
+		const { toolsAdded, toolsRemoved } = getToolStateChanges([...tools.values()], this.inventory.declarations);
+		if (!patch && !toolsAdded.length && !toolsRemoved.length) return undefined;
+		return {
+			role: "system",
+			content: "",
+			...(patch ? { sections: patch } : {}),
+			...(toolsAdded.length ? { toolsAdded } : {}),
+			...(toolsRemoved.length ? { toolsRemoved } : {}),
+			timestamp: Date.now(),
+		};
 	}
 
 	get systemOptions(): BuildSystemPromptOptions {
@@ -143,8 +218,9 @@ export class Generation {
 		return this.promptOptions;
 	}
 
-	prepareModelRequests(signal: AbortSignal): Promise<void> {
-		return awaitPolicy(() => this.extensions.prepareModelRequests(), signal);
+	async prepareModelRequests(signal: AbortSignal): Promise<void> {
+		await awaitPolicy(() => this.extensions.prepareModelRequests(), signal);
+		this.catalog.finishRestoration();
 	}
 
 	markToolsDirty(): void {
@@ -189,6 +265,23 @@ export class Generation {
 		});
 	}
 
+	restoreTools(): void {
+		const state = this.session.getSystemState();
+		if (state.timestamp === undefined) return;
+		const history = this.session
+			.getBranch()
+			.flatMap((entry) => (entry.type === "message" && entry.message.role === "system" ? [entry.message] : []));
+		const mentioned = new Set(
+			history.flatMap((message) =>
+				[...(message.toolsAdded ?? []), ...(message.toolsRemoved ?? [])].map(({ name }) => name),
+			),
+		);
+		// Tools registered since the recorded loadout keep their default activation.
+		const catalog = this.catalog;
+		catalog.restoreActive([...state.tools.keys()], mentioned);
+		this.rebuildSystem();
+	}
+
 	restoreSelection(): void {
 		const branch = this.session.getBranch();
 		const selection = branch.findLast((entry) => entry.type === "model_change");
@@ -230,23 +323,13 @@ export class Generation {
 		this.foldingEnabled = enabled;
 		this.inventory.setFolding(enabled);
 		this.rebuildSystem();
-		const previous = this.runSystemOptions;
-		if (!previous) return;
-		const tool = FOLD_ENTRY_TYPE;
-		const selectedTools = (previous.selectedTools ?? []).filter((name) => name !== tool);
-		if (this.promptOptions.selectedTools?.includes(tool)) selectedTools.push(tool);
-		this.runSystem = prepareSystem(
-			{
-				...previous,
-				selectedTools,
-				toolSnippets: { ...previous.toolSnippets, [tool]: this.promptOptions.toolSnippets?.[tool] ?? "" },
-				toolGuidelines: { ...previous.toolGuidelines, [tool]: this.promptOptions.toolGuidelines?.[tool] ?? [] },
-			},
-			this.inventory.declarations,
-		);
 	}
 
 	foldAnalysis() {
+		this.foldIndex.setSystemProjection(
+			this.catalog.hiddenNames,
+			this.runSystemOptions?.forceSystemPrompt !== undefined,
+		);
 		return this.foldIndex.analysis();
 	}
 
@@ -274,9 +357,6 @@ export class Generation {
 
 	rebuildSystem(): void {
 		this.promptOptions = this.buildSystemOptions();
-		this.prompt = prepareSystem(this.promptOptions, this.inventory.declarations);
-		// A per-run prompt override must still pick up explicit tool selection changes.
-		if (this.runSystem) this.runSystem = { ...this.runSystem, toolsAdded: this.prompt.toolsAdded };
 	}
 
 	queueInputs(items: readonly { kind: "steer" | "followUp"; message: AgentMessage }[]): QueueSnapshot {

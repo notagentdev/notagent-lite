@@ -15,6 +15,7 @@ import {
 	SessionManager,
 	SessionProjectionError,
 } from "../../src/session/index.ts";
+import { decodeSession } from "../../src/session/migrate.ts";
 import { assistant, call, epoch, message, result, timestamp, usage, user } from "./fixtures.ts";
 
 const system: SystemMessage = {
@@ -478,7 +479,13 @@ describe("token estimates", () => {
 		expect(estimateTokens(user("😀😀x"))).toBe(2);
 		expect(estimateTokens(call("x"))).toBe(Math.ceil(("read".length + '{"path":"a.txt"}'.length) / 4));
 		expect(estimateTokens({ ...system, sections: { gone: null, current: "new" } })).toBe(
-			Math.ceil(("Original opaque instructions".length + "new".length + JSON.stringify(system.toolsAdded).length) / 4),
+			Math.ceil(
+				("Original opaque instructions".length +
+					"new".length +
+					'Removed system prompt section "gone".'.length +
+					JSON.stringify(system.toolsAdded).length) /
+					4,
+			),
 		);
 		expect(calculateContextTokens({ ...usage, totalTokens: 0 })).toBe(58);
 		expect(calculateContextTokens({ ...usage, totalTokens: 42 })).toBe(42);
@@ -504,4 +511,27 @@ describe("token estimates", () => {
 			lastUsageIndex: null,
 		});
 	});
+});
+
+it("loads a pi system patch with omitted content and keeps its position in a legacy branch", () => {
+	const tree = decodeSession(
+		[
+			{ type: "session", version: 3, id: "legacy", cwd: process.cwd(), timestamp },
+			message("u", null, user("prior prompt")),
+			{
+				type: "message",
+				id: "s",
+				parentId: "u",
+				timestamp,
+				message: { role: "system", timestamp: epoch, sections: { fixture: "new" } },
+			},
+		]
+			.map((entry) => JSON.stringify(entry))
+			.join("\n"),
+	).tree;
+	const context = buildSessionProjection(tree.getEntries()).messages;
+	expect(context).toEqual([
+		user("prior prompt"),
+		{ role: "system", content: "", timestamp: epoch, sections: { fixture: "new" } },
+	]);
 });

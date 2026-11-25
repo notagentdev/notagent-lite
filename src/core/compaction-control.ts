@@ -70,16 +70,17 @@ export async function runCompaction(
 		})),
 	};
 	// The size the user sees in the footer: provider usage, system prompt and tools included.
-	const tokensBefore = measureContext(generation, generation.requestSystem);
-	const preparation = prepareCompaction(branch, settings, {
+	const tokensBefore = measureContext(generation);
+	const planned = prepareCompaction(branch, settings, {
 		projection,
 		foldedRanges: generation.foldReplacements(),
 		tokensBefore,
 	});
-	if (!preparation) {
+	if (!planned) {
 		if (reason === "manual") throw new CompactionUnavailableError(branch.at(-1)?.type === "compaction");
 		return undefined;
 	}
+	const preparation = { ...planned, systemMessage: generation.checkpointSystem() };
 	const signal = AbortSignal.any([parentSignal, controller.signal]);
 	generation.compaction = controller;
 	generation.machine.move("compacting");
@@ -137,6 +138,8 @@ export async function runCompaction(
 				summarized.tokensBefore,
 				summarized.details,
 				fromExtension,
+				undefined,
+				generation.systemSnapshot(),
 			);
 			const entry = session.getEntry(id);
 			if (entry?.type !== "compaction") throw new Error("Missing committed checkpoint");

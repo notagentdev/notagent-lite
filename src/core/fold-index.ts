@@ -1,14 +1,11 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { FOLD_REMINDER_TYPE, FoldAnalysis, foldReplacements } from "../fold/index.ts";
 import type { SessionEntry, SessionManager, SessionProjection, SessionProjectionView } from "../session/index.ts";
+import { estimateTokens } from "../session/index.ts";
+import { projectSystemMessage } from "./request.ts";
 
 export function withoutContextFolding(messages: readonly AgentMessage[]): AgentMessage[] {
-	return messages.flatMap((message): AgentMessage[] => {
-		if (message.role === "custom" && message.customType === FOLD_REMINDER_TYPE) return [];
-		if (message.role === "system" && message.toolsAdded?.some(({ name }) => name === "context_fold"))
-			return [{ ...message, toolsAdded: message.toolsAdded.filter(({ name }) => name !== "context_fold") }];
-		return [message];
-	});
+	return messages.filter((message) => message.role !== "custom" || message.customType !== FOLD_REMINDER_TYPE);
 }
 
 type ProjectionOverlay = { raw: SessionProjectionView; processed: number; projection: SessionProjection };
@@ -30,6 +27,7 @@ export class SessionFoldIndex {
 	private readonly session: SessionManager;
 	private readonly index = new FoldAnalysis();
 	private leaf: string | null = null;
+	private hidden: ReadonlySet<string> = new Set();
 	private foldSet?: FoldAnalysis["folds"];
 	private lastFold?: FoldAnalysis["events"][number];
 	private currentReplacements: ReturnType<typeof foldReplacements> = [];
@@ -38,6 +36,17 @@ export class SessionFoldIndex {
 
 	constructor(session: SessionManager) {
 		this.session = session;
+	}
+
+	setSystemProjection(hidden: ReadonlySet<string>, forced: boolean): void {
+		this.index.setForcedSystem(forced);
+		if (
+			this.hidden === hidden ||
+			(this.hidden.size === hidden.size && [...hidden].every((name) => this.hidden.has(name)))
+		)
+			return;
+		this.hidden = hidden;
+		this.index.setSystemEstimator((message) => estimateTokens(projectSystemMessage(message, hidden)));
 	}
 
 	analysis(): FoldAnalysis {

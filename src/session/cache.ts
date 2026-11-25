@@ -1,11 +1,13 @@
 import { ToolPairing } from "./pairing.ts";
 import { applySessionSettings, sessionEntryToContextMessages } from "./projection.ts";
+import { SystemState } from "./system-state.ts";
 import { deepFreeze } from "./tree.ts";
 import type { SessionEntry, SessionProjection, SessionProjectionView } from "./types.ts";
 
 export class ProjectionCache {
 	private readonly projection: SessionProjection;
 	private readonly contextEntries: SessionEntry[];
+	readonly system = new SystemState();
 	private readonly pairing?: ToolPairing;
 
 	constructor(projection: SessionProjection, trackOverlayTools = false) {
@@ -13,7 +15,10 @@ export class ProjectionCache {
 		this.pairing = trackOverlayTools ? new ToolPairing() : undefined;
 		this.contextEntries = projection.entries.map(({ sourceEntry, messages }) => {
 			deepFreeze(messages);
-			for (const message of messages) this.pairing?.accept(message, sourceEntry.id);
+			for (const message of messages) {
+				if (message.role === "system") this.system.apply(message);
+				this.pairing?.accept(message, sourceEntry.id);
+			}
 			return sourceEntry;
 		});
 		projection.model = deepFreeze(projection.model);
@@ -21,7 +26,10 @@ export class ProjectionCache {
 
 	append(entry: SessionEntry): void {
 		const messages = deepFreeze(sessionEntryToContextMessages(entry));
-		for (const message of messages) this.pairing?.accept(message, entry.id, true);
+		for (const message of messages) {
+			if (message.role === "system") this.system.apply(message);
+			this.pairing?.accept(message, entry.id, true);
+		}
 		this.contextEntries.push(entry);
 		this.projection.entries.push({ sourceEntry: entry, messages });
 		this.projection.messages.push(...messages);

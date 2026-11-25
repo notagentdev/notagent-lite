@@ -82,6 +82,10 @@ export class TranscriptFeed {
 		return this.totals;
 	}
 
+	private refreshContextTokens(): void {
+		this.contextTokens = this.runtime.getContextUsage()?.tokens ?? undefined;
+	}
+
 	id(prefix: string): string {
 		return `${prefix}:${++this.serial}`;
 	}
@@ -117,6 +121,7 @@ export class TranscriptFeed {
 		} finally {
 			this.replaying = false;
 		}
+		this.refreshContextTokens();
 	}
 
 	event(event: RuntimeEvent): void {
@@ -160,6 +165,7 @@ export class TranscriptFeed {
 				} else {
 					this.message(event.message, this.id("message"));
 					this.chargeMessage(event.message);
+					this.refreshContextTokens();
 				}
 				break;
 			case "tool_execution_args":
@@ -173,8 +179,10 @@ export class TranscriptFeed {
 			case "entry_appended":
 				this.entry(event.entry);
 				this.charge(event.entry);
+				if (event.entry.type !== "usage") this.refreshContextTokens();
 				break;
 			case "agent_settled":
+				this.refreshContextTokens();
 				this.flush();
 				this.closeGroup();
 				this.resetPreviews();
@@ -249,6 +257,7 @@ export class TranscriptFeed {
 						}
 					: { kind: "branchSummary", id: `entry:${entry.id}`, revision: 0, summary: entry.summary },
 			);
+			if (!this.replaying) this.refreshContextTokens();
 		}
 	}
 

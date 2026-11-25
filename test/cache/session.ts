@@ -5,7 +5,12 @@ import { fileURLToPath } from "node:url";
 import { afterEach } from "vitest";
 import { SettingsManager } from "../../src/config/index.ts";
 import { createSessionRuntime } from "../../src/core/index.ts";
-import { ExtensionRunner, loadExtensions } from "../../src/extensions/index.ts";
+import {
+	ExtensionRunner,
+	type ExtensionUIContext,
+	type InlineExtension,
+	loadExtensions,
+} from "../../src/extensions/index.ts";
 import { ModelRegistry, ModelRuntime } from "../../src/models/index.ts";
 import { spawnOwned } from "../../src/process/index.ts";
 import { ResourceLoader } from "../../src/resources/index.ts";
@@ -29,6 +34,12 @@ export interface SimulatedSessionOptions {
 	folding: boolean;
 	/** Files the scripted model reads, written into the session's working directory. */
 	files: Record<string, string>;
+	extensions?: InlineExtension[];
+	appendSystemPrompt?: string[];
+	activeTools?: string[];
+	persist?: boolean;
+	transcriptChanges?: boolean;
+	ui?: ExtensionUIContext;
 }
 
 /**
@@ -44,7 +55,21 @@ export async function simulatedSession(options: SimulatedSessionOptions) {
 	const modelsPath = join(cwd, "models.json");
 	await writeFile(
 		modelsPath,
-		JSON.stringify({ providers: { anthropic: { baseUrl: simulator.url, apiKey: "simulation-key" } } }),
+		JSON.stringify({
+			providers: {
+				anthropic: {
+					baseUrl: simulator.url,
+					apiKey: "simulation-key",
+					...(options.transcriptChanges
+						? {
+								modelOverrides: {
+									[MODEL_ID]: { compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true } },
+								},
+							}
+						: {}),
+				},
+			},
+		}),
 	);
 	const models = await ModelRuntime.create({ modelsPath });
 	const model = models.getModel("anthropic", MODEL_ID);
@@ -56,28 +81,36 @@ export async function simulatedSession(options: SimulatedSessionOptions) {
 		version: process.version,
 		run: (command, spawnOptions) => spawnOwned(process.execPath, ["-e", command], spawnOptions),
 	};
-	const session = SessionManager.inMemory(cwd);
+	const session = options.persist ? SessionManager.create(cwd, cwd) : SessionManager.inMemory(cwd);
 	const extensionsFor = async (journal: SessionManager) => {
 		const load = await loadExtensions([], {
 			cwd,
-			inlineExtensions: [],
+			inlineExtensions: options.extensions ?? [],
 			codingAgentEntry: fileURLToPath(new URL("../../src/core/index.ts", import.meta.url)),
 		});
 		if (load.errors.length) throw new Error(load.errors.map(({ error }) => error).join("\n"));
 		return new ExtensionRunner(load.extensions, load.runtime, cwd, journal, new ModelRegistry(models));
 	};
 	const base = { models, settings, shell, model };
-	const runtime = await createSessionRuntime({
-		...base,
-		session,
-		resources: new ResourceLoader({ cwd, agentDir: cwd }),
-		extensions: await extensionsFor(session),
-		buildGeneration: async (journal: SessionManager) => ({
+	const createRuntime = async (journal: SessionManager) => {
+		const resources = () => new ResourceLoader({ cwd, agentDir: cwd, appendSystemPrompt: options.appendSystemPrompt });
+		const runtime = await createSessionRuntime({
 			...base,
-			resources: new ResourceLoader({ cwd, agentDir: cwd }),
+			session: journal,
+			activeTools: options.activeTools,
+			ui: options.ui,
+			mode: options.ui ? "tui" : undefined,
+			resources: resources(),
 			extensions: await extensionsFor(journal),
-		}),
-	});
-	cleanups.push(() => runtime.dispose());
-	return { runtime, session, simulator };
+			buildGeneration: async (next: SessionManager) => ({
+				...base,
+				resources: resources(),
+				extensions: await extensionsFor(next),
+			}),
+		});
+		cleanups.push(() => runtime.dispose());
+		return runtime;
+	};
+	const runtime = await createRuntime(session);
+	return { runtime, session, simulator, createRuntime, model };
 }

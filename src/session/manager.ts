@@ -1,5 +1,5 @@
 import { dirname, join, resolve } from "node:path";
-import type { ImageContent, Message, TextContent, Usage } from "@earendil-works/pi-ai";
+import type { ImageContent, Message, SystemMessage, TextContent, Tool, Usage } from "@earendil-works/pi-ai";
 import { getCurrentSystemMessage, uuidv7 } from "@earendil-works/pi-ai";
 import { ProjectionCache } from "./cache.ts";
 import { findMostRecentSession, findSessionById, getDefaultSessionDir, listSessions, pathsEqual } from "./discovery.ts";
@@ -405,12 +405,13 @@ export class SessionManager implements SessionManagerContract {
 		details?: T,
 		fromHook?: boolean,
 		usage?: Usage,
+		systemMessage?: SystemMessage,
 	): Promise<string> {
-		const captured = snapshot({ details, usage });
+		const captured = snapshot({ details, usage, systemMessage });
 		return this.enqueue(async () => {
 			const id = this.tree.generateId();
 			const timestamp = new Date().toISOString();
-			const system = getCurrentSystemMessage(this.getProjectionView().messages);
+			const system = captured.systemMessage ?? getCurrentSystemMessage(this.getProjectionView().messages);
 			const entry = this.entry(
 				{
 					type: "compaction",
@@ -486,6 +487,14 @@ export class SessionManager implements SessionManagerContract {
 
 	appendLabelChange(targetId: string, label: string | undefined): Promise<string> {
 		return this.append({ type: "label", targetId, label: label || undefined });
+	}
+
+	getSystemState(): {
+		readonly timestamp?: number;
+		readonly sections: Readonly<Record<string, string>>;
+		readonly tools: ReadonlyMap<string, Tool>;
+	} {
+		return this.activeCache().system;
 	}
 
 	getBranch(fromId?: string): SessionEntry[] {

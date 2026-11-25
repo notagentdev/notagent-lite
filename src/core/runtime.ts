@@ -209,7 +209,7 @@ export class SessionRuntime {
 		return this.sessionManager.getSessionName();
 	}
 	get systemPrompt() {
-		return String(this.generation.requestSystem.content);
+		return this.generation.requestSystemPrompt;
 	}
 	get scopedModels() {
 		return this.scope;
@@ -308,9 +308,7 @@ export class SessionRuntime {
 	}
 	getContextUsage() {
 		const generation = this.generation;
-		return generation.model
-			? contextUsage(measureContext(generation, generation.requestSystem), generation.model.contextWindow)
-			: undefined;
+		return generation.model ? contextUsage(measureContext(generation), generation.model.contextWindow) : undefined;
 	}
 	getSessionStats() {
 		return sessionStats(this.sessionManager, this.getContextUsage());
@@ -397,7 +395,6 @@ export class SessionRuntime {
 						throw error;
 					}
 				} finally {
-					generation.runSystem = undefined;
 					generation.runSystemOptions = undefined;
 					await this.flushBash(generation);
 					shellFlushed = true;

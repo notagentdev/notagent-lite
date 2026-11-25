@@ -1,4 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { SystemMessage } from "@earendil-works/pi-ai";
 import type { ContextEditEntry, SessionEntry } from "../session/index.ts";
 import { estimateTokens, projectContextEntry } from "../session/index.ts";
 import { foldMessage } from "./message.ts";
@@ -120,11 +121,13 @@ function stepPreview(messages: readonly AgentMessage[]): string {
 export class FoldAnalysis {
 	readonly stats: FoldAnalysisStats = { estimates: 0, rebuilds: 0, entriesProcessed: 0 };
 	private readonly estimateCache = new Map<string, number>();
+	private systemEstimate: (message: SystemMessage) => number = estimateTokens;
+	private systemEntries: { index: number; message: SystemMessage; through: number }[] = [];
+	private forcedSystem = false;
 	private entries: SessionEntry[] = [];
 	private boundary = 0;
 	private edits = new Map<string, ContextEditEntry>();
 	private positions = new Map<string, number>();
-	private tokens: number[] = [];
 	private rawPrefix: number[] = [0];
 	private removablePrefix: number[] = [0];
 	private allSteps: Step[] = [];
@@ -140,6 +143,33 @@ export class FoldAnalysis {
 	private inForce: ActiveFold[] = [];
 	private foldEvents: FoldEvent[] = [];
 	private mark = 0;
+
+	setSystemEstimator(estimator: (message: SystemMessage) => number): void {
+		this.systemEstimate = estimator;
+		let through = 0;
+		for (const entry of this.systemEntries) {
+			through += estimator(entry.message);
+			entry.through = through;
+		}
+	}
+
+	setForcedSystem(forced: boolean): void {
+		this.forcedSystem = forced;
+	}
+
+	private systemTokensThrough(index: number): number {
+		const last = this.systemEntries.at(-1);
+		if (this.forcedSystem || !last) return 0;
+		if (index >= last.index) return last.through;
+		let low = 0;
+		let high = this.systemEntries.length;
+		while (low < high) {
+			const mid = (low + high) >> 1;
+			if ((this.systemEntries[mid]?.index ?? Infinity) <= index) low = mid + 1;
+			else high = mid;
+		}
+		return this.systemEntries[low - 1]?.through ?? 0;
+	}
 
 	/** Brings the analysis up to date with `branch` and returns it. */
 	update(branch: readonly SessionEntry[]): this {
@@ -269,13 +299,21 @@ export class FoldAnalysis {
 
 	/** Estimated tokens of the entries in the inclusive range, after context edits and before folds. */
 	rawTokens(start: number, end: number): number {
-		return (this.rawPrefix[end + 1] ?? 0) - (this.rawPrefix[start] ?? 0);
+		return (
+			(this.rawPrefix[end + 1] ?? 0) -
+			(this.rawPrefix[start] ?? 0) +
+			this.systemTokensThrough(end) -
+			this.systemTokensThrough(start - 1)
+		);
 	}
 
 	/** Estimated tokens, in the inclusive range, of entries a fold keeps in place. */
 	keptTokens(start: number, end: number): number {
-		const removable = (this.removablePrefix[end + 1] ?? 0) - (this.removablePrefix[start] ?? 0);
-		return this.rawTokens(start, end) - removable;
+		return this.rawTokens(start, end) - this.removableTokens(start, end);
+	}
+
+	private removableTokens(start: number, end: number): number {
+		return (this.removablePrefix[end + 1] ?? 0) - (this.removablePrefix[start] ?? 0);
 	}
 
 	/**
@@ -288,7 +326,7 @@ export class FoldAnalysis {
 		for (const fold of folds) {
 			if (fold.start > end) continue;
 			const last = Math.min(fold.end, end);
-			total -= this.rawTokens(fold.start, last) - this.keptTokens(fold.start, last);
+			total -= this.removableTokens(fold.start, last);
 			if (fold.end <= end) total += fold.summaryTokens;
 		}
 		return total;
@@ -314,7 +352,7 @@ export class FoldAnalysis {
 			if (entry.type === "context_edit") this.edits.set(entry.targetId, entry);
 		}
 		this.positions = new Map();
-		this.tokens = [];
+		this.systemEntries = [];
 		this.rawPrefix = [0];
 		this.removablePrefix = [0];
 		this.allSteps = [];
@@ -353,8 +391,13 @@ export class FoldAnalysis {
 		this.positions.set(entry.id, index);
 		const counted = index >= this.boundary;
 		const messages = counted ? projectContextEntry(entry, this.edits.get(entry.id)) : [];
-		const tokens = counted ? this.estimate(entry, messages) : 0;
-		this.tokens.push(tokens);
+		const system = counted && entry.type === "message" && entry.message.role === "system" ? entry.message : undefined;
+		if (system) {
+			const through = (this.systemEntries.at(-1)?.through ?? 0) + this.systemEstimate(system);
+			this.systemEntries.push({ index, message: system, through });
+			this.stats.estimates++;
+		}
+		const tokens = counted && !system ? this.estimate(entry, messages) : 0;
 		this.rawPrefix.push((this.rawPrefix.at(-1) ?? 0) + tokens);
 		this.removablePrefix.push((this.removablePrefix.at(-1) ?? 0) + (keptByFold(entry) ? 0 : tokens));
 		if (!counted) return;
@@ -403,7 +446,7 @@ export class FoldAnalysis {
 				newest.tokens += tokens;
 				this.stepAtEnd.set(index, newest);
 			}
-		} else if (role !== undefined) {
+		} else if (role !== undefined && role !== "system") {
 			// Anything else the model reads closes the step: a user message, a shell command the user ran.
 			this.newestOpen = false;
 		}

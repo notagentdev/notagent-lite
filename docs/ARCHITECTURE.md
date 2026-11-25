@@ -80,7 +80,9 @@ keep it once. `session/` owns an append-only journal of immutable entries (pi's 
 by pi). The model's context is a **projection**: a pure, deterministic function of the entries on the
 active branch (`session/projection`). The projection is cached and extended incrementally when a plain
 message is appended; only structural entries (compaction, fold, unfold, context edit, leaf change)
-rebuild it. Core’s fold index also caches derived folded and unfolded projection arrays.
+rebuild it. The journal also owns the system prompt and tool declarations. The session projection
+replays their state incrementally. Core caches the folded and unfolded projections and converts their
+new suffixes to provider messages.
 
 - An ordinary `message_end` follows the journal commit. If a previously announced message fails to commit, its closing event carries `uncommitted: true`.
 - Entries handed out are deeply frozen; changing history takes an explicit new entry.
@@ -111,18 +113,22 @@ no state of its own that outlives a run.
 
 ### D3 — Prompt-cache stability (the owner's requirement on the cache hit rate)
 
-The bytes of a request's prefix must not change unless the user or the model asked for a change.
+The recorded request prefix grows as the conversation advances. A provider can reuse the cached prefix
+when its transport accepts the corresponding system and tool updates in place.
 
-- The system prompt and the tool declarations are computed when a session starts (or on explicit reload /
-  tool-set change) and then reused byte for byte. No clock time, no per-request data in them. Tools are
-  declared in a fixed order: built-ins, then extension tools in registration order.
+- The first request journals a system message with named prompt sections and tool declarations. Later
+  differences append a system message with changed or removed sections and added or removed tools.
+  Identical state appends nothing. The declaration order starts with built-ins followed by extensions in
+  registration order. Replay preserves the recorded order and applies each delta at its position.
+- Compaction consolidates the current state into its system snapshot. Forced prompts and hidden tool
+  declarations are projected after the extension context handlers. Providers without in-place support
+  collapse the relevant state when forming the request.
 - The projection is deterministic: the same entries give the same bytes, across processes.
-- Folding (`docs/spec/context-folding.md`) is the only mechanism that rewrites the middle of a context,
-  and it obeys: oldest-first; a fold never changes anything before its start; reminders are never
-  retroactively removed from the prefix (a reminder inside a folded range disappears with the range,
-  nothing else is elided); **a fold is rejected when the unfolded tail it would leave behind is larger
-  than what it folds**, because that tail is re-sent without cache; validation and append happen
-  atomically under the session owner.
+- Folding (`docs/spec/context-folding.md`) starts with the oldest eligible range and preserves its
+  prefix. User and system messages inside that range stay in order. A reminder inside the range leaves
+  with the folded work. **A fold is rejected when the unfolded tail it would leave behind is larger
+  than what it folds**, because that tail is re-sent without cache. The session owner validates and
+  appends the fold atomically.
 - Usage per request (input, cache read, cache write) is recorded and the cache hit rate is shown in the
   footer.
 
@@ -182,15 +188,13 @@ would break an earlier decision or repeat a defect the audit found:
    pipes; the library's own spawning is not used. Teardown is part of the generation's teardown (D4) and
    bounded. The child gets the parent environment without the model providers' credential variables, plus
    its configured `env`.
-2. **Tool list (D3).** What is declared to the model is decided from the configuration when a generation
-   starts, never from the moment a server happens to connect: `codemode` and `tool_search` are active from
-   the first request when an enabled server's exposure needs them; tools with `direct` exposure are declared
-   from a snapshot taken before the first request (the runtime waits until every such server has settled,
-   at most 10 s), sorted, and then frozen until the user asks for a change (`/mcp` actions, `/reload`, a new
-   session). A late server, a reconnect, a withdrawn tool or `tools/list_changed` is recorded and shown; a
-   call to a tool that is gone answers with an error. Tools reached through code mode or tool search are not
-   declared, so they may arrive at any time. The system prompt names servers from the configuration only;
-   text a server sends at connection time does not enter it.
+2. **Tool list (D3).** Configuration enables `codemode` and `tool_search` before the first request when
+   an enabled server's exposure needs them. The runtime waits up to 10 s for the direct servers to settle
+   and takes a sorted declaration snapshot. Late arrival, transport reconnect, tool withdrawal and
+   `tools/list_changed` update the live catalogue while the published direct snapshot stays fixed. A call
+   to a withdrawn tool returns an error. Explicit configuration or loadout changes, including `/mcp`,
+   `/reload` and tools loaded through search, produce journaled deltas. Indirect tools can arrive at any
+   time. The MCP prompt section uses configured server names and descriptions.
 3. **Deadlines.** Every network step is bounded by the host, also the steps the library leaves open (the
    whole start of a server including the acknowledged initialization, OAuth discovery and refresh). No
    lock is held across I/O and nothing is done synchronously after startup.

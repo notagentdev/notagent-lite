@@ -38,7 +38,14 @@ it("A follow-up queued while the run flushes pending shell output is delivered",
 	await Promise.all([run, idle]);
 	expect(faux.state.callCount).toBe(2);
 	expect(runtime.pendingMessageCount).toBe(0);
-	expect(runtime.messages.map(({ role }) => role)).toEqual(["user", "assistant", "bashExecution", "user", "assistant"]);
+	expect(runtime.messages.map(({ role }) => role)).toEqual([
+		"system",
+		"user",
+		"assistant",
+		"bashExecution",
+		"user",
+		"assistant",
+	]);
 });
 
 it("Input queued during tree navigation is delivered after it settles", async () => {

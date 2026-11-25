@@ -65,7 +65,7 @@ it("closes a streamed message with an uncommitted event when the journal rejects
 	await expect(runtime.prompt("question")).rejects.toThrow("journal refused");
 	const ended = events.filter((event) => event.type === "message_end" && event.message.role === "assistant");
 	expect(ended).toEqual([expect.objectContaining({ uncommitted: true })]);
-	expect(runtime.messages.map(({ role }) => role)).toEqual(["user"]);
+	expect(runtime.messages.map(({ role }) => role)).toEqual(["system", "user"]);
 });
 
 it("keeps an admitted startup write owned through abort and waits for it before reporting idle", async () => {
@@ -74,8 +74,10 @@ it("keeps an admitted startup write owned through abort and waits for it before 
 	const release = deferred();
 	const append = session.appendMessage.bind(session);
 	vi.spyOn(session, "appendMessage").mockImplementation(async (message) => {
-		entered.resolve();
-		await release.promise;
+		if (message.role === "user") {
+			entered.resolve();
+			await release.promise;
+		}
 		return append(message);
 	});
 	const run = runtime.prompt("accepted");
@@ -94,7 +96,7 @@ it("keeps an admitted startup write owned through abort and waits for it before 
 		release.resolve();
 		await Promise.all([cancellation, run]);
 	}
-	expect(runtime.messages.map(({ role }) => role)).toEqual(["user"]);
+	expect(runtime.messages.map(({ role }) => role)).toEqual(["system", "user"]);
 });
 
 it("ends a batch when the extension blocks its only call with terminate", async () => {
@@ -635,7 +637,11 @@ it.each(["initial", "queued"] as const)(
 		const started = events.filter(({ type }) => type === "message_start");
 		const closed = events.filter(({ type }) => type === "message_end");
 		expect(closed).toHaveLength(started.length);
-		if (kind === "initial") expect(closed).toEqual([expect.objectContaining({ uncommitted: true })]);
+		if (kind === "initial")
+			expect(closed).toEqual([
+				expect.objectContaining({ message: expect.objectContaining({ role: "system" }) }),
+				expect.objectContaining({ uncommitted: true }),
+			]);
 	},
 );
 

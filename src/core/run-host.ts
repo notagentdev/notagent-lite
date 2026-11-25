@@ -1,5 +1,5 @@
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { type AssistantMessage, type Context, getCurrentTools } from "@earendil-works/pi-ai";
+import { type AssistantMessage, type Context, getCurrentSystemMessage, getCurrentTools } from "@earendil-works/pi-ai";
 import type { InputReservation, RunEvent, RunHost, RunTurn } from "../agent/index.ts";
 import { estimateRequestTokens, shouldCompact } from "../compaction/index.ts";
 import { effectiveThinkingLevel, type StreamOptions } from "../models/index.ts";
@@ -9,7 +9,7 @@ import type { CreateSessionRuntimeOptions } from "./create.ts";
 import { applyReminder, measureContext } from "./fold-host.ts";
 import type { Generation } from "./generation.ts";
 import { awaitPolicy } from "./policy.ts";
-import { convertToLlm, requestTranscript, streamRequest } from "./request.ts";
+import { convertToLlm, isContextMessage, projectRequestSystem, streamRequest } from "./request.ts";
 import { toolHooks } from "./tool-execution.ts";
 
 export class SessionRunHost implements RunHost {
@@ -84,6 +84,10 @@ export class SessionRunHost implements RunHost {
 		signal.throwIfAborted();
 		if (admission === "queue" && !(await this.admitAtStart(signal))) return false;
 		const startup = this.initial;
+		if (startup.length) {
+			const patch = await this.prepareTurn(signal);
+			if (patch) this.turnMessages.push(patch);
+		}
 		this.initial = [];
 		for (const message of startup) {
 			const committed = await this.commitMessage(message, signal);
@@ -106,6 +110,30 @@ export class SessionRunHost implements RunHost {
 		return work;
 	}
 
+	async prepareTurn(signal: AbortSignal) {
+		const generation = this.generation;
+		generation.applyPendingFolding();
+		return generation.writes.run(async () => {
+			signal.throwIfAborted();
+			const patch = generation.promptPatch();
+			if (!patch) return undefined;
+			this.startMessage(patch);
+			try {
+				// The loadout diff owns these fields. Extensions can change the following request through context.
+				await generation.finalize(structuredClone(patch), signal);
+				signal.throwIfAborted();
+				const message = await generation.appendFinalized(patch);
+				this.started.add(message);
+				this.publishedEnds.add(message);
+				generation.publishMessage({ type: "message_end", message });
+				return message;
+			} catch (error) {
+				generation.publishMessage({ type: "message_end", message: patch, uncommitted: true });
+				throw error;
+			}
+		});
+	}
+
 	async prepareRequest(signal: AbortSignal) {
 		const generation = this.generation;
 		signal.throwIfAborted();
@@ -118,12 +146,9 @@ export class SessionRunHost implements RunHost {
 		signal.throwIfAborted();
 		const selected = selection?.model ?? generation.model;
 		if (!selected) throw new Error("No model selected");
-		generation.applyPendingFolding();
-		const system = generation.requestSystem;
-		const transcript = await this.prepareTranscript(signal, system, selection?.messages);
+		const context = await this.requestContext(signal, selection?.messages);
 		const reason = this.failed ? "retry" : this.requestIndex === 0 ? "user" : "continuation";
 		const failed = this.failed;
-		const context: Context = { messages: convertToLlm(transcript) };
 		this.requestIndex++;
 		this.failed = undefined;
 		const options: Extract<StreamOptions, { streamMode?: undefined }> = {
@@ -139,19 +164,31 @@ export class SessionRunHost implements RunHost {
 				this.lastModel = model;
 				this.physicalThinkingLevel = thinkingLevel;
 				let sending = request;
-				if (await this.ownMaintenance(applyReminder(generation, model.contextWindow, signal)))
-					sending = { messages: convertToLlm(await this.prepareTranscript(signal, system, selection?.messages)) };
-				const hasContextTransforms =
-					generation.extensions.hasHandlers("context") || generation.extensions.hasHandlers("context_with_system");
+				const customContext =
+					selection?.messages !== undefined ||
+					generation.extensions.hasHandlers("context") ||
+					generation.extensions.hasHandlers("context_with_system");
+				if (
+					await this.ownMaintenance(
+						applyReminder(
+							generation,
+							model.contextWindow,
+							signal,
+							customContext && generation.folding ? estimateRequestTokens(sending) : undefined,
+						),
+					)
+				)
+					sending = await this.requestContext(signal, selection?.messages);
 				const measure = (context: Context) => {
-					const estimated = estimateRequestTokens({ messages: context.messages });
-					return selection?.messages || hasContextTransforms
-						? estimated
-						: Math.max(estimated, measureContext(generation, system));
+					if (customContext) return estimateRequestTokens(context);
+					const measured = measureContext(generation);
+					return generation.runSystemOptions?.forceSystemPrompt !== undefined
+						? measured
+						: Math.max(generation.requestView().tokens, measured);
 				};
 				const settings = generation.settings.getCompactionSettings(model);
 				const exceedsBudget = (context: Context) =>
-					model.contextWindow > 0 && shouldCompact(measure(context), model.contextWindow, settings);
+					settings.enabled && model.contextWindow > 0 && shouldCompact(measure(context), model.contextWindow, settings);
 				const leaf = generation.session.getLeafId();
 				if (exceedsBudget(sending) && this.compactionLeaf !== leaf) {
 					let compacted: Awaited<ReturnType<typeof runCompaction>>;
@@ -162,12 +199,17 @@ export class SessionRunHost implements RunHost {
 					}
 					this.compactionLeaf = generation.session.getLeafId();
 					if (compacted) {
-						sending = { messages: convertToLlm(await this.prepareTranscript(signal, system, selection?.messages)) };
+						sending = await this.requestContext(signal, selection?.messages);
 						if (exceedsBudget(sending)) throw new Error("Request still exceeds the context budget after compaction");
 					}
 				}
 				signal.throwIfAborted();
-				this.exposedTools = new Set(getCurrentTools(sending.messages).map(({ name }) => name));
+				const tools = customContext
+					? getCurrentTools(sending.messages)
+					: [...generation.session.getSystemState().tools.values()].filter(
+							({ name }) => !generation.catalog.hiddenNames.has(name),
+						);
+				this.exposedTools = new Set(tools.map(({ name }) => name));
 				return sending;
 			},
 		};
@@ -179,13 +221,30 @@ export class SessionRunHost implements RunHost {
 		};
 	}
 
-	private prepareTranscript(signal: AbortSignal, system: Generation["system"], override?: readonly AgentMessage[]) {
-		const messages = requestTranscript(
-			system,
-			override ?? this.generation.project().messages,
-			this.generation.runSystem !== undefined,
-		);
-		return awaitPolicy(() => this.generation.extensions.emitContext(messages), signal);
+	private async requestContext(signal: AbortSignal, override?: readonly AgentMessage[]): Promise<Context> {
+		const generation = this.generation;
+		const journal = generation.project().messages;
+		if (
+			!override &&
+			!generation.extensions.hasHandlers("context") &&
+			!generation.extensions.hasHandlers("context_with_system")
+		) {
+			const view = generation.requestView();
+			const forced = generation.forcedHead();
+			return { messages: forced ? [forced, ...view.conversation] : view.messages.slice() };
+		}
+		const system = override ? getCurrentSystemMessage(journal) : undefined;
+		const messages = (override ? [...(system ? [system] : []), ...override] : journal).filter(isContextMessage);
+		const transformed = await awaitPolicy(() => generation.extensions.emitContext(messages), signal);
+		return {
+			messages: convertToLlm(
+				projectRequestSystem(
+					transformed,
+					generation.catalog.hiddenNames,
+					generation.runSystemOptions?.forceSystemPrompt,
+				),
+			),
+		};
 	}
 
 	stream = (model: Parameters<RunHost["stream"]>[0], context: Context, options: StreamOptions) =>
@@ -272,6 +331,8 @@ export class SessionRunHost implements RunHost {
 		if (!reservation) return false;
 		let admitted = false;
 		try {
+			const patch = await this.prepareTurn(signal);
+			if (patch) this.turnMessages.push(patch);
 			for (const { id } of reservation.items) {
 				const message = await this.commitInput(reservation, id, signal);
 				if (message) {

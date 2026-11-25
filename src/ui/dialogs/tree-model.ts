@@ -151,6 +151,7 @@ function passesFilter(node: SessionTreeNode, filter: TreeFilter, currentLeafId: 
 		if (!hasText(message.content) && !failed) return false;
 	}
 	const bookkeeping = SETTINGS_ENTRY_TYPES.has(entry.type) || (entry.type === "custom_message" && !entry.display);
+	if (entry.type === "message" && entry.message.role === "system") return filter === "all";
 	switch (filter) {
 		case "user-only":
 			return entry.type === "message" && entry.message.role === "user";

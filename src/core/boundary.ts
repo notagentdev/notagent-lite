@@ -5,7 +5,7 @@ import { buildSessionProjection, type SessionEntry } from "../session/index.ts";
 import { withoutContextFolding } from "./fold-index.ts";
 import type { Generation } from "./generation.ts";
 import { awaitPolicy } from "./policy.ts";
-import { convertToLlm, requestTranscript } from "./request.ts";
+import { convertToLlm, isContextMessage, projectRequestSystem } from "./request.ts";
 
 function previewEntries(generation: Generation, drafts: SessionBoundaryDraft[]): SessionEntry[] {
 	const branch = generation.session.getBranch();
@@ -51,15 +51,19 @@ export function dispatchBoundary(
 		const projection = branch
 			? buildSessionProjection(branch, undefined, undefined, generation.folding ? foldReplacements(branch) : [])
 			: generation.project();
-		const contextMessages = requestTranscript(
-			generation.requestSystem,
-			branch && !generation.folding ? withoutContextFolding(projection.messages) : projection.messages,
-			generation.runSystem !== undefined,
-		);
+		const contextMessages = (
+			branch && !generation.folding ? withoutContextFolding(projection.messages) : projection.messages
+		).filter(isContextMessage);
 		return {
 			contextEntries: projection.entries.slice(),
 			contextMessages,
-			llmMessages: convertToLlm(contextMessages),
+			llmMessages: convertToLlm(
+				projectRequestSystem(
+					contextMessages,
+					generation.catalog.hiddenNames,
+					generation.runSystemOptions?.forceSystemPrompt,
+				),
+			),
 			pendingMessages: generation.queue.snapshot().map(({ message }) => message),
 			canContinue: event.outcome === "completed",
 		};

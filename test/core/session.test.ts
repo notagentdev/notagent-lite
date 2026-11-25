@@ -25,6 +25,7 @@ it("persists a model and thinking level and restores selection when resuming", a
 		"thinking_level_change",
 		"message",
 		"message",
+		"message",
 	]);
 	expect(await runtime.newSession()).toEqual({ cancelled: false });
 	expect(runtime.model?.id).toBe("first");
@@ -464,6 +465,13 @@ it("repairs an incomplete persisted tool exchange before admitting a new user me
 	await runtime.prompt("new input");
 	expect(faux.state.callCount).toBe(1);
 	expect(session.pendingToolCalls()).toEqual([]);
-	expect(runtime.messages.map(({ role }) => role)).toEqual(["user", "assistant", "toolResult", "user", "assistant"]);
+	expect(runtime.messages.map(({ role }) => role)).toEqual([
+		"user",
+		"assistant",
+		"toolResult",
+		"system",
+		"user",
+		"assistant",
+	]);
 	expect(runtime.messages[2]).toMatchObject({ role: "toolResult", toolCallId: "interrupted", isError: true });
 });

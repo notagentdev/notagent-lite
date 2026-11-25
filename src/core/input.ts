@@ -11,7 +11,6 @@ import type { CreateSessionRuntimeOptions } from "./create.ts";
 import { measureContext } from "./fold-host.ts";
 import type { Generation } from "./generation.ts";
 import { awaitPolicy } from "./policy.ts";
-import { prepareSystem } from "./request.ts";
 import type { PromptOptions, QueuedInputDisposition } from "./types.ts";
 
 type CustomContent = Pick<CustomMessage, "customType" | "content" | "display" | "details">;
@@ -257,19 +256,16 @@ export class PromptInput {
 		}
 		const additional: AgentMessage[] = context ? [context] : [];
 		if (trigger && generation.extensions.hasHandlers("before_agent_start")) {
-			const result = await awaitPolicy(
-				() => generation.extensions.emitBeforeAgentStart(trigger, generation.systemOptions),
-				signal,
-			);
+			const base = generation.systemOptions;
+			const result = await awaitPolicy(() => generation.extensions.emitBeforeAgentStart(trigger, base), signal);
 			signal.throwIfAborted();
-			const override = prepareSystem(result.systemPromptOptions, generation.catalog.declarations);
-			if (
-				result.systemPromptOptions.forceSystemPrompt !== undefined ||
-				override.content !== generation.system.content
-			) {
-				generation.runSystem = override;
-				generation.runSystemOptions = result.systemPromptOptions;
+			const selectedBefore = base.selectedTools ?? [];
+			const selected = result.systemPromptOptions.selectedTools;
+			if (selected.length !== selectedBefore.length || selected.some((name, index) => name !== selectedBefore[index])) {
+				generation.catalog.setActive(selected);
+				generation.rebuildSystem();
 			}
+			generation.runSystemOptions = result.systemPromptOptions;
 			additional.push(...result.messages.map(customMessage));
 		}
 		disposition?.("started");

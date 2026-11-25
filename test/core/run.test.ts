@@ -62,6 +62,8 @@ it("publishes the documented tool turn events and uses a byte-stable system and 
 		"message_end",
 		"message_start",
 		"message_end",
+		"message_start",
+		"message_end",
 		"tool_execution_start",
 		"tool_execution_update",
 		"tool_execution_end",
@@ -78,6 +80,8 @@ it("publishes the documented tool turn events and uses a byte-stable system and 
 	expect(extensionEvents.filter((type) => type !== "message_update")).toEqual([
 		"agent_start",
 		"turn_start",
+		"message_start",
+		"message_end",
 		"message_start",
 		"message_end",
 		"message_start",

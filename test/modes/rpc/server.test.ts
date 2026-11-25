@@ -50,6 +50,8 @@ it("acknowledges the prompt and streams the turn and tool lifecycle in order", a
 		"message_end",
 		"message_start",
 		"message_end",
+		"message_start",
+		"message_end",
 		"tool_execution_start",
 		"tool_execution_update",
 		"tool_execution_end",
@@ -799,12 +801,15 @@ it("preserves and validates a failed journal close in RPC without reporting a co
 	});
 	const response = await host.request({ type: "prompt", message: "unsaved" });
 	expect(response).toMatchObject({ command: "prompt" });
-	const end = await host.waitFor((event) => event.type === "message_end");
+	const end = await host.waitFor((event) => event.type === "message_end" && event.message.role === "user");
 	expect(parseOutput(JSON.stringify(end))).toMatchObject({ uncommitted: true, message: { role: "user" } });
 	expect(
 		host.records.filter((event) => event.type === "entry_appended" && event.entry.type === "custom_message"),
 	).toEqual([]);
-	expect(await host.request({ type: "get_messages" })).toMatchObject({ success: true, data: { messages: [] } });
+	expect(await host.request({ type: "get_messages" })).toMatchObject({
+		success: true,
+		data: { messages: [expect.objectContaining({ role: "system" })] },
+	});
 });
 
 it("resolves RPC custom UI without a result or a factory invocation", async () => {

@@ -61,7 +61,14 @@ const toolResult = object({
 const userContent = Type.Union([string, userBlocks]);
 const message = Type.Union([
 	object({ role: Type.Literal("user"), timestamp: number, content: userContent }),
-	object({ role: Type.Literal("system"), content: string }),
+	object({
+		role: Type.Literal("system"),
+		content: Type.Union([string, Type.Array(text)]),
+		timestamp: number,
+		sections: Type.Optional(Type.Record(string, nullable(string))),
+		toolsAdded: Type.Optional(Type.Array(object({ name: string, description: string, parameters: Type.Object({}) }))),
+		toolsRemoved: Type.Optional(Type.Array(object({ name: string }))),
+	}),
 	assistant,
 	toolResult,
 	object({

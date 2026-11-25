@@ -152,6 +152,10 @@ export async function runLoop(host: RunHost, signal: AbortSignal): Promise<RunOu
 	emit({ type: "agent_start" });
 	try {
 		while (!signal.aborted) {
+			if (host.prepareTurn) {
+				const patch = await grace.wait(() => host.prepareTurn?.(signal));
+				if (patch) announce(patch, true);
+			}
 			while (pending) {
 				const reservation = pending;
 				pending = undefined;

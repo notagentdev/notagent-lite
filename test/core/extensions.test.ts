@@ -124,8 +124,13 @@ it("transforms and handles input, then runs both context phases and restores the
 	await runtime.prompt("skip");
 	expect(runtime.messages).toEqual([]);
 	await runtime.prompt("normal");
-	expect(payloads.map((messages) => messages.map(text))).toEqual([["run-only system + full context", "request only"]]);
+	expect(payloads.map((messages) => messages.map(text))).toEqual([["run-only system", "request only"]]);
 	expect(runtime.systemPrompt).toBe(base);
+	expect(runtime.messages[0]).toMatchObject({
+		role: "system",
+		content: "",
+		sections: { preamble: expect.any(String) },
+	});
 	expect(runtime.messages.filter((message) => message.role === "user").map(text)).toEqual(["transformed"]);
 });
 

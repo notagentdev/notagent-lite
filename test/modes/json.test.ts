@@ -184,6 +184,7 @@ it("marks a failed journal close as uncommitted in JSON without reporting a comm
 	expect(result.stderr.text()).toMatch(/BigInt/);
 	const events = records(result.stdout.text());
 	expect(events.filter(({ type }) => type === "message_end")).toEqual([
+		expect.objectContaining({ message: expect.objectContaining({ role: "system" }) }),
 		expect.objectContaining({ uncommitted: true, message: expect.objectContaining({ role: "user" }) }),
 	]);
 	expect(events.filter(({ type }) => type === "entry_appended")).toEqual([]);

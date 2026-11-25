@@ -153,7 +153,7 @@ it("explains when a two-message session is too small to compact", async () => {
 	const { runtime, session, faux } = await fixture([fauxAssistantMessage("short reply")]);
 	await runtime.prompt("short question");
 	const before = session.getBranch();
-	expect(before).toHaveLength(2);
+	expect(before).toHaveLength(3);
 	await expect(runtime.compact()).rejects.toMatchObject({
 		name: "CompactionUnavailableError",
 		message: "Nothing to compact (session too small)",

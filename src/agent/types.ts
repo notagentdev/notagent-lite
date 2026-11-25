@@ -84,6 +84,7 @@ export type RunEvent = Exclude<AgentEvent, MessageEndEvent> | (MessageEndEvent &
 
 export interface RunHost {
 	/** Plan the request from committed state. Awaited cancellation-aware ports should honor the signal. */
+	prepareTurn?(signal: AbortSignal): Awaitable<AgentMessage | undefined>;
 	prepareRequest(signal: AbortSignal): Awaitable<PreparedRequest>;
 	stream(model: Model<string>, context: Context, options: SimpleStreamOptions): Awaitable<AssistantMessageEventStream>;
 	/** Time after abort for request, stream, and policy callbacks to settle. Defaults to 2,000 ms. */

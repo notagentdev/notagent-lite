@@ -16,8 +16,10 @@ export function estimateTokens(message: AgentMessage): number {
 	switch (message.role) {
 		case "system":
 			length = contentLength(message.content);
-			for (const section of Object.values(message.sections ?? {})) length += section?.length ?? 0;
+			for (const [name, section] of Object.entries(message.sections ?? {}))
+				length += section?.length ?? `Removed system prompt section "${name}".`.length;
 			if (message.toolsAdded) length += JSON.stringify(message.toolsAdded).length;
+			if (message.toolsRemoved) length += JSON.stringify(message.toolsRemoved).length;
 			break;
 		case "user":
 		case "custom":
@@ -53,7 +55,7 @@ export interface ContextUsageEstimate {
 	lastUsageIndex: number | null;
 }
 
-export function estimateContextTokens(messages: AgentMessage[]): ContextUsageEstimate {
+export function estimateContextTokens(messages: readonly AgentMessage[]): ContextUsageEstimate {
 	let trailingTokens = 0;
 	for (let index = messages.length - 1; index >= 0; index--) {
 		const message = messages[index];

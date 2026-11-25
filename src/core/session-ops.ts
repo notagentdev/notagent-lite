@@ -193,6 +193,7 @@ export class SessionOperations {
 				await recordAttempts(generation, "branch_summary", attempts);
 				const newLeafId = session.getLeafId();
 				generation.restoreSelection();
+				generation.restoreTools();
 				generation.notifyExtension({
 					type: "session_tree",
 					oldLeafId,

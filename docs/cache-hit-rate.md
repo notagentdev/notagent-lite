@@ -182,3 +182,50 @@ Within each run, the serialized tool declarations and system prompt were byte-id
 seven requests. After the first request, every cache read covered those fields in full. The MCP run
 carried the configured server section, direct declaration, resource helpers, and longer script calls.
 These counts are simulated input-token estimates.
+
+## Prompt and tool updates
+
+`test/cache/prompt-transcript.test.ts` ran the same seven scenarios against the original runtime and
+against the journaled system messages. It used the installed Anthropic adapter with
+`supportsMidConvoSystemMessages` and `supportsMidConvoToolChanges` explicitly enabled, since the
+installed Sonnet 4.6 catalog entry leaves both flags unset. Each scenario warms the cache with six
+turns before the change. Resume opens the same disk journal in a fresh runtime against the same
+simulated cache. The MCP scenario disables a configured deferred peer through `/mcp`.
+
+| Scenario | Version | Requests | Cache read | Cache write | Hit rate | Cost |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| P1 Extension activates a tool | Before | 8 | 100,258 | 68,143 | 59.5% | 95,205 |
+| P1 Extension activates a tool | After | 8 | 129,121 | 39,316 | 76.7% | 62,057 |
+| P1 Tool search loads a tool | Before | 9 | 130,408 | 73,748 | 63.9% | 105,226 |
+| P1 Tool search loads a tool | After | 9 | 164,657 | 39,535 | 80.6% | 65,884 |
+| P2 Extension edits a section | Before | 8 | 100,227 | 68,112 | 59.5% | 95,163 |
+| P2 Extension edits a section | After | 8 | 129,082 | 39,277 | 76.7% | 62,004 |
+| P2 /mcp removes the server section | Before | 8 | 101,421 | 68,486 | 59.7% | 95,750 |
+| P2 /mcp removes the server section | After | 8 | 130,506 | 39,471 | 76.8% | 62,389 |
+| P3 Resume with the same state | Before | 8 | 129,060 | 39,255 | 76.7% | 61,975 |
+| P3 Resume with the same state | After | 8 | 129,060 | 39,255 | 76.7% | 61,975 |
+| P3 Resume with an added tool | Before | 8 | 100,258 | 68,143 | 59.5% | 95,205 |
+| P3 Resume with an added tool | After | 8 | 129,121 | 39,316 | 76.7% | 62,057 |
+| P4 Fold across a patch, then patch again | Before | 10 | 111,141 | 74,917 | 59.7% | 104,760 |
+| P4 Fold across a patch, then patch again | After | 10 | 140,808 | 45,312 | 75.7% | 70,721 |
+
+Cost is rounded to the nearest input-token equivalent. All requests in this table had zero uncached
+input tokens outside cache writes. Tests assert a cache read through every previously sent block
+before each patch. Blocks that arrived in the assistant's preceding response had never been sent as
+request input and become cacheable on the next request. P4 also checks the exact cache frontier
+before the folded range and verifies that the system patch survives inside that range.
+
+### Provider behavior from the installed pi-ai adapter code
+
+| API | Prompt sections | Tool declarations |
+| --- | --- | --- |
+| `anthropic-messages` | In place with `supportsMidConvoSystemMessages`, otherwise collapsed. | In-place additions, removals and redefinitions with both flags and at least one tool in the leading system message. Otherwise the current tools go in the request-level list. |
+| `openai-completions` | In place with `supportsMidConvoSystemMessages`, otherwise collapsed. | `supportsMidConvoToolAdditions` additionally enables in-place additions. A removal or redefinition moves the current list into the request frame once, and later additions can extend the prefix again. |
+| `openai-responses`, `openai-codex-responses`, `azure-openai-responses` | In place with `supportsMidConvoSystemMessages`, otherwise collapsed. | Both that flag and `supportsAdditionalTools` allow in-place tool definitions and textual removal notices. The tool-search path supports additions. The remaining cases send the current list at the request level. |
+| `mistral-conversations` | In place with `supportsMidConvoSystemMessages`, otherwise collapsed. | Current tools go in the request-level list. |
+| `google-generative-ai`, `google-vertex`, `bedrock-converse-stream` | Always collapsed. | Current tools go in the request-level list. |
+| `pi-messages` | The adapter forwards the transcript as-is. | The gateway decides how to serialize the transcript downstream. |
+
+These are serialization properties from `dist/api` and `dist/utils/transcript.js` in the installed
+package. They describe whether the adapter keeps the input prefix, independent of provider cache
+availability, model-specific support, expiry and eviction.
