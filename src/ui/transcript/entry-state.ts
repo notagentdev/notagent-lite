@@ -1,0 +1,37 @@
+import type { Component, Image } from "@better-pi/tui";
+import { ChatMarkdown, type MarkdownStyle } from "../markdown/chat-markdown.ts";
+
+/** The components an extension renderer returned for one tool row, kept for `lastComponent` and shared state. */
+export interface ExtensionSlots {
+	/** Renderer state shared by `renderCall` and `renderResult` of one row (`context.state`). */
+	readonly state: Record<string, unknown>;
+	call?: Component;
+	result?: Component;
+}
+
+/**
+ * Presentation state one transcript entry keeps between renders: markdown components by slot (so a streaming
+ * text re-parses only its tail), image components and the components extension renderers returned.
+ */
+export class EntryState {
+	/** Redraws this entry; extension renderers call it through their context. */
+	readonly invalidate: () => void;
+	readonly extension: ExtensionSlots = { state: {} };
+	/** Image components of a tool result, by position and content, so terminal image ids stay stable. */
+	readonly images = new Map<string, Image>();
+	private readonly markdownSlots = new Map<string, ChatMarkdown>();
+
+	constructor(invalidate: () => void) {
+		this.invalidate = invalidate;
+	}
+
+	/** The markdown component of a slot; created on first use with the slot's style. */
+	markdown(slot: string, style: MarkdownStyle): ChatMarkdown {
+		let markdown = this.markdownSlots.get(slot);
+		if (markdown === undefined) {
+			markdown = new ChatMarkdown(style);
+			this.markdownSlots.set(slot, markdown);
+		}
+		return markdown;
+	}
+}

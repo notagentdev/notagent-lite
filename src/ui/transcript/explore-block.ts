@@ -1,0 +1,126 @@
+import { type DotState, dotHeading, statusDot } from "../primitives/dot.ts";
+import { formatLiveDuration, formatPreciseDuration, pluralize } from "../text/format.ts";
+import { blankRow, fitLine } from "../text/layout.ts";
+import { sanitizeLine } from "../text/sanitize.ts";
+import type { RenderContext } from "./context.ts";
+import type { ExploreEntry, ExploreItem } from "./items.ts";
+
+const COLLAPSED_ENTRIES = 4;
+
+/**
+ * The block that groups `read`, `grep`, `find` and `ls` calls: `● Exploring (1s)` (`Explored` once closed and
+ * complete), one row per call, a summary, and when there are more than four calls the last four with `...` and
+ * an expand hint. Expanded, the heading loses its dot and every call gets its own. Rows are cut, never wrapped.
+ */
+export function renderExploreBlock(item: ExploreItem, ctx: RenderContext): string[] {
+	const { theme, width } = ctx;
+	const label = isExploreSettled(item) ? "Explored" : "Exploring";
+	const runtime = exploreRuntime(item, label, ctx.frame.now);
+	const runtimeText = runtime === undefined ? "" : theme.fg("muted", ` (${runtime})`);
+	const many = item.entries.length > COLLAPSED_ENTRIES;
+	const rows = [blankRow(width)];
+	if (ctx.expanded) {
+		rows.push(`  ${theme.fg("muted", label)}${runtimeText}`);
+		for (const entry of item.entries)
+			rows.push(`${statusDot(theme, entry.status, ctx.frame.blinkOn)} ${entryText(ctx, entry)}`);
+	} else {
+		rows.push(dotHeading(theme, label, exploreState(item), ctx.frame.blinkOn) + runtimeText);
+		if (many) rows.push("  ...");
+		for (const entry of item.entries.slice(-COLLAPSED_ENTRIES)) rows.push(`  ${entryText(ctx, entry)}`);
+	}
+	rows.push(`  ${theme.fg("muted", summary(item.entries))}`);
+	if (many) {
+		const hint = ctx.expanded
+			? "(ctrl+o to collapse)"
+			: `(${item.entries.length - COLLAPSED_ENTRIES} more, ctrl+o to expand)`;
+		rows.push(`  ${theme.fg("muted", hint)}`);
+	}
+	return rows.map((row) => fitLine(row, width));
+}
+
+/** Closed and every call completed, or loaded from a session. */
+export function isExploreSettled(item: ExploreItem): boolean {
+	return item.replayed || (!item.open && item.entries.every((entry) => isComplete(entry.status)));
+}
+
+/**
+ * Running while a started call is incomplete or the open block has started calls; then error when a call failed,
+ * success once settled, queued otherwise.
+ */
+export function exploreState(item: ExploreItem): DotState {
+	const started = item.entries.filter((entry) => entry.status !== "queued");
+	if (!item.replayed && (started.some((entry) => entry.status === "running") || (item.open && started.length > 0))) {
+		return "running";
+	}
+	if (item.entries.some((entry) => entry.status === "error")) return "error";
+	return isExploreSettled(item) ? "success" : "queued";
+}
+
+function isComplete(status: DotState): boolean {
+	return status === "success" || status === "error";
+}
+
+function exploreRuntime(item: ExploreItem, label: string, now: number): string | undefined {
+	if (item.replayed) return undefined;
+	if (label === "Explored") return item.durationMs === undefined ? undefined : formatPreciseDuration(item.durationMs);
+	return item.startedAt === undefined ? undefined : formatLiveDuration(now - item.startedAt);
+}
+
+function entryText(ctx: RenderContext, entry: ExploreEntry): string {
+	const { theme } = ctx;
+	const { label, detail, range } = describeEntry(entry);
+	return `${theme.fg("muted", label)} ${theme.fg("toolTitle", detail)}${range}`;
+}
+
+function describeEntry(entry: ExploreEntry): { label: string; detail: string; range: string } {
+	const text = (...names: string[]) => {
+		for (const name of names) {
+			const value = entry.args[name];
+			if (typeof value === "string") return sanitizeLine(value);
+		}
+		return "";
+	};
+	switch (entry.toolName) {
+		case "read":
+			return { label: "Read", detail: basename(text("path", "file_path")), range: readRange(entry.args) };
+		case "grep":
+			return { label: "Searched text", detail: text("pattern"), range: "" };
+		case "find":
+			return { label: "Searched files", detail: text("pattern"), range: "" };
+		case "ls":
+			return { label: "Listed", detail: text("path") || ".", range: "" };
+	}
+}
+
+/** ` L{start}-{end}` from `offset` / `limit`, ` L{start}-` without a limit, nothing when neither is given. */
+function readRange(args: Readonly<Record<string, unknown>>): string {
+	const offset = typeof args.offset === "number" ? args.offset : undefined;
+	const limit = typeof args.limit === "number" ? args.limit : undefined;
+	if (offset === undefined && limit === undefined) return "";
+	const start = offset !== undefined && offset > 0 ? offset : 1;
+	return limit === undefined ? ` L${start}-` : ` L${start}-${start + limit - 1}`;
+}
+
+function basename(path: string): string {
+	return (
+		path
+			.split(/[\\/]/)
+			.filter((part) => part !== "")
+			.pop() ?? path
+	);
+}
+
+function summary(entries: readonly ExploreEntry[]): string {
+	const searches = entries.filter((entry) => entry.toolName === "grep" || entry.toolName === "find").length;
+	const reads = entries.filter((entry) => entry.toolName === "read").length;
+	const listings = entries.filter((entry) => entry.toolName === "ls").length;
+	const failed = entries.filter((entry) => entry.status === "error").length;
+	return [
+		searches > 0 ? pluralize(searches, "search", "searches") : "",
+		reads > 0 ? pluralize(reads, "read", "reads") : "",
+		listings > 0 ? pluralize(listings, "listing", "listings") : "",
+		failed > 0 ? `${failed} failed` : "",
+	]
+		.filter((part) => part !== "")
+		.join(", ");
+}

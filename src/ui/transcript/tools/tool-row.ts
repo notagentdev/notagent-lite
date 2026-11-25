@@ -1,0 +1,53 @@
+import { sanitizeLine } from "../../text/sanitize.ts";
+import type { RenderContext } from "../context.ts";
+import type { EntryState } from "../entry-state.ts";
+import type { ToolItem } from "../items.ts";
+import { renderBashTool } from "./bash-tool.ts";
+import { renderEditTool } from "./edit-tool.ts";
+import { renderGenericTool } from "./generic-tool.ts";
+import { resultText, stringArg, wrapRows } from "./parts.ts";
+import { toolBlock } from "./tool-shell.ts";
+import { renderWriteTool } from "./write-tool.ts";
+
+/**
+ * A tool row. Built-in tools have their own look; a tool whose definition brings renderers (an extension tool, or
+ * an extension overriding a built-in) is drawn by them.
+ */
+export function renderToolRow(item: ToolItem, state: EntryState, ctx: RenderContext): string[] {
+	const renderers = item.renderers;
+	if (renderers?.renderCall || renderers?.renderResult || renderers?.renderShell === "self") {
+		return renderGenericTool(item, state, ctx);
+	}
+	switch (item.toolName) {
+		case "bash":
+		case "powershell":
+			return renderBashTool(item, state, ctx);
+		case "write":
+			return renderWriteTool(item, state, ctx);
+		case "edit":
+			return renderEditTool(item, state, ctx);
+		case "context_fold":
+			return renderContextFoldTool(item, state, ctx);
+		default:
+			return renderGenericTool(item, state, ctx);
+	}
+}
+
+/** `● Context_fold (fold <from> .. <to>)`, `(unfold <id>)`, `(search <query>)`; the result uncoloured at column 2. */
+function renderContextFoldTool(item: ToolItem, state: EntryState, ctx: RenderContext): string[] {
+	const text = (...names: string[]) => sanitizeLine(stringArg(item.args, ...names) ?? "").trim();
+	const action = text("action");
+	const detail =
+		action === "fold"
+			? `fold ${text("from")} .. ${text("to")}`
+			: action === "unfold"
+				? `unfold ${text("fold_id")}`
+				: action === "search"
+					? `search ${text("query")}`
+					: action;
+	const output = resultText(item.result).trim();
+	return toolBlock(item, state, ctx, {
+		call: (width) => wrapRows(detail, width),
+		result: output === "" ? undefined : (width) => wrapRows(output, width),
+	});
+}
