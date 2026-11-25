@@ -1,0 +1,670 @@
+import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
+import type { Model } from "@earendil-works/pi-ai";
+import type { RunOutcome } from "../agent/index.ts";
+import type { SessionStartEvent } from "../extensions/index.ts";
+import { cycleModel, effectiveThinkingLevel, getSupportedThinkingLevels, VIRTUAL_MODEL_API } from "../models/index.ts";
+import type { SessionManager } from "../session/index.ts";
+import { runCompaction } from "./compaction-control.ts";
+import type { CreateSessionRuntimeOptions } from "./create.ts";
+import { type RuntimeEvent, SessionEvents } from "./events.ts";
+import { bindExtensionActions } from "./extension-bindings.ts";
+import { measureContext } from "./fold-host.ts";
+import { Generation } from "./generation.ts";
+import { PromptInput, type PromptPreflight } from "./input.ts";
+import { runPromptLoop } from "./prompt-run.ts";
+import { discoverResources } from "./resources.ts";
+import { SessionOperations } from "./session-ops.ts";
+import { RuntimeState } from "./state.ts";
+import { contextUsage, sessionStats } from "./stats.ts";
+import type { BashResult, ExtensionBindings, ModelCycleResult, ModelMutationOptions } from "./types.ts";
+import { type UserShellOptions, userShell } from "./user-shell.ts";
+
+type ReplacementReason = Exclude<SessionStartEvent["reason"], "startup">;
+
+export class SessionRuntime {
+	private readonly machine = new RuntimeState();
+	private readonly events = new SessionEvents();
+	private readonly options: CreateSessionRuntimeOptions;
+	private readonly lifecycle = new SessionOperations(this);
+	private readonly input: PromptInput;
+	private generation: Generation;
+	private replacement?: { controller: AbortController; settlement: PromiseWithResolvers<void> };
+	private disposed = false;
+	private shell?: { controller: AbortController; completion: Promise<BashResult> };
+	private bindings?: ExtensionBindings;
+	private scope: NonNullable<CreateSessionRuntimeOptions["scopedModels"]>;
+
+	constructor(options: CreateSessionRuntimeOptions, listener?: (event: RuntimeEvent) => unknown) {
+		this.options = options;
+		this.input = new PromptInput(
+			{
+				current: () => this.generation,
+				checkActive: () => this.checkActive(),
+				run: (work) => this.runPrompt(work),
+				beforePrompt: async (generation, signal) => {
+					await this.shell?.completion;
+					await generation.recoverInterruptedTools(signal);
+					await this.flushBash(generation, signal);
+				},
+			},
+			options,
+		);
+		this.scope = [...(options.scopedModels ?? [])];
+		if (listener) this.events.subscribe(listener);
+		this.generation = new Generation(options.session, options, options, this.events, this.machine);
+	}
+
+	private bind(generation: Generation, sharesModels = false): void {
+		bindExtensionActions(this, generation, sharesModels);
+		if (this.bindings) this.bindMode(generation, this.bindings);
+	}
+
+	private bindMode(generation: Generation, bindings: ExtensionBindings): void {
+		if (bindings.uiContext || bindings.mode) generation.extensions.setUIContext(bindings.uiContext, bindings.mode);
+		if (bindings.commandContextActions) generation.extensions.bindCommandContext(bindings.commandContextActions);
+		if (bindings.onError) generation.extensions.onError(bindings.onError);
+	}
+
+	bindExtensions(bindings: ExtensionBindings): void {
+		this.bindings = bindings;
+		this.bindMode(this.generation, bindings);
+	}
+
+	async initialize(): Promise<void> {
+		this.bind(this.generation);
+		this.generation.acceptActions = true;
+		try {
+			await this.exclusive(() => this.sessionStarted(this.generation, "startup"));
+		} catch (error) {
+			this.generation.extensions.invalidate();
+			throw error;
+		}
+	}
+
+	private async sessionStarted(
+		generation: Generation,
+		reason: SessionStartEvent["reason"],
+		previousSessionFile?: string,
+	) {
+		const recovery = generation.session.getTailRecovery();
+		if (recovery && reason !== "reload") this.events.emit({ type: "session_recovered", recovery });
+		await generation.extensions.emit({ type: "session_start", reason, previousSessionFile });
+		generation.extensions.reportUnhandledMcpServers();
+		generation.extensionResourcePaths = await discoverResources(generation, reason === "reload" ? "reload" : "startup");
+		generation.observeHook({
+			event: "SessionStart",
+			source:
+				reason === "startup"
+					? (this.options.startSource ?? (generation.session.getEntryCount() ? "resume" : "new"))
+					: reason,
+		});
+	}
+
+	get phase() {
+		return this.machine.phase;
+	}
+	get runId() {
+		return this.machine.runId;
+	}
+	get isIdle() {
+		return this.phase === "idle" && !this.shell && !this.replacement;
+	}
+	get isStreaming() {
+		return this.phase !== "idle" && this.replacement === undefined;
+	}
+	get isCompacting() {
+		return this.phase === "compacting";
+	}
+	get isRetrying() {
+		return this.phase === "retry-wait";
+	}
+	get isBashRunning() {
+		return this.shell !== undefined;
+	}
+	get hasPendingBashMessages() {
+		return this.generation.pendingBash.length > 0;
+	}
+	get model() {
+		return this.generation.model;
+	}
+	get thinkingLevel() {
+		return this.generation.thinking;
+	}
+	get modelRuntime() {
+		return this.generation.models;
+	}
+	get settingsManager() {
+		return this.generation.settings;
+	}
+	get extensionResourcePaths() {
+		return structuredClone(this.generation.extensionResourcePaths);
+	}
+	get resourceLoader() {
+		return this.generation.resources;
+	}
+	get sessionManager() {
+		return this.generation.session;
+	}
+	get extensionRunner() {
+		return this.generation.extensions;
+	}
+	get sessionId() {
+		return this.sessionManager.getSessionId();
+	}
+	get sessionFile() {
+		return this.sessionManager.getSessionFile();
+	}
+	get sessionName() {
+		return this.sessionManager.getSessionName();
+	}
+	get systemPrompt() {
+		return String((this.generation.runSystem ?? this.generation.system).content);
+	}
+	get scopedModels() {
+		return this.scope;
+	}
+	setScopedModels(models: CreateSessionRuntimeOptions["scopedModels"]): void {
+		this.scope = [...(models ?? [])];
+	}
+	get projectTrusted() {
+		return this.generation.dependencies.projectTrusted ?? false;
+	}
+	get messages() {
+		return this.generation.project().messages.slice();
+	}
+	get pendingMessageCount() {
+		return this.generation.queue.pendingCount;
+	}
+	get promptTemplates() {
+		return this.resourceLoader.getPrompts().prompts.slice();
+	}
+	get autoCompactionEnabled() {
+		return this.settingsManager.getCompactionEnabled();
+	}
+	get autoRetryEnabled() {
+		return this.settingsManager.getRetryEnabled();
+	}
+	get steeringMode() {
+		return this.settingsManager.getSteeringMode();
+	}
+	get followUpMode() {
+		return this.settingsManager.getFollowUpMode();
+	}
+
+	subscribe(listener: (event: RuntimeEvent) => unknown) {
+		return this.events.subscribe(listener);
+	}
+	setAutoCompactionEnabled(enabled: boolean) {
+		this.settingsManager.setCompactionEnabled(enabled);
+	}
+	setAutoRetryEnabled(enabled: boolean) {
+		this.settingsManager.setRetryEnabled(enabled);
+	}
+	setSteeringMode(mode: "all" | "one-at-a-time") {
+		this.settingsManager.setSteeringMode(mode);
+	}
+	setFollowUpMode(mode: "all" | "one-at-a-time") {
+		this.settingsManager.setFollowUpMode(mode);
+	}
+	hasExtensionHandlers(eventType: string) {
+		return this.extensionRunner.hasHandlers(eventType);
+	}
+	getActiveTools() {
+		return this.generation.catalog.active.slice();
+	}
+	getActiveToolNames() {
+		return this.getActiveTools();
+	}
+	getCallableToolNames() {
+		return this.generation.catalog.callable.map(({ name }) => name);
+	}
+	getAllTools() {
+		return this.generation.catalog.getAll();
+	}
+	getToolDefinition(name: string) {
+		return this.generation.catalog.getDefinition(name);
+	}
+	setActiveTools(names: readonly string[]) {
+		if (this.generation.catalog.setActive(names)) this.generation.rebuildSystem();
+	}
+	setActiveToolsByName(names: string[]) {
+		this.setActiveTools(names);
+	}
+	getSteeringMessages() {
+		return this.generation.pending().steering;
+	}
+	getFollowUpMessages() {
+		return this.generation.pending().followUp;
+	}
+	clearQueue() {
+		return this.generation.queueText(this.generation.queue.clear());
+	}
+	getContextUsage() {
+		const generation = this.generation;
+		return generation.model
+			? contextUsage(
+					measureContext(generation, generation.runSystem ?? generation.system),
+					generation.model.contextWindow,
+				)
+			: undefined;
+	}
+	getSessionStats() {
+		return sessionStats(this.sessionManager, this.getContextUsage());
+	}
+
+	waitForIdle(): Promise<void> {
+		const shell = this.shell?.completion;
+		const exclusive = this.replacement?.settlement.promise;
+		return Promise.allSettled([this.machine.wait(), ...(shell ? [shell] : []), ...(exclusive ? [exclusive] : [])]).then(
+			() => undefined,
+		);
+	}
+
+	abort(): Promise<void> {
+		this.replacement?.controller.abort();
+		this.machine.cancel();
+		this.abortBash();
+		return this.waitForIdle();
+	}
+
+	abortBash() {
+		this.shell?.controller.abort();
+	}
+	abortCompaction() {
+		if (this.isCompacting) this.machine.cancel();
+	}
+	abortBranchSummary() {
+		this.abortCompaction();
+	}
+	abortRetry() {
+		if (this.isRetrying) this.machine.cancel();
+	}
+
+	private checkActive(): void {
+		if (this.disposed || this.replacement) throw new Error("Session is unavailable during replacement or shutdown");
+	}
+
+	prompt = (...args: Parameters<PromptInput["prompt"]>) => this.input.prompt(...args);
+
+	steer = (...args: Parameters<PromptInput["steer"]>) => this.input.steer(...args);
+
+	followUp = (...args: Parameters<PromptInput["followUp"]>) => this.input.followUp(...args);
+
+	sendCustomMessage = (...args: Parameters<PromptInput["sendCustomMessage"]>) => this.input.sendCustomMessage(...args);
+
+	sendUserMessage = (...args: Parameters<PromptInput["sendUserMessage"]>) => this.input.sendUserMessage(...args);
+
+	private runPrompt(preflight: PromptPreflight): Promise<void> {
+		const generation = this.generation;
+		let outcome: RunOutcome | undefined;
+		let started = false;
+		return this.machine.run(
+			async (signal) => {
+				try {
+					signal.throwIfAborted();
+					const initial = await preflight(generation, signal);
+					if (!initial || signal.aborted) return;
+					this.machine.move("running");
+					started = true;
+					outcome = await runPromptLoop(generation, this.options, initial, signal);
+					if (outcome.status === "failed") throw outcome.error;
+				} catch (error) {
+					if (!signal.aborted) {
+						outcome = { status: "failed", error, messages: outcome?.messages ?? [] };
+						throw error;
+					}
+				} finally {
+					generation.runSystem = undefined;
+					await this.flushBash(generation);
+				}
+			},
+			(aborted) => {
+				const interrupted = aborted || outcome?.status === "aborted";
+				if (started) this.observeStop(generation, interrupted, outcome);
+				generation.notify({ type: "agent_settled", aborted: interrupted });
+			},
+		);
+	}
+
+	private observeStop(generation: Generation, aborted: boolean, outcome: RunOutcome | undefined): void {
+		const event = aborted
+			? "Interrupt"
+			: outcome?.status === "failed" || outcome?.status === "error"
+				? "StopFailure"
+				: "Stop";
+		generation.observeHook({ event });
+		if (event !== "Stop")
+			generation.observeHook({
+				event: "Notification",
+				notification_type: "idle_prompt",
+				message: event === "Interrupt" ? "The turn was interrupted." : "The turn ended with an error.",
+			});
+	}
+
+	executeUserShell(input: string, onChunk?: (chunk: string) => void): Promise<BashResult> {
+		if (!input.startsWith("!")) throw new Error("A user shell command must start with !");
+		const excludeFromContext = input.startsWith("!!");
+		return this.executeBash(input.slice(excludeFromContext ? 2 : 1).trimStart(), onChunk, { excludeFromContext });
+	}
+
+	executeBash(command: string, onChunk?: (chunk: string) => void, options: UserShellOptions = {}): Promise<BashResult> {
+		this.checkActive();
+		if (this.shell) throw new Error("A user shell command is already running");
+		const generation = this.generation;
+		const controller = new AbortController();
+		const completion = Promise.resolve()
+			.then(() => userShell(generation, command, controller.signal, options, onChunk))
+			.then(async (result) => {
+				await this.recordBashResult(command, result, options);
+				return result;
+			})
+			.finally(() => {
+				this.shell = undefined;
+			});
+		this.shell = { controller, completion };
+		return completion;
+	}
+
+	async recordBashResult(command: string, result: BashResult, options?: UserShellOptions): Promise<void> {
+		const generation = this.generation;
+		const message: AgentMessage = {
+			...result,
+			role: "bashExecution",
+			command,
+			timestamp: Date.now(),
+			excludeFromContext: options?.excludeFromContext,
+		};
+		if (this.phase !== "idle") generation.pendingBash.push(message);
+		else {
+			await generation.recoverInterruptedTools();
+			await generation.commit(message, { announce: true });
+		}
+	}
+
+	private async flushBash(generation: Generation, signal?: AbortSignal) {
+		while (generation.pendingBash.length) {
+			const message = generation.pendingBash[0];
+			if (!message) break;
+			await generation.commit(message, { signal, announce: true });
+			generation.pendingBash.shift();
+		}
+	}
+
+	async setSessionName(name: string): Promise<void> {
+		this.checkActive();
+		const generation = this.generation;
+		await generation.writes.run(async () => {
+			const previous = generation.session.getSessionName();
+			await generation.session.appendSessionInfo(name.trim());
+			const nameAfter = generation.session.getSessionName();
+			if (previous !== nameAfter) generation.notify({ type: "session_info_changed", name: nameAfter });
+		});
+	}
+
+	setModel(model: Model<string>, options?: ModelMutationOptions): Promise<void> {
+		return this.selectModel(model, "set", options).then((accepted) => {
+			if (!accepted) throw new Error(`No usable credentials for "${model.provider}"`);
+		});
+	}
+
+	setExtensionModel(model: Model<string>): Promise<boolean> {
+		return this.selectModel(model, "set");
+	}
+
+	async cycleModel(
+		direction: "forward" | "backward" = "forward",
+		options?: ModelMutationOptions,
+	): Promise<ModelCycleResult | undefined> {
+		const scope = this.scopedModels.length
+			? this.scopedModels
+			: this.extensionRunner
+					.getModelRegistry()
+					.getAvailable()
+					.map((model) => ({ model }));
+		const selected = cycleModel(scope, this.model, direction === "forward" ? 1 : -1);
+		if (!selected || selected.model === this.model) return;
+		if (!(await this.selectModel(selected.model, "cycle", options, selected.thinkingLevel))) return;
+		return { model: selected.model, thinkingLevel: this.thinkingLevel, isScoped: this.scopedModels.length > 0 };
+	}
+
+	getAvailableThinkingLevels(): ThinkingLevel[] {
+		return this.model ? getSupportedThinkingLevels(this.model) : ["off"];
+	}
+	supportsThinking() {
+		return this.model?.reasoning === true;
+	}
+
+	async cycleThinkingLevel(options?: ModelMutationOptions): Promise<ThinkingLevel | undefined> {
+		if (!this.supportsThinking()) return;
+		const levels = this.getAvailableThinkingLevels();
+		const next = levels[(levels.indexOf(this.thinkingLevel) + 1) % levels.length];
+		if (next === undefined) return;
+		await this.setThinkingLevel(next, options);
+		return next;
+	}
+
+	private async selectModel(
+		model: Model<string>,
+		source: "set" | "cycle",
+		options?: ModelMutationOptions,
+		thinking?: ThinkingLevel,
+	): Promise<boolean> {
+		this.checkActive();
+		const generation = this.generation;
+		return generation.writes.run(async () => {
+			const auth =
+				model.api === VIRTUAL_MODEL_API
+					? generation.models.getModel(model.provider, model.id)?.api === VIRTUAL_MODEL_API
+					: await generation.models.getAuth(model);
+			if (!auth) return false;
+			const previousModel = generation.model;
+			await generation.session.appendModelChange(model.provider, model.id);
+			generation.model = model;
+			await this.persistThinking(
+				generation,
+				effectiveThinkingLevel(model, { explicit: thinking ?? generation.thinking }),
+			);
+			if (options?.persist) {
+				generation.settings.setDefaultProvider(model.provider);
+				generation.settings.setDefaultModel(model.id);
+			}
+			generation.notifyExtension({ type: "model_select", model, previousModel, source });
+			return true;
+		});
+	}
+
+	setThinkingLevel(level: ThinkingLevel, options?: ModelMutationOptions): Promise<void> {
+		this.checkActive();
+		const generation = this.generation;
+		return generation.writes.run(async () => {
+			await this.persistThinking(generation, effectiveThinkingLevel(generation.model, { explicit: level }));
+			if (options?.persist) generation.settings.setDefaultThinkingLevel(level);
+		});
+	}
+
+	private async persistThinking(generation: Generation, level: ThinkingLevel): Promise<void> {
+		const previousLevel = generation.thinking;
+		if (level === previousLevel) return;
+		await generation.session.appendThinkingLevelChange(level);
+		generation.thinking = level;
+		generation.events.emit({ type: "thinking_level_changed", level });
+		generation.notifyExtension({ type: "thinking_level_select", level, previousLevel });
+	}
+
+	async compact(customInstructions?: string) {
+		this.checkActive();
+		return this.exclusive(async (exclusiveSignal) =>
+			this.machine.run(async (operationSignal) => {
+				const signal = AbortSignal.any([exclusiveSignal, operationSignal]);
+				if (signal.aborted) throw new Error("Compaction cancelled");
+				const generation = this.generation;
+				await generation.recoverInterruptedTools(signal);
+				const model = generation.model;
+				if (!model) throw new Error("No model selected");
+				const result = await runCompaction(generation, model, "manual", signal, customInstructions);
+				if (!result) throw new Error(signal.aborted ? "Compaction cancelled" : "No compaction checkpoint was created");
+				return result;
+			}),
+		);
+	}
+
+	operation<T>(work: (generation: Generation, signal: AbortSignal) => Promise<T>): Promise<T> {
+		this.checkActive();
+		const generation = this.generation;
+		return this.machine.run(async (signal) => {
+			await generation.writes.flush();
+			return work(generation, signal);
+		});
+	}
+
+	private async exclusive<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+		const exclusive = { controller: new AbortController(), settlement: Promise.withResolvers<void>() };
+		this.replacement = exclusive;
+		try {
+			this.machine.cancel();
+			this.abortBash();
+			await Promise.allSettled([this.machine.wait(), this.shell?.completion]);
+			return await work(exclusive.controller.signal);
+		} finally {
+			this.replacement = undefined;
+			exclusive.settlement.resolve();
+		}
+	}
+
+	/** New-generation startup may schedule turn-producing actions after the handover. */
+	async whenReady(generation: Generation, work: () => Promise<void>): Promise<void> {
+		if (this.replacement) await this.replacement.settlement.promise;
+		if (generation !== this.generation || !generation.acceptActions || this.disposed) return;
+		await work();
+	}
+
+	async replace(
+		reason: ReplacementReason,
+		stage: (old: Generation, signal: AbortSignal) => Promise<SessionManager | undefined>,
+	): Promise<boolean> {
+		this.checkActive();
+		return this.exclusive((exclusiveSignal) =>
+			this.machine.run(async (operationSignal) => {
+				const signal = AbortSignal.any([exclusiveSignal, operationSignal]);
+				if (signal.aborted) return true;
+				const old = this.generation;
+				old.acceptActions = false;
+				try {
+					await old.writes.flush();
+					const session = await stage(old, signal);
+					if (!session) return true;
+					if (signal.aborted) {
+						if (session !== old.session) await session.close();
+						return true;
+					}
+					let next: Generation | undefined;
+					try {
+						next = await this.stageGeneration(old, session, reason, signal);
+					} finally {
+						if (!next && session !== old.session) await session.close();
+					}
+					if (!next) return true;
+					const previousSessionFile = old.session.getSessionFile();
+					this.generation = next;
+					try {
+						await old.extensions.emit({
+							type: "session_shutdown",
+							reason,
+							targetSessionFile: session.getSessionFile(),
+						});
+						old.observeHook({ event: "SessionEnd", reason });
+					} finally {
+						old.extensions.invalidate();
+						const cleanup = await Promise.allSettled([
+							session !== old.session ? old.session.close() : undefined,
+							next.models !== old.models ? old.models.close() : undefined,
+						]);
+						for (const result of cleanup) {
+							if (result.status === "rejected") this.events.emit({ type: "observer_error", error: result.reason });
+						}
+					}
+					next.acceptActions = true;
+					try {
+						await this.sessionStarted(next, reason, previousSessionFile);
+					} catch (error) {
+						this.events.emit({ type: "observer_error", error });
+					}
+					return false;
+				} finally {
+					if (this.generation === old) old.acceptActions = true;
+				}
+			}),
+		);
+	}
+
+	private async stageGeneration(
+		old: Generation,
+		session: SessionManager,
+		reason: ReplacementReason,
+		signal: AbortSignal,
+	) {
+		if (
+			!this.options.buildGeneration &&
+			(old.dependencies.extensions || reason === "reload" || session.getCwd() !== old.cwd)
+		)
+			throw new Error("Session replacement requires a generation builder for extensions and resource reload");
+		const dependencies = this.options.buildGeneration
+			? await this.options.buildGeneration(session, reason, signal)
+			: { ...old.dependencies, extensions: undefined };
+		let next: Generation | undefined;
+		try {
+			if (dependencies.extensions === old.extensions)
+				throw new Error("Session replacement requires a fresh extension runner");
+			signal.throwIfAborted();
+			const sharesModels = dependencies.models === old.models;
+			if (sharesModels && old.registeredProviders)
+				throw new Error("Session replacement requires isolated extension provider registrations");
+			const options = reason === "reload" ? { ...this.options, activeTools: old.catalog.active.slice() } : this.options;
+			next = new Generation(session, dependencies, options, this.events, this.machine);
+			this.bind(next, sharesModels);
+			signal.throwIfAborted();
+			return next;
+		} catch (error) {
+			const stagedRunner = next?.extensions ?? dependencies.extensions;
+			if (stagedRunner !== old.extensions) stagedRunner?.invalidate();
+			if (dependencies.models !== old.models) await dependencies.models.close();
+			if (signal.aborted) return;
+			throw error;
+		}
+	}
+
+	newSession = (...args: Parameters<SessionOperations["newSession"]>) => this.lifecycle.newSession(...args);
+	switchSession = (...args: Parameters<SessionOperations["switchSession"]>) => this.lifecycle.switchSession(...args);
+	fork = (...args: Parameters<SessionOperations["fork"]>) => this.lifecycle.fork(...args);
+	navigateTree = (...args: Parameters<SessionOperations["navigateTree"]>) => this.lifecycle.navigateTree(...args);
+	reload = () => this.lifecycle.reload();
+
+	createReplacedSessionContext() {
+		return this.extensionRunner.createReplacedSessionContext(
+			(message, options) => this.sendCustomMessage(message, options),
+			(content, options) => this.sendUserMessage(content, options),
+		);
+	}
+
+	requestShutdown() {
+		const callback = this.bindings?.shutdownHandler ?? this.options.onShutdown;
+		if (callback) callback();
+		else this.generation.detach(this.dispose());
+	}
+
+	async dispose(): Promise<void> {
+		if (this.disposed) return;
+		this.disposed = true;
+		await this.abort();
+		const generation = this.generation;
+		generation.acceptActions = false;
+		try {
+			await generation.writes.flush();
+			await generation.extensions.emit({ type: "session_shutdown", reason: "quit" });
+			await generation.hook({ event: "SessionEnd", reason: "quit" });
+		} finally {
+			generation.extensions.invalidate();
+			await Promise.all([generation.session.close(), generation.models.close()]);
+		}
+	}
+}

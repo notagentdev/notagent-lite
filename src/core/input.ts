@@ -1,0 +1,244 @@
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import type { InputKind } from "../agent/index.ts";
+import { shouldCompact } from "../compaction/index.ts";
+import type { BeforeAgentStartTrigger, InputSource } from "../extensions/index.ts";
+import { VIRTUAL_MODEL_API } from "../models/index.ts";
+import { expandPromptTemplate, expandSkillCommand } from "../resources/index.ts";
+import type { CustomMessage } from "../session/index.ts";
+import { runCompaction } from "./compaction-control.ts";
+import type { CreateSessionRuntimeOptions } from "./create.ts";
+import { measureContext } from "./fold-host.ts";
+import type { Generation } from "./generation.ts";
+import { prepareSystem } from "./request.ts";
+import type { PromptOptions, QueuedInputDisposition } from "./types.ts";
+
+type CustomContent = Pick<CustomMessage, "customType" | "content" | "display" | "details">;
+type CustomOptions = { triggerTurn?: boolean; deliverAs?: InputKind | "nextTurn" };
+type RunInput = Extract<AgentMessage, { role: "user" | "custom" }>;
+
+function customMessage(message: CustomContent): CustomMessage {
+	return { ...message, role: "custom", content: message.content ?? [], timestamp: Date.now() };
+}
+
+function userMessage(text: string, images?: ImageContent[]): RunInput {
+	return { role: "user", content: [{ type: "text", text }, ...(images ?? [])], timestamp: Date.now() };
+}
+
+export type PromptPreflight = (generation: Generation, signal: AbortSignal) => Promise<AgentMessage[] | undefined>;
+interface InputPorts {
+	current: () => Generation;
+	checkActive: () => void;
+	run: (work: PromptPreflight) => Promise<void>;
+	beforePrompt: (generation: Generation, signal: AbortSignal) => Promise<void>;
+}
+
+export class PromptInput {
+	private readonly ports: InputPorts;
+	private readonly options: CreateSessionRuntimeOptions;
+
+	constructor(ports: InputPorts, options: CreateSessionRuntimeOptions) {
+		this.ports = ports;
+		this.options = options;
+	}
+
+	private command(text: string) {
+		const match = /^\/([^\s]+)(?:\s+(.*))?$/s.exec(text);
+		const name = match?.[1];
+		const command = name ? this.ports.current().extensions.getCommand(name) : undefined;
+		return command ? { command, args: match?.[2] ?? "" } : undefined;
+	}
+
+	private async expand(generation: Generation, text: string): Promise<string> {
+		const template = expandPromptTemplate(text, generation.resources.getPrompts().prompts);
+		return generation.settings.getEnableSkillCommands()
+			? expandSkillCommand(template, generation.resources.getSkills().skills)
+			: template;
+	}
+
+	private async input(
+		generation: Generation,
+		text: string,
+		options: PromptOptions,
+	): Promise<{ text: string; images?: ImageContent[] } | undefined> {
+		const { images, source = "interactive", streamingBehavior, expandPromptTemplates = true } = options;
+		const result = await generation.extensions.emitInput(text, images, source, streamingBehavior);
+		if (result.action === "handled") return undefined;
+		const body = result.action === "transform" ? result.text : text;
+		return {
+			text: expandPromptTemplates ? await this.expand(generation, body) : body,
+			images: result.action === "transform" ? (result.images ?? images) : images,
+		};
+	}
+
+	prompt = async (text: string, options: PromptOptions = {}): Promise<void> => {
+		this.ports.checkActive();
+		const command = options.expandPromptTemplates !== false ? this.command(text) : undefined;
+		if (command) {
+			await command.command.handler(command.args, this.ports.current().extensions.createCommandContext());
+			options.preflightResult?.("handled");
+			return;
+		}
+		if (this.ports.current().machine.phase !== "idle") {
+			const disposition = await this.enqueue(text, options);
+			options.preflightResult?.(disposition);
+			return;
+		}
+		await this.ports.run(async (generation, signal) => {
+			const input = await this.input(generation, text, options);
+			signal.throwIfAborted();
+			if (!input) {
+				options.preflightResult?.("handled");
+				return;
+			}
+			return this.preflight(
+				generation,
+				userMessage(input.text, input.images),
+				{ messageType: "user", prompt: input.text, images: input.images },
+				signal,
+				options.preflightResult,
+			);
+		});
+	};
+
+	private async enqueue(text: string, options: PromptOptions): Promise<QueuedInputDisposition> {
+		const generation = this.ports.current();
+		const runId = generation.machine.runId;
+		const signal = generation.signal;
+		const input = await this.input(generation, text, options);
+		if (!input) return "handled";
+		if (generation !== this.ports.current() || !generation.acceptActions)
+			throw new Error("Input belongs to an inactive session");
+		const kind = options.streamingBehavior;
+		if (!kind) throw new Error("Delivery mode is required during agent activity");
+		generation.queue.enqueue(kind, userMessage(input.text, input.images));
+		generation.observeHook(
+			{
+				event: "UserPromptQueued",
+				prompt: input.text,
+				queue: kind === "steer" ? "steer" : "follow_up",
+				image_count: input.images?.length ?? 0,
+				queue_length: generation.queue.pendingCount,
+			},
+			signal,
+		);
+		if (
+			this.ports.current().machine.phase === "idle" &&
+			runId !== undefined &&
+			!signal?.aborted &&
+			generation.queue.pendingCount
+		) {
+			// Input policy can finish after the previous run settles. Preserve its queue identity.
+			await this.ports.run(async (current, signal) => this.preflight(current, undefined, undefined, signal));
+		}
+		return "queued";
+	}
+
+	steer = (text: string, images?: ImageContent[], options?: { source?: InputSource }) => {
+		return this.queueUser("steer", text, images, options?.source);
+	};
+
+	followUp = (text: string, images?: ImageContent[], options?: { source?: InputSource }) => {
+		return this.queueUser("followUp", text, images, options?.source);
+	};
+
+	private queueUser(kind: InputKind, text: string, images?: ImageContent[], source?: InputSource) {
+		this.ports.checkActive();
+		if (this.command(text)) throw new Error("Extension commands cannot be queued");
+		return this.enqueue(text, { images, source, streamingBehavior: kind });
+	}
+
+	sendUserMessage = async (
+		content: string | (TextContent | ImageContent)[],
+		options?: { deliverAs?: InputKind; expandPromptTemplates?: boolean },
+	) => {
+		const text =
+			typeof content === "string"
+				? content
+				: content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+		const images = typeof content === "string" ? undefined : content.filter((part) => part.type === "image");
+		await this.prompt(text, {
+			images,
+			source: "extension",
+			streamingBehavior: options?.deliverAs,
+			expandPromptTemplates: options?.expandPromptTemplates ?? false,
+		});
+	};
+
+	sendCustomMessage = async (message: CustomContent, options?: CustomOptions): Promise<void> => {
+		this.ports.checkActive();
+		const generation = this.ports.current();
+		const custom = customMessage(message);
+		if (options?.deliverAs === "nextTurn") {
+			generation.nextTurn.push(custom);
+		} else if (this.ports.current().machine.phase !== "idle") {
+			if (options?.triggerTurn === false) generation.deferred.push(custom);
+			else generation.queue.enqueue(options?.deliverAs ?? "steer", custom);
+		} else if (options?.triggerTurn) {
+			await this.ports.run((current, signal) =>
+				this.preflight(current, custom, { messageType: "custom", message: custom }, signal),
+			);
+		} else {
+			await generation.recoverInterruptedTools();
+			await generation.commit(custom, { announce: true });
+		}
+	};
+
+	private async preflight(
+		generation: Generation,
+		input: RunInput | undefined,
+		trigger: BeforeAgentStartTrigger | undefined,
+		signal: AbortSignal,
+		disposition?: PromptOptions["preflightResult"],
+	): Promise<AgentMessage[]> {
+		await this.ports.beforePrompt(generation, signal);
+		signal.throwIfAborted();
+		const model = generation.model;
+		if (!model && !this.options.prepareRequest) throw new Error("No model selected");
+		if (model && model.api !== VIRTUAL_MODEL_API) {
+			const { apiKey, env } = generation.requestOptions(model);
+			const auth = await generation.models.getAuth(model, { signal, apiKey, env });
+			signal.throwIfAborted();
+			if (!auth && !apiKey && generation.models.getCompatibilityRequestConfig(model).authHeader)
+				throw new Error(`No API key found for "${model.provider}"`);
+		}
+		if (
+			model &&
+			model.api !== VIRTUAL_MODEL_API &&
+			model.contextWindow > 0 &&
+			shouldCompact(measureContext(generation), model.contextWindow, generation.settings.getCompactionSettings(model))
+		) {
+			try {
+				await runCompaction(generation, model, "threshold", signal);
+			} catch (error) {
+				generation.events.emit({ type: "observer_error", error });
+			}
+			signal.throwIfAborted();
+		}
+		const additional: AgentMessage[] = [];
+		if (trigger?.messageType === "user") {
+			const result = await generation.hook({ event: "UserPromptSubmit", prompt: trigger.prompt }, signal);
+			signal.throwIfAborted();
+			if (result?.status === "cancelled") throw new Error("Prompt hook was cancelled");
+			if (result?.decision === "deny") throw new Error(result.reason);
+			if (result?.context)
+				additional.push(
+					customMessage({
+						customType: "hook_context",
+						content: [{ type: "text", text: result.context }],
+						display: false,
+					}),
+				);
+		}
+		if (trigger && generation.extensions.hasHandlers("before_agent_start")) {
+			const result = await generation.extensions.emitBeforeAgentStart(trigger, generation.systemOptions);
+			signal.throwIfAborted();
+			const override = prepareSystem(result.systemPromptOptions, generation.catalog.declarations);
+			if (result.systemPromptOptions.forceSystemPrompt !== undefined || override.content !== generation.system.content)
+				generation.runSystem = override;
+			additional.push(...result.messages.map(customMessage));
+		}
+		disposition?.("started");
+		return [...(input ? [input] : []), ...generation.nextTurn, ...additional];
+	}
+}

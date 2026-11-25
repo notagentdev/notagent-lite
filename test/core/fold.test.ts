@@ -1,0 +1,126 @@
+import { fauxAssistantMessage, fauxToolCall, type Message } from "@earendil-works/pi-ai";
+import { builtinModels, getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
+import { expect, it } from "vitest";
+import { FOLD_ENTRY_TYPE, FOLD_REMINDER_TYPE, pinFoldFrontier } from "../../src/fold/index.ts";
+import { fixture, required, text } from "./fixture.ts";
+
+async function anthropicPayload(messages: Message[]) {
+	const model = getBuiltinModel("anthropic", "claude-sonnet-4-6");
+	let payload: unknown;
+	const result = await builtinModels()
+		.streamSimple(
+			model,
+			{ messages },
+			{
+				apiKey: "offline-test-key",
+				cacheRetention: "short",
+				onPayload: (body, physical) => {
+					payload = pinFoldFrontier(body, physical.api);
+					throw new Error("Captured test payload before dispatch");
+				},
+			},
+		)
+		.result();
+	expect(result.errorMessage).toContain("Captured test payload before dispatch");
+	if (
+		typeof payload !== "object" ||
+		payload === null ||
+		!("messages" in payload) ||
+		!Array.isArray(payload.messages) ||
+		!("system" in payload) ||
+		!("tools" in payload)
+	)
+		throw new Error("Missing Anthropic payload fields");
+	const blocks = payload.messages.flatMap((entry) => {
+		const parts: unknown[] = Array.isArray(entry.content) ? entry.content : [entry.content];
+		return parts.map((part) => JSON.stringify({ role: entry.role, part }));
+	});
+	return { system: JSON.stringify(payload.system), tools: JSON.stringify(payload.tools), blocks };
+}
+
+it("calls the real context_fold tool, keeps the provider prefix byte for byte and emits a reminder on growth", async () => {
+	const large = "retired evidence ".repeat(240);
+	const { runtime, faux, payloads } = await fixture([], {
+		models: [{ id: "folding", contextWindow: 2000 }],
+		payload: true,
+		persist: true,
+	});
+	faux.setResponses([fauxAssistantMessage(large), fauxAssistantMessage("small finished step")]);
+	await runtime.sendCustomMessage({ customType: FOLD_REMINDER_TYPE, content: "older reminder", display: false });
+	await runtime.prompt("preserved first question");
+	await runtime.prompt("preserved second question");
+	const from = required(
+		runtime.sessionManager.getBranch().find((entry) => entry.type === "message" && entry.message.role === "assistant"),
+	);
+	faux.appendResponses([
+		fauxAssistantMessage(
+			fauxToolCall("context_fold", {
+				action: "fold",
+				from: from.id,
+				to: from.id,
+				summary: "one compact summary",
+			}),
+		),
+		fauxAssistantMessage("done"),
+	]);
+	await runtime.prompt("fold old work");
+	const before = required(payloads[2]);
+	const after = required(payloads[3]);
+	const boundary = before.findIndex((message) => text(message) === large);
+	expect(boundary).toBeGreaterThanOrEqual(3);
+	expect(JSON.stringify(before.slice(0, boundary))).toBe(JSON.stringify(after.slice(0, boundary)));
+	expect(after.map(text)).toContain("older reminder");
+	expect(before.map(text).join("\n")).toContain("[Context reminder:");
+	expect(after.map(text).join("\n")).toContain("one compact summary");
+	expect(after.map(text)).not.toContain(large);
+	expect(after.map(text)).toContain("preserved second question");
+	const [beforeWire, afterWire] = await Promise.all([anthropicPayload(before), anthropicPayload(after)]);
+	const changedAt = beforeWire.blocks.findIndex((block) => block.includes(large));
+	expect(changedAt).toBeGreaterThanOrEqual(2);
+	expect(afterWire.blocks.slice(0, changedAt)).toEqual(beforeWire.blocks.slice(0, changedAt));
+	expect(afterWire.system).toBe(beforeWire.system);
+	expect(afterWire.tools).toBe(beforeWire.tools);
+	expect(
+		runtime.sessionManager
+			.getEntries()
+			.filter((entry) => entry.type === "custom" && entry.customType === FOLD_ENTRY_TYPE),
+	).toHaveLength(1);
+	const usage = runtime.getSessionStats().requests.at(-1)?.usage.totalTokens;
+	expect(runtime.getContextUsage()?.tokens).toBe(usage);
+	const path = required(runtime.sessionFile);
+	await runtime.newSession();
+	await runtime.switchSession(path);
+	expect(runtime.getContextUsage()?.tokens).toBe(usage);
+});
+
+it("returns the context_fold tail guard as a tool error without appending fold metadata", async () => {
+	const { runtime, faux } = await fixture([
+		fauxAssistantMessage("smaller folded step ".repeat(30)),
+		fauxAssistantMessage("large tail ".repeat(600)),
+	]);
+	await runtime.prompt("first question");
+	await runtime.prompt("second question");
+	const from = required(
+		runtime.sessionManager.getBranch().find((entry) => entry.type === "message" && entry.message.role === "assistant"),
+	);
+	faux.appendResponses([
+		fauxAssistantMessage(
+			fauxToolCall("context_fold", {
+				action: "fold",
+				from: from.id,
+				to: from.id,
+				summary: "should be rejected",
+			}),
+		),
+		fauxAssistantMessage("done"),
+	]);
+	await runtime.prompt("try a fold");
+	expect(
+		runtime.sessionManager
+			.getEntries()
+			.some((entry) => entry.type === "custom" && entry.customType === FOLD_ENTRY_TYPE),
+	).toBe(false);
+	const error = required(runtime.messages.find((message) => message.role === "toolResult"));
+	expect(error).toMatchObject({ isError: true });
+	if (error.role === "toolResult") expect(text(error)).toMatch(/re-sent without the prompt cache/);
+});

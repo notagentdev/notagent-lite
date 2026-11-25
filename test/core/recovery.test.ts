@@ -1,0 +1,185 @@
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { expect, it } from "vitest";
+import type { RuntimeEvent } from "../../src/core/index.ts";
+import { deferred, fixture, text } from "./fixture.ts";
+
+const transient = () =>
+	fauxAssistantMessage("failed attempt", { stopReason: "error", errorMessage: "503 service unavailable" });
+const retry = { enabled: true, maxRetries: 2, baseDelayMs: 1 };
+
+it("records transient attempts, retries successfully and excludes the failed message from requests", async () => {
+	const { runtime, payloads, faux } = await fixture([transient(), fauxAssistantMessage("recovered")], {
+		settings: { retry },
+		payload: true,
+	});
+	const events: RuntimeEvent[] = [];
+	runtime.subscribe((event) => {
+		events.push(event);
+	});
+	await runtime.prompt("work");
+	expect(faux.state.callCount).toBe(2);
+	expect(events).toContainEqual({ type: "auto_retry_end", success: true, attempt: 1, finalError: undefined });
+	expect(payloads[1]?.map(text)).not.toContain("failed attempt");
+	expect(runtime.messages.filter((item) => item.role === "assistant").map(text)).toEqual([
+		"failed attempt",
+		"recovered",
+	]);
+});
+
+it("exhausts automatic retries and records the final failure", async () => {
+	const { runtime, faux } = await fixture([transient(), transient(), transient()], { settings: { retry } });
+	const events: RuntimeEvent[] = [];
+	runtime.subscribe((event) => {
+		events.push(event);
+	});
+	await runtime.prompt("work");
+	expect(faux.state.callCount).toBe(3);
+	expect(events).toContainEqual({
+		type: "auto_retry_end",
+		success: false,
+		attempt: 2,
+		finalError: "503 service unavailable",
+	});
+});
+
+it("CORE-09 reports cancellation during retry wait without dispatching another attempt", async () => {
+	const { runtime, faux } = await fixture([transient()], { settings: { retry: { ...retry, baseDelayMs: 10000 } } });
+	const waiting = deferred();
+	const events: RuntimeEvent[] = [];
+	runtime.subscribe((event) => {
+		events.push(event);
+		if (event.type === "auto_retry_start") waiting.resolve();
+	});
+	const prompt = runtime.prompt("work");
+	await waiting.promise;
+	expect(runtime.phase).toBe("retry-wait");
+	await runtime.abort();
+	await prompt;
+	expect(faux.state.callCount).toBe(1);
+	expect(events).toContainEqual({ type: "auto_retry_end", success: false, attempt: 1, finalError: "Retry cancelled" });
+});
+
+it("CORE-09 reports cancellation after a retried stream has started", async () => {
+	const { runtime, faux } = await fixture([transient(), fauxAssistantMessage("continuing ".repeat(400))], {
+		settings: { retry },
+		tokensPerSecond: 2000,
+	});
+	const startedRetry = deferred();
+	const events: RuntimeEvent[] = [];
+	runtime.subscribe((event) => {
+		events.push(event);
+		if (event.type === "message_update" && faux.state.callCount === 2) startedRetry.resolve();
+	});
+	const prompt = runtime.prompt("work");
+	await startedRetry.promise;
+	await runtime.abort();
+	await prompt;
+	expect(events).toContainEqual({ type: "auto_retry_end", success: false, attempt: 1, finalError: "Retry cancelled" });
+	expect(faux.state.callCount).toBe(2);
+});
+
+const compaction = { enabled: true, reserveTokens: 100, keepRecentTokens: 15 };
+const old = "old evidence ".repeat(20);
+const history = [fauxAssistantMessage(old), fauxAssistantMessage("previous reply")];
+
+it("CORE-13 checks the final physical request after a large new prompt is admitted", async () => {
+	const { runtime, payloads } = await fixture(
+		[...history, fauxAssistantMessage("checkpoint"), fauxAssistantMessage("answer")],
+		{
+			models: [{ id: "small", contextWindow: 2400 }],
+			activeTools: [],
+			folding: false,
+			settings: { compaction },
+			payload: true,
+		},
+	);
+	await runtime.prompt("first");
+	await runtime.prompt("second");
+	const request = "recent user input ".repeat(600);
+	await runtime.prompt(request);
+	expect(payloads).toHaveLength(4);
+	expect(payloads[2]?.map(text).join("\n")).toContain(old.trim());
+	expect(payloads[3]?.map(text).join("\n")).toContain("<summary>\ncheckpoint");
+	expect(payloads[3]?.map(text)).toContain(request);
+	expect(runtime.sessionManager.getEntries().filter(({ type }) => type === "compaction")).toHaveLength(1);
+});
+
+it("compacts once and retries overflow without replaying the failed response", async () => {
+	const { runtime, payloads } = await fixture(
+		[
+			...history,
+			fauxAssistantMessage("rejected request", { stopReason: "error", errorMessage: "context length exceeded" }),
+			fauxAssistantMessage("recovered checkpoint"),
+			fauxAssistantMessage("final"),
+		],
+		{ settings: { compaction }, payload: true },
+	);
+	await runtime.prompt("first");
+	await runtime.prompt("second");
+	const events: RuntimeEvent[] = [];
+	runtime.subscribe((event) => {
+		events.push(event);
+	});
+	await runtime.prompt("third");
+	expect(payloads).toHaveLength(5);
+	expect(events).toContainEqual({ type: "compaction_start", reason: "overflow" });
+	expect(payloads[4]?.map(text).join("\n")).toContain("recovered checkpoint");
+	expect(payloads[4]?.map(text)).not.toContain("rejected request");
+	expect(runtime.messages.some((message) => message.role === "assistant" && text(message) === "final")).toBe(true);
+});
+
+it("CORE-23 records consumption for each summary attempt including transient failures", async () => {
+	const { runtime } = await fixture([...history, transient(), fauxAssistantMessage("checkpoint")], {
+		settings: { compaction, retry },
+	});
+	await runtime.prompt("first");
+	await runtime.prompt("second");
+	const result = await runtime.compact();
+	expect(result.summary).toContain("checkpoint");
+	const stats = runtime.getSessionStats();
+	const summaries = stats.requests.filter(({ kind }) => kind === "compaction");
+	expect(summaries).toHaveLength(2);
+	expect(summaries.every(({ usage }) => usage.totalTokens > 0)).toBe(true);
+	expect(stats.tokens.total).toBe(stats.requests.reduce((sum, { usage }) => sum + usage.totalTokens, 0));
+});
+
+it("aborts compaction during summarization and never commits a checkpoint", async () => {
+	const started = deferred();
+	const { runtime } = await fixture(
+		[
+			...history,
+			async (context, options) => {
+				if (!context.messages.length || !options?.signal) throw new Error("Expected a cancellable summary request");
+				const signal = options.signal;
+				started.resolve();
+				await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+				return fauxAssistantMessage("cancelled summary", { stopReason: "aborted" });
+			},
+		],
+		{ settings: { compaction }, payload: true },
+	);
+	await runtime.prompt("first");
+	await runtime.prompt("second");
+	const compacting = runtime.compact();
+	const result = expect(compacting).rejects.toThrow("Compaction cancelled");
+	await started.promise;
+	expect(runtime.phase).toBe("compacting");
+	await runtime.abort();
+	await result;
+	expect(runtime.sessionManager.getEntries().some(({ type }) => type === "compaction")).toBe(false);
+	expect(runtime.isIdle).toBe(true);
+});
+
+it("reports usage by request, cache-hit rate and context fill", async () => {
+	const { runtime } = await fixture([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
+	await runtime.prompt("common prefix");
+	await runtime.prompt("more input");
+	const stats = runtime.getSessionStats();
+	expect(stats).toMatchObject({ userMessages: 2, assistantMessages: 2, toolCalls: 0, totalMessages: 4, cost: 0 });
+	expect(stats.requests).toHaveLength(2);
+	expect(stats.tokens.cacheRead).toBeGreaterThan(0);
+	expect(stats.cacheHitRate).toBe(
+		stats.tokens.cacheRead / (stats.tokens.input + stats.tokens.cacheRead + stats.tokens.cacheWrite),
+	);
+	expect(stats.contextUsage?.tokens).toBeGreaterThan(0);
+});

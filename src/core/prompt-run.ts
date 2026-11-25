@@ -1,0 +1,72 @@
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { type AssistantMessage, isContextOverflow } from "@earendil-works/pi-ai";
+import { type RunOutcome, runLoop } from "../agent/index.ts";
+import { applyBoundary } from "./boundary.ts";
+import { runCompaction } from "./compaction-control.ts";
+import type { CreateSessionRuntimeOptions } from "./create.ts";
+import type { Generation } from "./generation.ts";
+import { RunRetry } from "./retry.ts";
+import { SessionRunHost } from "./run-host.ts";
+
+export async function runPromptLoop(
+	generation: Generation,
+	options: CreateSessionRuntimeOptions,
+	initial: AgentMessage[],
+	signal: AbortSignal,
+): Promise<RunOutcome> {
+	const retry = new RunRetry();
+	const host = new SessionRunHost(generation, options, initial);
+	let failed: AssistantMessage | undefined;
+	let overflowTried = false;
+	let drainAtStart = initial.length === 0;
+	let outcome: RunOutcome = { status: "aborted", messages: [] };
+	while (!signal.aborted) {
+		host.beginAttempt(failed, drainAtStart);
+		drainAtStart = false;
+		outcome = await runLoop(host, signal);
+		outcome.messages = host.completeAttempt(outcome.messages);
+		const model = host.lastModel;
+		const overflow = outcome.status === "error" && model && isContextOverflow(outcome.message, model.contextWindow);
+		const canCompact = overflow && !overflowTried && generation.settings.getCompactionEnabled() && !signal.aborted;
+		const policy = generation.settings.getRetrySettings();
+		const canRetry = !overflow && !signal.aborted && retry.canRetry(outcome, policy);
+		const messages = outcome.messages;
+		generation.events.emit({ type: "agent_end", messages, willRetry: !!canCompact || canRetry });
+		generation.notifyExtension({ type: "agent_end", messages });
+		if (signal.aborted) break;
+		if (canCompact && model && outcome.status === "error") {
+			overflowTried = true;
+			const result = await runCompaction(generation, model, "overflow", signal);
+			if (signal.aborted) break;
+			if (result) {
+				failed = outcome.message;
+				continue;
+			}
+		}
+		if (canRetry && outcome.status === "error") {
+			failed = outcome.message;
+			if (
+				await retry.wait(
+					failed.errorMessage ?? "Provider request failed",
+					policy,
+					generation.machine,
+					generation.events,
+					signal,
+				)
+			)
+				continue;
+			break;
+		}
+		retry.finish(outcome, generation.events);
+		await host.flushDeferred();
+		const boundary = outcome.status === "failed" ? "error" : outcome.status;
+		const resumed = await applyBoundary(generation, { type: "agent_before_settle", outcome: boundary }, signal);
+		if (!resumed && (outcome.status !== "completed" || !generation.queue.pendingCount)) return outcome;
+		failed = undefined;
+		drainAtStart = true;
+	}
+	if (signal.aborted) outcome = { status: "aborted", messages: outcome.messages };
+	retry.finish(outcome, generation.events);
+	await host.flushDeferred();
+	return outcome;
+}

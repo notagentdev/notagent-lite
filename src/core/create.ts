@@ -1,0 +1,77 @@
+import type { AgentMessage, ThinkingLevel, ToolExecutionMode } from "@earendil-works/pi-agent-core";
+import type { Model } from "@earendil-works/pi-ai";
+import type { SettingsManagerContract } from "../config/index.ts";
+import type {
+	ExtensionMode,
+	ExtensionRunner,
+	ExtensionUIContext,
+	SessionStartEvent,
+	ToolDefinition,
+} from "../extensions/index.ts";
+import type { HookDeclaration } from "../hooks/index.ts";
+import type { ModelRuntime, ScopedModel, StreamOptions } from "../models/index.ts";
+import type { ResourceLoader } from "../resources/index.ts";
+import type { SessionManager } from "../session/index.ts";
+import type { ShellBackend, ToolsOptions } from "../tools/index.ts";
+import { SessionRuntime } from "./runtime.ts";
+
+export interface SessionDependencies {
+	settings: SettingsManagerContract;
+	models: ModelRuntime;
+	resources: ResourceLoader;
+	shell: ShellBackend;
+	/** A backend invocation for hooks that omits the interactive shell prefix. */
+	hookShell?: ShellBackend;
+	hooks?: readonly HookDeclaration[];
+	projectTrusted?: boolean;
+	extensions?: ExtensionRunner;
+}
+
+type RequestOptions = Omit<
+	Extract<StreamOptions, { streamMode?: undefined }>,
+	"signal" | "reasoning" | "streamMode" | "route" | "beforeDispatch"
+>;
+
+export interface RequestSelection {
+	model?: Model<string>;
+	thinkingLevel?: ThinkingLevel;
+	messages?: readonly AgentMessage[];
+	options?: RequestOptions;
+}
+
+export interface CreateSessionRuntimeOptions extends SessionDependencies {
+	session: SessionManager;
+	/** Build disposable resources and a fresh extension runner for a proposed session generation.
+	 * Use an independent model runtime if either generation registers extension providers. */
+	buildGeneration?: (
+		session: SessionManager,
+		reason: Exclude<SessionStartEvent["reason"], "startup">,
+		signal: AbortSignal,
+	) => SessionDependencies | Promise<SessionDependencies>;
+	model?: Model<string>;
+	thinkingLevel?: ThinkingLevel;
+	scopedModels?: readonly ScopedModel[];
+	folding?: boolean;
+	activeTools?: string[];
+	customTools?: readonly ToolDefinition[];
+	toolOptions?: ToolsOptions;
+	toolExecution?: ToolExecutionMode;
+	ui?: ExtensionUIContext;
+	mode?: ExtensionMode;
+	startSource?: string;
+	onShutdown?: () => void;
+	reportStartup?: ConstructorParameters<typeof SessionRuntime>[1];
+	streamOptions?: RequestOptions;
+	prepareRequest?: (
+		selection: Pick<RequestSelection, "model" | "thinkingLevel"> & {
+			signal: AbortSignal;
+			requestIndex: number;
+		},
+	) => RequestSelection | undefined | Promise<RequestSelection | undefined>;
+}
+
+export async function createSessionRuntime(options: CreateSessionRuntimeOptions): Promise<SessionRuntime> {
+	const runtime = new SessionRuntime(options, options.reportStartup);
+	await runtime.initialize();
+	return runtime;
+}

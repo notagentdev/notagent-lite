@@ -31,7 +31,7 @@ import type {
 	ToolDefinition,
 	ToolInfo,
 } from "../extensions/types.ts";
-import type { ModelRuntime } from "../models/types.ts";
+import type { ModelRuntimeContract as ModelRuntime } from "../models/index.ts";
 import type { PromptTemplate, ResourceLoader } from "../resources/types.ts";
 import type { BranchSummaryEntry, CustomMessage, SessionEntry, SessionManager, UsageEntry } from "../session/types.ts";
 import type { BashOperations } from "../tools/types.ts";

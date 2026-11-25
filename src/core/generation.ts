@@ -1,0 +1,311 @@
+import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
+import type { Model, SystemMessage } from "@earendil-works/pi-ai";
+import { InputQueue } from "../agent/index.ts";
+import type { SettingsManagerContract } from "../config/index.ts";
+import { createExtensionRuntime, ExtensionRunner } from "../extensions/index.ts";
+import { createContextFoldToolDefinition, FoldAnalysis } from "../fold/index.ts";
+import { HookDispatcher, type HookEvent, type HookInvocation } from "../hooks/index.ts";
+import { effectiveThinkingLevel, isThinkingLevel, ModelRegistry } from "../models/index.ts";
+import type { BuildSystemPromptOptions, ResourceExtensionPaths, ResourceLoader } from "../resources/index.ts";
+import type { ProjectionReplacement, SessionManager } from "../session/index.ts";
+import type { CreateSessionRuntimeOptions, SessionDependencies } from "./create.ts";
+import type { RuntimeEvent, SessionEvents } from "./events.ts";
+import { foldHost, replacements } from "./fold-host.ts";
+import { prepareSystem } from "./request.ts";
+import type { RuntimeState } from "./state.ts";
+import { ToolCatalog } from "./tool-catalog.ts";
+import { ToolWork } from "./tool-execution.ts";
+import { SessionWrites } from "./writes.ts";
+
+type Notification = Parameters<ExtensionRunner["emit"]>[0];
+type MessageEvent = Extract<RuntimeEvent, { type: "message_start" | "message_end" }>;
+
+export function userText(message: AgentMessage): string {
+	if (message.role !== "user" && message.role !== "custom") return "";
+	return typeof message.content === "string"
+		? message.content
+		: message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+}
+
+export class Generation {
+	readonly dependencies: SessionDependencies;
+	readonly session: SessionManager;
+	readonly extensions: ExtensionRunner;
+	readonly settings: SettingsManagerContract;
+	readonly resources: ResourceLoader;
+	readonly writes = new SessionWrites();
+	readonly toolWork = new ToolWork();
+	readonly events: SessionEvents;
+	readonly catalog: ToolCatalog;
+	readonly queue: InputQueue;
+	readonly folding: boolean;
+	readonly messageIds = new WeakMap<AgentMessage, string>();
+	readonly machine: RuntimeState;
+	readonly deferred: AgentMessage[] = [];
+	readonly nextTurn: AgentMessage[] = [];
+	readonly hooks?: HookDispatcher;
+	private readonly foldIndex = new FoldAnalysis();
+	private analysisLeaf?: string | null;
+	folds?: { leaf: string | null; replacements: ProjectionReplacement[] };
+	model?: Model<string>;
+	thinking: ThinkingLevel = "off";
+	runSystem?: SystemMessage;
+	system: SystemMessage;
+	systemOptions: BuildSystemPromptOptions;
+	turnNumber = 0;
+	acceptActions = false;
+	registeredProviders = false;
+	extensionResourcePaths: ResourceExtensionPaths = {};
+	pendingBash: AgentMessage[] = [];
+	private readonly options: CreateSessionRuntimeOptions;
+	private requestOptionProvider?: string;
+
+	constructor(
+		session: SessionManager,
+		dependencies: SessionDependencies,
+		options: CreateSessionRuntimeOptions,
+		events: SessionEvents,
+		machine: RuntimeState,
+	) {
+		this.session = session;
+		this.dependencies = dependencies;
+		this.settings = dependencies.settings;
+		this.resources = dependencies.resources;
+		this.events = events;
+		this.options = options;
+		this.machine = machine;
+		this.folding = options.folding ?? true;
+		this.extensions =
+			dependencies.extensions ??
+			new ExtensionRunner(
+				[],
+				createExtensionRuntime(),
+				session.getCwd(),
+				session,
+				new ModelRegistry(dependencies.models),
+			);
+		this.extensions.onError((error) => events.emit({ type: "extension_error", error }));
+		if (options.ui) this.extensions.setUIContext(options.ui, options.mode);
+		else if (options.mode) this.extensions.setUIContext(undefined, options.mode);
+		this.hooks = dependencies.hooks?.length
+			? new HookDispatcher({
+					hooks: dependencies.hooks,
+					backend: dependencies.hookShell ?? dependencies.shell,
+					cwd: session.getCwd(),
+					sessionId: session.getSessionId(),
+					transcriptPath: session.getSessionFile(),
+				})
+			: undefined;
+		this.queue = new InputQueue((change) => {
+			if (this.acceptActions) this.events.emit({ type: "queue_changed", change });
+		});
+		this.catalog = new ToolCatalog(this.extensions, session.getCwd(), dependencies.shell, {
+			active: options.activeTools ?? this.settings.getDefaultTools(),
+			tools: options.customTools,
+			builtInOptions: options.toolOptions,
+			wrapTool: (tool) => this.toolWork.wrap(tool),
+			fold: this.folding ? createContextFoldToolDefinition(foldHost(this)) : undefined,
+		});
+		this.systemOptions = this.buildSystemOptions();
+		this.system = prepareSystem(this.systemOptions, this.catalog.declarations);
+		this.restoreSelection();
+		this.requestOptionProvider = options.model?.provider ?? this.model?.provider;
+	}
+
+	requestOptions(model: Model<string>) {
+		const { apiKey, headers, env, baseUrl, ...shared } = this.options.streamOptions ?? {};
+		const auth = model.provider === this.requestOptionProvider ? { apiKey, headers, env, baseUrl } : {};
+		return { ...shared, ...auth };
+	}
+
+	summaryStreamOptions(model: Model<string>) {
+		const { apiKey, headers, env, baseUrl, onPayload, transformHeaders, onProviderStreamEvent, onResponse } =
+			this.requestOptions(model);
+		return { apiKey, headers, env, baseUrl, onPayload, transformHeaders, onProviderStreamEvent, onResponse };
+	}
+
+	get signal() {
+		return this.machine.signal;
+	}
+	get models() {
+		return this.dependencies.models;
+	}
+	get cwd() {
+		return this.session.getCwd();
+	}
+
+	restoreSelection(): void {
+		const branch = this.session.getBranch();
+		const model = branch.findLast((entry) => entry.type === "model_change");
+		const level = branch.findLast((entry) => entry.type === "thinking_level_change");
+		const provider = this.settings.getDefaultProvider();
+		const id = this.settings.getDefaultModel();
+		this.model =
+			(model && this.models.getModel(model.provider, model.modelId)) ??
+			this.options.model ??
+			(provider && id ? this.models.getModel(provider, id) : undefined);
+		const stored = level?.thinkingLevel;
+		this.thinking = effectiveThinkingLevel(this.model, {
+			explicit:
+				stored && isThinkingLevel(stored)
+					? stored
+					: (this.options.thinkingLevel ?? this.settings.getDefaultThinkingLevel()),
+		});
+	}
+
+	foldAnalysis() {
+		const leaf = this.session.getLeafId();
+		if (this.analysisLeaf !== leaf) {
+			this.foldIndex.update(this.session.getBranch());
+			this.analysisLeaf = leaf;
+		}
+		return this.foldIndex;
+	}
+
+	project() {
+		return this.session.getProjectionView(replacements(this));
+	}
+
+	private buildSystemOptions(): BuildSystemPromptOptions {
+		return {
+			cwd: this.cwd,
+			customPrompt: this.resources.getSystemPrompt(),
+			appendSystemPrompt: this.resources.getAppendSystemPrompt().join("\n\n"),
+			contextFiles: this.resources.getContextFiles(),
+			skills: this.resources.getSkills().skills.slice(),
+			selectedTools: [...this.catalog.active],
+			hiddenTools: [...this.catalog.hidden],
+			toolSnippets: this.catalog.snippets,
+			toolGuidelines: this.catalog.guidelines,
+		};
+	}
+
+	rebuildSystem(): void {
+		this.systemOptions = this.buildSystemOptions();
+		this.system = prepareSystem(this.systemOptions, this.catalog.declarations);
+	}
+
+	pending() {
+		return this.queueText(this.queue.snapshot());
+	}
+
+	queueText(items: readonly { kind: "steer" | "followUp"; message: AgentMessage }[]) {
+		const result = { steering: [] as string[], followUp: [] as string[] };
+		for (const { kind, message } of items) result[kind === "steer" ? "steering" : "followUp"].push(userText(message));
+		return result;
+	}
+
+	async hook<E extends HookEvent>(invocation: HookInvocation<E> & { event: E }, signal?: AbortSignal) {
+		const result = await this.hooks?.dispatch<E>(invocation, signal);
+		for (const diagnostic of result?.diagnostics ?? []) this.events.emit({ type: "hook_diagnostic", diagnostic });
+		return result;
+	}
+
+	observeHook(invocation: HookInvocation, signal?: AbortSignal): void {
+		if (this.hooks) this.detach(this.hook(structuredClone(invocation), signal));
+	}
+
+	detach(promise: Promise<unknown>): void {
+		void promise.catch((error: unknown) => this.events.emit({ type: "observer_error", error }));
+	}
+
+	notifyExtension(event: Notification): void {
+		if (this.extensions.hasHandlers(event.type)) this.detach(this.extensions.emit(event));
+	}
+
+	notify(event: RuntimeEvent & Notification): void {
+		this.events.emit(event);
+		this.notifyExtension(event);
+	}
+
+	announceEntry(id: string): void {
+		const entry = this.session.getEntry(id);
+		if (!entry) throw new Error(`Committed entry ${id} is unavailable`);
+		this.events.emit({ type: "entry_appended", entry });
+	}
+
+	async finalize(message: AgentMessage): Promise<AgentMessage> {
+		const replacement = this.extensions.hasHandlers("message_end")
+			? await this.extensions.emitMessageEnd({ type: "message_end", message })
+			: undefined;
+		if (!replacement) return message;
+		if (
+			message.role === "toolResult" &&
+			(replacement.role !== "toolResult" ||
+				replacement.toolCallId !== message.toolCallId ||
+				replacement.toolName !== message.toolName)
+		)
+			throw new Error("Message replacement changed tool result identity");
+		return replacement;
+	}
+
+	publishMessage(event: MessageEvent): void {
+		this.events.emit(event);
+	}
+
+	commit(message: AgentMessage, options: { signal?: AbortSignal; announce?: boolean } = {}): Promise<AgentMessage> {
+		return this.writes.run(() => this.commitWithinWriter(message, options));
+	}
+
+	private async commitWithinWriter(
+		message: AgentMessage,
+		options: { signal?: AbortSignal; announce?: boolean },
+	): Promise<AgentMessage> {
+		options.signal?.throwIfAborted();
+		if (options.announce) this.notify({ type: "message_start", message: structuredClone(message) });
+		const finalized = await this.finalize(message);
+		options.signal?.throwIfAborted();
+		const committed = await this.appendFinalized(finalized);
+		if (options.announce) this.publishMessage({ type: "message_end", message: committed });
+		return committed;
+	}
+
+	recoverInterruptedTools(signal?: AbortSignal): Promise<void> {
+		return this.writes.run(async () => {
+			for (const { toolCall } of this.session.pendingToolCalls()) {
+				await this.commitWithinWriter(
+					{
+						role: "toolResult",
+						toolCallId: toolCall.id,
+						toolName: toolCall.name,
+						content: [{ type: "text", text: "Tool call was interrupted before its result was recorded." }],
+						isError: true,
+						timestamp: Date.now(),
+					},
+					{ signal, announce: true },
+				);
+			}
+		});
+	}
+
+	async appendFinalized(message: AgentMessage): Promise<AgentMessage> {
+		if (message.role === "branchSummary" || message.role === "compactionSummary")
+			throw new Error("Summary messages must be committed as checkpoint entries");
+		const id =
+			message.role === "custom"
+				? await this.session.appendCustomMessageEntry(
+						message.customType,
+						message.content,
+						message.display,
+						message.details,
+					)
+				: await this.session.appendMessage(message);
+		const entry = this.session.getEntry(id);
+		if (!entry) throw new Error(`Committed message ${id} is unavailable`);
+		if (entry.type !== "message" && entry.type !== "custom_message")
+			throw new Error("Journal did not commit a message");
+		const committed =
+			entry.type === "message"
+				? entry.message
+				: Object.freeze({
+						role: "custom" as const,
+						customType: entry.customType,
+						content: entry.content,
+						display: entry.display,
+						details: entry.details,
+						timestamp: Date.parse(entry.timestamp),
+					});
+		this.messageIds.set(committed, id);
+		return committed;
+	}
+}

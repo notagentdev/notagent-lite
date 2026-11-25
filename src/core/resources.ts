@@ -1,0 +1,33 @@
+import { dirname, isAbsolute, resolve } from "node:path";
+import type { ResourceExtensionPaths } from "../resources/index.ts";
+import type { Generation } from "./generation.ts";
+
+type ExtensionPath = { path: string; extensionPath: string };
+
+export async function discoverResources(
+	generation: Generation,
+	reason: "startup" | "reload",
+): Promise<ResourceExtensionPaths> {
+	if (!generation.extensions.hasHandlers("resources_discover")) return {};
+	const paths = await generation.extensions.emitResourcesDiscover(generation.cwd, reason);
+	const owned = ({ path, extensionPath }: ExtensionPath) => {
+		const baseDir = isAbsolute(extensionPath) ? dirname(extensionPath) : generation.cwd;
+		return {
+			path: resolve(baseDir, path),
+			metadata: {
+				source: extensionPath,
+				baseDir,
+				scope: "temporary" as const,
+				origin: "top-level" as const,
+			},
+		};
+	};
+	const skillPaths = paths.skillPaths.map(owned);
+	const promptPaths = paths.promptPaths.map(owned);
+	const themePaths = paths.themePaths.map(owned);
+	if (skillPaths.length || promptPaths.length) {
+		await generation.resources.extendResources({ skillPaths, promptPaths });
+		generation.rebuildSystem();
+	}
+	return { skillPaths, promptPaths, themePaths };
+}

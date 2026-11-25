@@ -1,0 +1,228 @@
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { expect, it } from "vitest";
+import { deferred, fixture, required, text } from "./fixture.ts";
+
+it("persists a model and thinking level and restores selection when resuming", async () => {
+	const { runtime, models } = await fixture([fauxAssistantMessage("answer")], {
+		persist: true,
+		models: [{ id: "first" }, { id: "reasoning", reasoning: true }],
+	});
+	const model = required(models.getModel("runtime-test", "reasoning"));
+	await runtime.setModel(model);
+	await runtime.setThinkingLevel("high");
+	await runtime.prompt("save");
+	const path = required(runtime.sessionFile);
+	expect(runtime.sessionManager.getEntries().map(({ type }) => type)).toEqual([
+		"model_change",
+		"thinking_level_change",
+		"message",
+		"message",
+	]);
+	expect(await runtime.newSession()).toEqual({ cancelled: false });
+	expect(runtime.model?.id).toBe("first");
+	expect(await runtime.switchSession(path)).toEqual({ cancelled: false });
+	expect(runtime.model?.id).toBe("reasoning");
+	expect(runtime.thinkingLevel).toBe("high");
+});
+
+it("CORE-17 leaves the active leaf intact when abort arrives during a tree policy", async () => {
+	const started = deferred();
+	const release = deferred();
+	const { runtime } = await fixture([fauxAssistantMessage("one"), fauxAssistantMessage("two")], {
+		extensions: [
+			(pi) => {
+				pi.on("session_before_tree", async () => {
+					started.resolve();
+					await release.promise;
+					return { summary: { summary: "extension summary" } };
+				});
+			},
+		],
+	});
+	await runtime.prompt("first");
+	const target = required(runtime.sessionManager.getLeafId());
+	await runtime.prompt("second");
+	const leaf = runtime.sessionManager.getLeafId();
+	const navigating = runtime.navigateTree(target);
+	await started.promise;
+	const abort = runtime.abort();
+	release.resolve();
+	await expect(navigating).resolves.toEqual({ cancelled: true, aborted: true });
+	await abort;
+	expect(runtime.sessionManager.getLeafId()).toBe(leaf);
+	expect(runtime.sessionManager.getEntries().some(({ type }) => type === "branch_summary")).toBe(false);
+});
+
+it("CORE-21 does not reopen an active session file before its run has written the final leaf", async () => {
+	const reached = deferred();
+	const release = deferred();
+	const { runtime } = await fixture(
+		[
+			async () => {
+				reached.resolve();
+				await release.promise;
+				return fauxAssistantMessage("latest");
+			},
+		],
+		{ persist: true },
+	);
+	const session = runtime.sessionManager;
+	const run = runtime.prompt("prompt");
+	await reached.promise;
+	expect(await runtime.switchSession(required(runtime.sessionFile))).toEqual({ cancelled: false });
+	expect(runtime.sessionManager).toBe(session);
+	release.resolve();
+	await run;
+	const latest = runtime.messages.at(-1);
+	expect(latest?.role === "assistant" ? text(latest) : undefined).toBe("latest");
+});
+
+it("CORE-22 leaves the outgoing runtime bound and usable when reload staging fails", async () => {
+	const { runtime, faux } = await fixture([fauxAssistantMessage("after failure")], {
+		buildGeneration: async () => {
+			throw new Error("new generation failed to build");
+		},
+	});
+	const runner = runtime.extensionRunner;
+	const context = runner.createContext();
+	const id = runtime.sessionId;
+	await expect(runtime.reload()).rejects.toThrow("new generation failed to build");
+	expect(runtime.extensionRunner).toBe(runner);
+	expect(context.sessionManager.getSessionId()).toBe(id);
+	await runtime.prompt("still working");
+	expect(faux.state.callCount).toBe(1);
+});
+
+it("stages a fork, exposes the replacement to withSession and invalidates retained contexts", async () => {
+	const order: string[] = [];
+	const { runtime } = await fixture([fauxAssistantMessage("one"), fauxAssistantMessage("two")], {
+		persist: true,
+		extensions: [
+			(pi) => {
+				pi.on("session_start", ({ reason }) => {
+					order.push(`start ${reason}`);
+				});
+				pi.on("session_shutdown", ({ reason }) => {
+					order.push(`shutdown ${reason}`);
+				});
+			},
+		],
+	});
+	await runtime.prompt("first");
+	const at = required(runtime.sessionManager.getLeafId());
+	await runtime.prompt("second");
+	const source = runtime.sessionManager;
+	const context = runtime.extensionRunner.createContext();
+	const originalLeaf = source.getLeafId();
+	await expect(
+		runtime.fork(at, {
+			position: "at",
+			async withSession(ctx) {
+				expect(ctx.sessionManager.getBranch().at(-1)?.id).toBe(at);
+				order.push("withSession");
+			},
+		}),
+	).resolves.toEqual({ cancelled: false });
+	expect(runtime.sessionManager).not.toBe(source);
+	expect(source.getLeafId()).toBe(originalLeaf);
+	expect(runtime.sessionManager.getLeafId()).toBe(at);
+	expect(() => context.getSystemPrompt()).toThrow(/stale/);
+	expect(order).toEqual(["start startup", "shutdown fork", "start fork", "withSession"]);
+});
+
+it("honors switch, fork and tree vetoes without changing the journal generation or leaf", async () => {
+	const { runtime } = await fixture([fauxAssistantMessage("answer")], {
+		extensions: [
+			(pi) => {
+				pi.on("session_before_switch", () => ({ cancel: true }));
+				pi.on("session_before_fork", () => ({ cancel: true }));
+				pi.on("session_before_tree", () => ({ cancel: true }));
+			},
+		],
+	});
+	await runtime.prompt("held");
+	const session = runtime.sessionManager;
+	const leaf = required(session.getLeafId());
+	expect(await runtime.newSession()).toEqual({ cancelled: true });
+	expect(await runtime.switchSession("vetoed-file")).toEqual({ cancelled: true });
+	expect(await runtime.fork(leaf)).toEqual({ cancelled: true });
+	expect(await runtime.navigateTree(leaf)).toMatchObject({ cancelled: true });
+	expect(runtime.sessionManager).toBe(session);
+	expect(session.getLeafId()).toBe(leaf);
+});
+
+it("commits a branch summary at the target and reports it after the leaf moves", async () => {
+	const events: string[] = [];
+	const { runtime } = await fixture([fauxAssistantMessage("one"), fauxAssistantMessage("two")], {
+		extensions: [
+			(pi) => {
+				pi.on("session_before_tree", () => ({ summary: { summary: "summary from extension" }, label: "checkpoint" }));
+				pi.on("session_tree", (event) => {
+					events.push(event.newLeafId ?? "root");
+				});
+			},
+		],
+	});
+	await runtime.prompt("first");
+	const target = required(runtime.sessionManager.getLeafId());
+	await runtime.prompt("second");
+	const result = await runtime.navigateTree(target, { summarize: true });
+	expect(result).toMatchObject({
+		cancelled: false,
+		summaryEntry: { parentId: target, summary: "summary from extension" },
+	});
+	expect(events).toEqual([runtime.sessionManager.getLeafId()]);
+	expect(runtime.messages.at(-1)).toMatchObject({ role: "branchSummary", summary: "summary from extension" });
+});
+
+it("switches resource contributions and lets replacement startup handlers append custom messages", async () => {
+	const discovered: string[] = [];
+	const { runtime } = await fixture([], {
+		extensions: [
+			(pi) => {
+				pi.on("resources_discover", async ({ cwd, reason }) => {
+					const { writeFile } = await import("node:fs/promises");
+					const { join } = await import("node:path");
+					const path = join(cwd, "extension-prompt.md");
+					await writeFile(path, "Extension prompt content");
+					discovered.push(reason);
+					return { promptPaths: [path] };
+				});
+				pi.on("session_start", ({ reason }) => {
+					pi.sendMessage({ customType: "welcome", content: reason, display: true });
+				});
+			},
+		],
+	});
+	const written = deferred();
+	runtime.subscribe((event) => {
+		if (event.type === "message_end" && event.message.role === "custom" && event.message.content === "new")
+			written.resolve();
+	});
+	expect(runtime.promptTemplates.map(({ name }) => name)).toContain("extension-prompt");
+	await runtime.newSession();
+	await written.promise;
+	expect(runtime.sessionManager.getEntries()).toContainEqual(
+		expect.objectContaining({ type: "custom_message", content: "new" }),
+	);
+	await runtime.reload();
+	expect(runtime.promptTemplates.map(({ name }) => name)).toContain("extension-prompt");
+	expect(discovered).toEqual(["startup", "startup", "reload"]);
+});
+
+it("repairs an incomplete persisted tool exchange before admitting a new user message", async () => {
+	const { runtime, session, faux, model } = await fixture([fauxAssistantMessage("recovered")], { payload: true });
+	await session.appendMessage({ role: "user", content: "previous turn", timestamp: 1 });
+	const { fauxToolCall } = await import("@earendil-works/pi-ai");
+	await session.appendMessage({
+		...fauxAssistantMessage(fauxToolCall("read", { path: "old" }, { id: "interrupted" })),
+		api: model.api,
+		model: model.id,
+		provider: model.provider,
+	});
+	await runtime.prompt("new input");
+	expect(faux.state.callCount).toBe(1);
+	expect(session.pendingToolCalls()).toEqual([]);
+	expect(runtime.messages.map(({ role }) => role)).toEqual(["user", "assistant", "toolResult", "user", "assistant"]);
+	expect(runtime.messages[2]).toMatchObject({ role: "toolResult", toolCallId: "interrupted", isError: true });
+});
