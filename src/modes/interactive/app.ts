@@ -17,6 +17,7 @@ import {
 	VStack,
 } from "@better-pi/tui";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import { getActiveTheme, setActiveTheme } from "../../compat/active-theme.ts";
 import { getAgentDir, VERSION } from "../../config/index.ts";
 import type { RuntimeEvent, SessionRuntime } from "../../core/index.ts";
 import type { EditorFactory } from "../../extensions/index.ts";
@@ -660,6 +661,7 @@ export class InteractiveApp {
 	private applyTheme(theme: Theme): void {
 		if (theme === this.theme) return;
 		this.theme = theme;
+		setActiveTheme(theme);
 		this.transcript.setTheme(theme);
 		this.shells.setTheme(theme);
 		this.startup.setTheme(theme);
@@ -929,7 +931,9 @@ export class InteractiveApp {
 		if (this.ran) throw new Error("An interactive app can only run once");
 		this.ran = true;
 		const previousKeys = getKeybindings();
+		const previousTheme = getActiveTheme();
 		setKeybindings(this.keys);
+		setActiveTheme(this.theme);
 		const fatal = (error: unknown) => {
 			try {
 				this.notices.error(error);
@@ -1035,6 +1039,7 @@ export class InteractiveApp {
 				process.off("uncaughtException", fatal);
 				process.off("unhandledRejection", fatal);
 				setKeybindings(previousKeys);
+				setActiveTheme(previousTheme);
 			}
 		}
 		if (this.cleanupErrors.length) {

@@ -4,12 +4,21 @@
 	"description": "A minimal terminal coding agent, compatible with pi extensions",
 	"license": "MIT",
 	"type": "module",
+	"main": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"import": "./dist/index.js"
+		}
+	},
 	"bin": {
 		"bpi": "dist/cli.js"
 	},
 	"files": [
 		"dist",
 		"README.md",
+		"COMPATIBILITY.md",
 		"LICENSE"
 	],
 	"engines": {

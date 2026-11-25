@@ -97,7 +97,9 @@ export async function loadExtensionsFor(
 		cwd,
 		agentDir,
 		modelRuntime: models,
-		codingAgentEntry: fileURLToPath(new URL("../core/index.ts", import.meta.url)),
+		codingAgentEntry: fileURLToPath(
+			new URL(`../index.${import.meta.url.endsWith(".ts") ? "ts" : "js"}`, import.meta.url),
+		),
 		cliPaths: absolutePaths(args.extensions, startup.cwd),
 		settingsPaths: [
 			...configuredExtensions(settings, cwd, agentDir),
