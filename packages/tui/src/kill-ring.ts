@@ -1,43 +1,55 @@
-/**
- * Ring buffer for Emacs-style kill/yank operations.
- *
- * Tracks killed (deleted) text entries. Consecutive kills can accumulate
- * into a single entry. Supports yank (paste most recent) and yank-pop
- * (cycle through older entries).
- */
-export class KillRing {
-	private ring: string[] = [];
+interface KillSpan<T> {
+	start: number;
+	end: number;
+	value: T;
+}
 
-	/**
-	 * Add text to the kill ring.
-	 *
-	 * @param text - The killed text to add
-	 * @param opts - Push options
-	 * @param opts.prepend - If accumulating, prepend (backward deletion) or append (forward deletion)
-	 * @param opts.accumulate - Merge with the most recent entry instead of creating a new one
-	 */
-	push(text: string, opts: { prepend: boolean; accumulate?: boolean }): void {
+interface KillEntry<T> {
+	text: string;
+	spans: readonly KillSpan<T>[];
+}
+
+/** Ring buffer for Emacs-style kills, including metadata attached to a range of killed text. */
+export class KillRing<T = never> {
+	private ring: KillEntry<T>[] = [];
+
+	push(
+		text: string,
+		opts: { prepend: boolean; accumulate?: boolean },
+		spans: readonly KillSpan<T>[] = [],
+	): void {
 		if (!text) return;
-
-		if (opts.accumulate && this.ring.length > 0) {
-			const last = this.ring.pop()!;
-			this.ring.push(opts.prepend ? text + last : last + text);
+		const previous = opts.accumulate ? this.ring.at(-1) : undefined;
+		if (previous) {
+			const first = opts.prepend ? { text, spans } : previous;
+			const second = opts.prepend ? previous : { text, spans };
+			const offset = first.text.length;
+			this.ring[this.ring.length - 1] = {
+				text: first.text + second.text,
+				spans: first.spans.concat(second.spans.map((span) => ({
+					...span,
+					start: span.start + offset,
+					end: span.end + offset,
+				}))),
+			};
 		} else {
-			this.ring.push(text);
+			this.ring.push({ text, spans });
 		}
 	}
 
-	/** Get most recent entry without modifying the ring. */
 	peek(): string | undefined {
-		return this.ring.length > 0 ? this.ring[this.ring.length - 1] : undefined;
+		return this.peekEntry()?.text;
+	}
+
+	peekEntry(): KillEntry<T> | undefined {
+		return this.ring.at(-1);
 	}
 
 	/** Move last entry to front (for yank-pop cycling). */
 	rotate(): void {
-		if (this.ring.length > 1) {
-			const last = this.ring.pop()!;
-			this.ring.unshift(last);
-		}
+		if (this.ring.length <= 1) return;
+		const last = this.ring.pop();
+		if (last) this.ring.unshift(last);
 	}
 
 	get length(): number {

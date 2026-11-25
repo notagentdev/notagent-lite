@@ -294,7 +294,8 @@ export class Editor implements Component, Focusable {
 	private historyDraft: EditorState | null = null;
 
 	// Kill ring for Emacs-style kill/yank operations
-	private killRing = new KillRing();
+	private killRing = new KillRing<Pick<PasteSpan, "label" | "content">>();
+	private yankStart?: { line: number; column: number };
 	private lastAction: "kill" | "yank" | "type-word" | null = null;
 
 	// Character jump mode
@@ -357,7 +358,7 @@ export class Editor implements Component, Focusable {
 	}
 
 	private replaceRange(startLine: number, start: number, endLine: number, end: number, text = "",
-		paste?: Pick<PasteSpan, "id" | "label" | "content">): void {
+		pastes: readonly PasteSpan[] = []): void {
 		const first = this.state.lines[startLine] ?? "";
 		const last = this.state.lines[endLine] ?? "";
 		const inserted = text.split("\n");
@@ -373,11 +374,17 @@ export class Editor implements Component, Focusable {
 				spans.push({ ...span, line: lastLine, start: span.start + shift, end: span.end + shift });
 			}
 		}
-		if (paste) {
+		if (pastes.length > 0) {
 			const index = spans.findIndex((span) => span.line > startLine || (span.line === startLine && span.start >= start));
-			spans.splice(index === -1 ? spans.length : index, 0, { ...paste, line: startLine, start, end: start + text.length });
+			const added = pastes.map((span) => {
+				const offset = span.line === 0 ? start : 0;
+				return { ...span, line: span.line + startLine, start: span.start + offset, end: span.end + offset };
+			});
+			const at = index === -1 ? spans.length : index;
+			this.state.pastes = spans.slice(0, at).concat(added, spans.slice(at));
+		} else {
+			this.state.pastes = spans;
 		}
-		this.state.pastes = spans;
 		const replacement = first.slice(0, start) + text + last.slice(end);
 		if (inserted.length === 1 && startLine === endLine) {
 			this.state.lines[startLine] = replacement;
@@ -1184,12 +1191,12 @@ export class Editor implements Component, Focusable {
 	 * Does not push undo snapshots or trigger autocomplete - caller is responsible.
 	 * Normalizes line endings and calls onChange once at the end.
 	 */
-	private insertTextAtCursorInternal(text: string, paste?: Pick<PasteSpan, "id" | "label" | "content">): void {
+	private insertTextAtCursorInternal(text: string, pastes?: readonly PasteSpan[]): void {
 		if (!text) return;
 		const normalized = this.normalizeText(text);
 		const inserted = normalized.split("\n");
 		const { cursorLine, cursorCol } = this.state;
-		this.replaceRange(cursorLine, cursorCol, cursorLine, cursorCol, normalized, paste);
+		this.replaceRange(cursorLine, cursorCol, cursorLine, cursorCol, normalized, pastes);
 		this.state.cursorLine += inserted.length - 1;
 		this.setCursorCol(inserted.length === 1 ? cursorCol + normalized.length : (inserted.at(-1)?.length ?? 0));
 		if (this.onChange) this.onChange(this.getText());
@@ -1300,7 +1307,8 @@ export class Editor implements Component, Focusable {
 				label: pastedLines.length > 10 ? `+${pastedLines.length} lines` : `${totalChars} chars`,
 				content: filteredText,
 			};
-			this.insertTextAtCursorInternal(pasteLabel(paste), paste);
+			const marker = pasteLabel(paste);
+			this.insertTextAtCursorInternal(marker, [{ ...paste, line: 0, start: 0, end: marker.length }]);
 			return;
 		}
 		this.insertTextAtCursorInternal(filteredText);
@@ -1346,15 +1354,18 @@ export class Editor implements Component, Focusable {
 		}
 	}
 
-	private expandRange(line: number, start: number, end: number): string {
-		const text = this.state.lines[line] ?? "";
-		let expanded = "";
-		for (const span of this.state.pastes) {
-			if (span.line !== line || span.start < start || span.end > end) continue;
-			expanded += text.slice(start, span.start) + span.content;
-			start = span.end;
-		}
-		return expanded + text.slice(start, end);
+	private saveKill(start: number, end: number, prepend: boolean, accumulate = this.lastAction === "kill"): void {
+		const line = this.state.cursorLine;
+		const text = (this.state.lines[line] ?? "").slice(start, end);
+		const spans = this.state.pastes
+			.filter((span) => span.line === line && span.start >= start && span.end <= end)
+			.map((span) => ({
+				start: span.start - start,
+				end: span.end - start,
+				value: { content: span.content, label: span.label },
+			}));
+		this.killRing.push(text, { prepend, accumulate }, spans);
+		this.lastAction = "kill";
 	}
 
 	private wordNavigationOptions(offset: number) {
@@ -1610,9 +1621,7 @@ export class Editor implements Component, Focusable {
 			this.pushUndoSnapshot();
 
 			// Calculate text to be deleted and save to kill ring (backward deletion = prepend)
-			const deletedText = this.expandRange(this.state.cursorLine, 0, this.state.cursorCol);
-			this.killRing.push(deletedText, { prepend: true, accumulate: this.lastAction === "kill" });
-			this.lastAction = "kill";
+			this.saveKill(0, this.state.cursorCol, true);
 
 			// Delete from start of line up to cursor
 			this.replaceRange(this.state.cursorLine, 0, this.state.cursorLine, this.state.cursorCol);
@@ -1641,9 +1650,7 @@ export class Editor implements Component, Focusable {
 			this.pushUndoSnapshot();
 
 			// Calculate text to be deleted and save to kill ring (forward deletion = append)
-			const deletedText = this.expandRange(this.state.cursorLine, this.state.cursorCol, currentLine.length);
-			this.killRing.push(deletedText, { prepend: false, accumulate: this.lastAction === "kill" });
-			this.lastAction = "kill";
+			this.saveKill(this.state.cursorCol, currentLine.length, false);
 
 			// Delete from cursor to end of line
 			this.replaceRange(this.state.cursorLine, this.state.cursorCol, this.state.cursorLine, currentLine.length);
@@ -1689,9 +1696,7 @@ export class Editor implements Component, Focusable {
 			const deleteFrom = this.state.cursorCol;
 			this.setCursorCol(oldCursorCol);
 
-			const deletedText = this.expandRange(this.state.cursorLine, deleteFrom, this.state.cursorCol);
-			this.killRing.push(deletedText, { prepend: true, accumulate: wasKill });
-			this.lastAction = "kill";
+			this.saveKill(deleteFrom, this.state.cursorCol, true, wasKill);
 
 			this.replaceRange(this.state.cursorLine, deleteFrom, this.state.cursorLine, this.state.cursorCol);
 			this.setCursorCol(deleteFrom);
@@ -1729,9 +1734,7 @@ export class Editor implements Component, Focusable {
 			const deleteTo = this.state.cursorCol;
 			this.setCursorCol(oldCursorCol);
 
-			const deletedText = this.expandRange(this.state.cursorLine, this.state.cursorCol, deleteTo);
-			this.killRing.push(deletedText, { prepend: false, accumulate: wasKill });
-			this.lastAction = "kill";
+			this.saveKill(this.state.cursorCol, deleteTo, false, wasKill);
 
 			this.replaceRange(this.state.cursorLine, this.state.cursorCol, this.state.cursorLine, deleteTo);
 		}
@@ -1958,58 +1961,49 @@ export class Editor implements Component, Focusable {
 	 */
 	private yank(): void {
 		if (this.killRing.length === 0) return;
-
 		this.pushUndoSnapshot();
-
-		const text = this.killRing.peek()!;
-		this.insertYankedText(text);
-
-		this.lastAction = "yank";
+		this.insertYankedText();
 	}
 
-	/**
-	 * Cycle through kill ring (only works immediately after yank or yank-pop).
-	 * Replaces the last yanked text with the previous entry in the ring.
-	 */
+	/** Replace the most recent yank with the previous kill-ring entry. */
 	private yankPop(): void {
-		// Only works if we just yanked and have more than one entry
-		if (this.lastAction !== "yank" || this.killRing.length <= 1) return;
+		const start = this.yankStart;
+		if (this.lastAction !== "yank" || !start || this.killRing.length <= 1) return;
 
 		this.pushUndoSnapshot();
-
-		// Delete the previously yanked text (still at end of ring before rotation)
-		this.deleteYankedText();
-
-		// Rotate the ring: move end to front
-		this.killRing.rotate();
-
-		// Insert the new most recent entry (now at end after rotation)
-		const text = this.killRing.peek()!;
-		this.insertYankedText(text);
-
-		this.lastAction = "yank";
-	}
-
-	/**
-	 * Insert text at cursor position (used by yank operations).
-	 */
-	private insertYankedText(text: string): void {
-		this.exitHistoryBrowsing();
-		this.insertTextAtCursorInternal(text);
-	}
-
-	private deleteYankedText(): void {
-		const yankedText = this.killRing.peek();
-		if (!yankedText) return;
-		const lines = yankedText.split("\n");
 		const { cursorLine, cursorCol } = this.state;
-		const startLine = cursorLine + 1 - lines.length;
-		const firstLength = lines[0]?.length ?? 0;
-		const start = (startLine === cursorLine ? cursorCol : (this.state.lines[startLine]?.length ?? 0)) - firstLength;
-		this.replaceRange(startLine, start, cursorLine, cursorCol);
-		this.state.cursorLine = startLine;
-		this.setCursorCol(start);
-		if (this.onChange) this.onChange(this.getText());
+		this.replaceRange(start.line, start.column, cursorLine, cursorCol);
+		this.state.cursorLine = start.line;
+		this.setCursorCol(start.column);
+		this.killRing.rotate();
+		this.insertYankedText();
+	}
+
+	private insertYankedText(): void {
+		const entry = this.killRing.peekEntry();
+		if (!entry) return;
+		this.exitHistoryBrowsing();
+		this.yankStart = { line: this.state.cursorLine, column: this.state.cursorCol };
+		const pastes: PasteSpan[] = [];
+		let text = "";
+		let offset = 0;
+		let line = 0;
+		let column = 0;
+		for (const span of entry.spans) {
+			const prefix = entry.text.slice(offset, span.start);
+			const lines = prefix.split("\n");
+			line += lines.length - 1;
+			column = (lines.length === 1 ? column : 0) + (lines.at(-1)?.length ?? 0);
+
+			const paste = { ...span.value, id: ++this.pasteCounter };
+			const marker = pasteLabel(paste);
+			pastes.push({ ...paste, line, start: column, end: column + marker.length });
+			text += prefix + marker;
+			column += marker.length;
+			offset = span.end;
+		}
+		this.insertTextAtCursorInternal(text + entry.text.slice(offset), pastes);
+		this.lastAction = "yank";
 	}
 
 	private pushUndoSnapshot(): void {

@@ -161,7 +161,9 @@ export {
 	CURSOR_MARKER,
 	compositeTuiLine,
 	type Focusable,
+	type IncrementalComponent,
 	isFocusable,
+	isIncrementalComponent,
 	isViewportTUI,
 	type OverlayAnchor,
 	type OverlayBounds,
@@ -183,7 +185,7 @@ export {
 	type ViewportTUI,
 } from "./tui.ts";
 export { TuiAltScreen, type TuiAltScreenOptions } from "./tui-alt-screen.ts";
-export { TuiMainScreen, type TuiMainScreenRenderState } from "./tui-main-screen.ts";
+export { TuiMainScreen, type TuiMainScreenDebugStats, type TuiMainScreenRenderState } from "./tui-main-screen.ts";
 // Utilities
 export {
 	getOsc8LinkAtColumn,

@@ -154,6 +154,20 @@ export interface Component {
 	invalidate(): void;
 }
 
+/** A component that can reuse a prefix from its previous frame at the same width. */
+export interface IncrementalComponent extends Component {
+	/**
+	 * Rows before `settledRows` are identical to the previous frame. `tail` starts at that row.
+	 * After invalidation or a width change, return the whole document with `settledRows: 0`.
+	 * A full `render(width)` also establishes a baseline for the next frame.
+	 */
+	renderIncremental(width: number): { settledRows: number; tail: readonly string[] };
+}
+
+export function isIncrementalComponent(component: Component): component is IncrementalComponent {
+	return "renderIncremental" in component && typeof component.renderIncremental === "function";
+}
+
 export type TuiInputListenerResult = { consume?: boolean; data?: string } | undefined;
 export type TuiInputListener = (data: string) => TuiInputListenerResult;
 type PendingTerminalColorQuery = {
@@ -431,9 +445,13 @@ export function dispatchMouseToChildLines(
 /**
  * Container - a component that contains other components
  */
-export class Container implements Component {
+export class Container implements IncrementalComponent {
 	children: Component[] = [];
 	private childLines?: ChildLines;
+	private incrementalLayout?: {
+		width: number;
+		parts: { child: Component; height: number; lines?: readonly string[] }[];
+	};
 
 	addChild(component: Component): void {
 		this.children.push(component);
@@ -450,7 +468,12 @@ export class Container implements Component {
 		this.children = [];
 	}
 
+	protected forgetIncrementalLayout(): void {
+		this.incrementalLayout = undefined;
+	}
+
 	invalidate(): void {
+		this.forgetIncrementalLayout();
 		for (const child of this.children) {
 			child.invalidate?.();
 		}
@@ -458,6 +481,19 @@ export class Container implements Component {
 
 	handleMouse(event: TuiMouseEvent): TuiMouseDispatchResult | undefined {
 		if (event.y < 0 || event.y >= event.height) return undefined;
+		const incremental = this.incrementalLayout;
+		if (incremental?.width === event.width) {
+			let y = event.y;
+			for (const { child, height } of incremental.parts) {
+				if (y < height) {
+					const result = dispatchMouseEvent(child, { ...event, y, height });
+					if (result?.focus && (this as Component).handleInput) return { ...result, focusTarget: this };
+					return result;
+				}
+				y -= height;
+			}
+			return undefined;
+		}
 		const layout =
 			this.childLines?.width === event.width
 				? this.childLines
@@ -468,8 +504,55 @@ export class Container implements Component {
 	}
 
 	render(width: number): readonly string[] {
-		this.childLines = renderChildLines(this.children, width, this.childLines);
-		return this.childLines.lines;
+		return this.renderChildren(width);
+	}
+
+	protected renderChildren(width: number): string[] {
+		const layout = renderChildLines(this.children, width, this.childLines);
+		this.childLines = layout;
+		this.incrementalLayout = {
+			width,
+			parts: layout.children.map((child, index) => {
+				const lines = layout.parts[index] ?? [];
+				return { child, height: lines.length, lines };
+			}),
+		};
+		return layout.lines;
+	}
+
+	renderIncremental(width: number): { settledRows: number; tail: readonly string[] } {
+		// A subclass may change the layout in render() without offering its own incremental layout.
+		if (this.render !== Container.prototype.render) return { settledRows: 0, tail: this.render(width) };
+		return this.renderChildrenIncrementally(width);
+	}
+
+	protected renderChildrenIncrementally(width: number): { settledRows: number; tail: readonly string[] } {
+		const previous = this.incrementalLayout;
+		if (previous?.width !== width) return { settledRows: 0, tail: this.render(width) };
+
+		let settledRows = 0;
+		let aligned = true;
+		const tail: string[] = [];
+		const parts = this.children.map((child, index) => {
+			const old = previous.parts[index];
+			const matches = aligned && old?.child === child;
+			if (matches && isIncrementalComponent(child)) {
+				const frame = child.renderIncremental(width);
+				settledRows += frame.settledRows;
+				aligned = frame.settledRows === old.height && frame.tail.length === 0;
+				for (const line of frame.tail) tail.push(line);
+				return { child, height: frame.settledRows + frame.tail.length };
+			}
+
+			const lines = child.render(width);
+			aligned = matches && old.lines !== undefined && sameLines(lines, old.lines);
+			if (aligned) settledRows += lines.length;
+			else for (const line of lines) tail.push(line);
+			return { child, height: lines.length, lines };
+		});
+		this.childLines = undefined;
+		this.incrementalLayout = { width, parts };
+		return { settledRows, tail };
 	}
 }
 
@@ -1044,7 +1127,9 @@ export abstract class TuiBase extends Container implements TUI {
 	}
 
 	override invalidate(): void {
-		for (const root of this.getMountedRoots()) root.invalidate();
+		const roots = this.getMountedRoots();
+		if (roots === this.children) super.invalidate();
+		else for (const root of roots) root.invalidate();
 		for (const overlay of this.overlayStack) overlay.component.invalidate();
 	}
 
@@ -1529,13 +1614,23 @@ export abstract class TuiBase extends Container implements TUI {
 			this.renderedOverlayLayouts = [];
 			return lines;
 		}
-		const result = [...lines];
+		const overlay = this.compositeOverlayViewport(lines, termWidth, termHeight);
+		if (overlay.start === 0) return overlay.lines;
+		const prefix = lines.slice(0, overlay.start);
+		while (prefix.length < overlay.start) prefix.push("");
+		return prefix.concat(overlay.lines);
+	}
 
+	protected compositeOverlayViewport(
+		lines: readonly string[],
+		termWidth: number,
+		termHeight: number,
+	): { start: number; lines: string[] } {
 		for (const entry of this.overlayStack) entry.bounds = undefined;
 
 		// Pre-render all visible overlays and calculate positions
 		const rendered: { entry: OverlayStackEntry; overlayLines: string[]; row: number; col: number; w: number }[] = [];
-		let minLinesNeeded = result.length;
+		let minLinesNeeded = lines.length;
 
 		const visibleEntries = this.overlayStack.filter((e) => this.isOverlayVisible(e));
 		visibleEntries.sort((a, b) => a.focusOrder - b.focusOrder);
@@ -1572,14 +1667,13 @@ export abstract class TuiBase extends Container implements TUI {
 		// Pad to at least terminal height so overlays have screen-relative positions.
 		// Excludes maxLinesRendered: the historical high-water mark caused self-reinforcing
 		// inflation that pushed content into scrollback on terminal widen.
-		const workingHeight = Math.max(result.length, termHeight, minLinesNeeded);
-
-		// Extend result with empty lines if content is too short for overlay placement or working area
-		while (result.length < workingHeight) {
-			result.push("");
-		}
-
-		const viewportStart = Math.max(0, workingHeight - termHeight);
+		const workingHeight = Math.max(termHeight, minLinesNeeded);
+		const viewportTop = workingHeight - termHeight;
+		// Include image anchors above the viewport that can still overlap the overlay.
+		const start = Math.max(0, viewportTop - getMaxKittyImageRows());
+		const result = lines.slice(start);
+		while (result.length < workingHeight - start) result.push("");
+		const viewportStart = viewportTop - start;
 
 		// Composite each overlay, back to front. Hiding images per overlay also hides images drawn by overlays below it.
 		for (const { overlayLines, row, col, w } of rendered) {
@@ -1596,20 +1690,25 @@ export abstract class TuiBase extends Container implements TUI {
 			}
 		}
 
-		return result;
+		return { start, lines: result };
 	}
 
-	protected applyLineResets(lines: string[], width?: number): string[] {
-		const reset = SEGMENT_RESET;
-		for (let i = 0; i < lines.length; i++) {
-			const line = lines[i];
-			if (!isImageLine(line)) {
-				// Cursor markers are internal render metadata and must never reach terminal output.
-				const text = normalizeTerminalOutput(line.replaceAll(CURSOR_MARKER, ""));
-				const fitted = width !== undefined && visibleWidth(text) > width ? sliceByColumn(text, 0, width, true) : text;
-				lines[i] = fitted + reset;
-			}
-		}
+	protected sameOutput(left: string | undefined, right: string | undefined): boolean {
+		return left === right || left?.replaceAll(CURSOR_MARKER, "") === right?.replaceAll(CURSOR_MARKER, "");
+	}
+
+	protected stripLineReset(line: string): string {
+		return line.endsWith(SEGMENT_RESET) ? line.slice(0, -SEGMENT_RESET.length) : line;
+	}
+
+	protected fitLine(line: string, width: number): string {
+		if (isImageLine(line)) return line;
+		const text = normalizeTerminalOutput(line.replaceAll(CURSOR_MARKER, ""));
+		return (visibleWidth(text) > width ? sliceByColumn(text, 0, width, true) : text) + SEGMENT_RESET;
+	}
+
+	protected applyLineResets(lines: string[], width: number): string[] {
+		for (let row = 0; row < lines.length; row++) lines[row] = this.fitLine(lines[row], width);
 		return lines;
 	}
 
@@ -1624,27 +1723,28 @@ export abstract class TuiBase extends Container implements TUI {
 	}
 
 	/**
-	 * Find and extract cursor position from rendered lines.
-	 * Searches for CURSOR_MARKER, calculates its position, and strips it from the output.
+	 * Find the cursor position in rendered lines. The writer removes its marker.
 	 * Only scans the bottom terminal height lines (visible viewport).
 	 * @param lines - Rendered lines to search
 	 * @param height - Terminal height (visible viewport size)
 	 * @returns Cursor position { row, col } or null if no marker found
 	 */
 	protected extractCursorPosition(lines: string[], height: number): { row: number; col: number } | null {
-		// Only scan the bottom `height` lines (visible viewport)
-		const viewportTop = Math.max(0, lines.length - height);
-		for (let row = lines.length - 1; row >= viewportTop; row--) {
-			const line = lines[row];
+		return this.findCursorPosition(lines.length, (row) => lines[row] ?? "", lines.length - height);
+	}
+
+	protected findCursorPosition(
+		length: number,
+		lineAt: (row: number) => string,
+		viewportTop: number,
+	): { row: number; col: number } | null {
+		for (let row = length - 1; row >= Math.max(0, viewportTop); row--) {
+			const line = lineAt(row);
 			const markerIndex = line.indexOf(CURSOR_MARKER);
 			if (markerIndex !== -1) {
 				// Calculate visual column (width of text before marker)
 				const beforeMarker = line.slice(0, markerIndex);
 				const col = visibleWidth(beforeMarker);
-
-				// Strip all markers from the selected line. The first marker determines the
-				// hardware cursor position; any others are stale internal sentinels.
-				lines[row] = line.replaceAll(CURSOR_MARKER, "");
 
 				return { row, col };
 			}

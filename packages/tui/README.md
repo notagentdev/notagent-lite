@@ -305,6 +305,30 @@ const collapsible = new MouseRegion(content, (event) => {
 
 `Container` and `Box` route events to nested children using geometry recorded by the last rendered frame, so pointer motion does not rerender children merely to hit-test them. Explicit `VStack`, `HStack`, and `ScrollView` layouts use the alternate-screen layout frame directly.
 
+### Incremental components
+
+Use `IncrementalComponent` for append-heavy content such as a transcript. It extends
+`Component` with `renderIncremental(width)`, which returns `{ settledRows, tail }`.
+The first `settledRows` rows must match the previous frame at that width. Return
+the current rows starting at `settledRows` in `tail`. An unchanged component can
+return its row count and an empty tail.
+
+Import `IncrementalComponent` and `isIncrementalComponent` from `@better-pi/tui`.
+Implement `render(width)` to return the whole document and establish the baseline
+for the next incremental call. After `invalidate()` or a width change, an incremental
+call without a new baseline returns `settledRows: 0` and the whole document. Main-screen
+resizes and forced redraws call `render(width)`.
+
+The main screen, `Container`, and `VStack` with intrinsic child sizes and no gap or
+visibility overrides reuse the leading rows that their children report as settled.
+In main-screen mode, the terminal owns scrollback. Rows already above the viewport
+stay as the terminal recorded them until a full replay. Fullscreen uses its viewport
+layout and the regular `render(width)` API.
+
+Read `TuiMainScreen.debugStats` after a frame to inspect `rowsFitted` and
+`rowsDiffed` for that frame. `rowsFitted` counts text rows measured for output.
+`rowsDiffed` counts row comparisons in the differential renderer.
+
 ### Focusable Interface (IME Support)
 
 Components that display a text cursor and need IME (Input Method Editor) support should implement the `Focusable` interface:

@@ -35,12 +35,25 @@ function parseKittyImageHeader(line: string): KittyImageHeader | undefined {
 	return { ids, rows };
 }
 
-function extractKittyImageIds(line: string): number[] {
-	return parseKittyImageHeader(line)?.ids ?? [];
+interface KittyPlacement extends KittyImageHeader {
+	row: number;
 }
 
-function extractKittyImageRows(line: string): number {
-	return parseKittyImageHeader(line)?.rows ?? 1;
+interface FrameRows {
+	length: number;
+	at(row: number): string;
+}
+
+function firstPlacementAtOrAfter(placements: readonly KittyPlacement[], row: number): number {
+	let left = 0;
+	let right = placements.length;
+	while (left < right) {
+		const middle = Math.floor((left + right) / 2);
+		const placement = placements[middle];
+		if (placement && placement.row < row) left = middle + 1;
+		else right = middle;
+	}
+	return left;
 }
 
 function isTermuxSession(): boolean {
@@ -57,11 +70,21 @@ export interface TuiMainScreenRenderState {
 	previousViewportTop: number;
 }
 
+/** Row work performed by the most recently emitted main-screen frame. */
+export interface TuiMainScreenDebugStats {
+	readonly rowsFitted: number;
+	readonly rowsDiffed: number;
+}
+
 /** TUI implementation that renders into the terminal's main screen and scrollback. */
 export class TuiMainScreen extends TuiBase implements TUI {
 	readonly mode = "regular" as const;
 	private previousLines: string[] = [];
-	private previousKittyImageIds = new Set<number>();
+	private readonly documentLines: string[] = [];
+	private readonly kittyPlacements: KittyPlacement[] = [];
+	private overlayStart = Infinity;
+	private previousShowHardwareCursor = false;
+	private frameStats = { rowsFitted: 0, rowsDiffed: 0 };
 	private previousWidth = 0;
 	private previousHeight = 0;
 	private cursorRow = 0;
@@ -69,9 +92,13 @@ export class TuiMainScreen extends TuiBase implements TUI {
 	private maxLinesRendered = 0;
 	private previousViewportTop = 0;
 
+	get debugStats(): TuiMainScreenDebugStats {
+		return { ...this.frameStats };
+	}
+
 	captureRenderState(): TuiMainScreenRenderState {
 		return {
-			previousLines: [...this.previousLines],
+			previousLines: this.previousLines.map((line) => this.fitLine(line, this.previousWidth)),
 			previousWidth: this.previousWidth,
 			previousHeight: this.previousHeight,
 			cursorRow: this.cursorRow,
@@ -82,8 +109,11 @@ export class TuiMainScreen extends TuiBase implements TUI {
 	}
 
 	restoreRenderState(state: TuiMainScreenRenderState): void {
-		this.previousLines = state.previousLines.map((line) => (isImageLine(line) ? "" : line));
-		this.previousKittyImageIds = new Set();
+		this.previousLines = state.previousLines.map((line) => (isImageLine(line) ? "" : this.stripLineReset(line)));
+		this.kittyPlacements.length = 0;
+		this.documentLines.length = 0;
+		this.overlayStart = Infinity;
+		this.invalidate();
 		this.previousWidth = state.previousWidth;
 		this.previousHeight = state.previousHeight;
 		this.cursorRow = state.cursorRow;
@@ -93,7 +123,7 @@ export class TuiMainScreen extends TuiBase implements TUI {
 	}
 
 	protected override resetRenderState(): void {
-		this.previousLines = [];
+		this.invalidate();
 		this.previousWidth = -1;
 		this.previousHeight = -1;
 		this.cursorRow = 0;
@@ -112,52 +142,34 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		this.terminal.write("\r\n");
 	}
 
-	private collectKittyImageIds(lines: string[]): Set<number> {
-		const ids = new Set<number>();
-		for (const line of lines) {
-			for (const id of extractKittyImageIds(line)) {
-				ids.add(id);
-			}
-		}
-		return ids;
-	}
-
 	private deleteKittyImages(ids: Iterable<number>): string {
 		let buffer = "";
-		for (const id of ids) {
-			buffer += deleteKittyImage(id);
-		}
+		for (const id of ids) buffer += deleteKittyImage(id);
 		return buffer;
 	}
 
-	private getKittyImageReservedRows(lines: string[], index: number, maxIndex = lines.length - 1): number {
-		const rows = extractKittyImageRows(lines[index] ?? "");
-		if (rows <= 1) return 1;
-
-		const maxRows = Math.min(rows, maxIndex - index + 1, lines.length - index);
+	private getKittyImageReservedRows(lines: FrameRows, index: number, rows: number): number {
+		const maxRows = Math.min(rows, lines.length - index);
 		let reservedRows = 1;
 		while (reservedRows < maxRows) {
-			const line = lines[index + reservedRows] ?? "";
+			const line = lines.at(index + reservedRows);
 			if (isImageLine(line) || visibleWidth(line) > 0) break;
 			reservedRows++;
 		}
 		return reservedRows;
 	}
 
-	private markKittyRows(dirty: boolean[], first: number, lines: string[]): void {
+	private *fullRows(
+		lines: FrameRows,
+		height: number,
+		clearRows: boolean,
+		fit: (line: string) => string,
+	): Generator<string> {
 		for (let row = 0; row < lines.length; row++) {
-			if (extractKittyImageIds(lines[row] ?? "").length === 0) continue;
-			const end = row + this.getKittyImageReservedRows(lines, row);
-			if (end > first) dirty.fill(true, row, end);
-		}
-	}
-
-	private *fullRows(lines: string[], start: number, height: number, clearRows: boolean): Generator<string> {
-		for (let row = start; row < lines.length; row++) {
-			if (row > start) yield "\r\n";
+			if (row > 0) yield "\r\n";
 			if (clearRows) yield "\x1b[2K";
-			const line = lines[row] ?? "";
-			const reserved = isImageLine(line) ? this.getKittyImageReservedRows(lines, row) : 1;
+			const line = lines.at(row);
+			const reserved = this.getKittyImageReservedRows(lines, row, parseKittyImageHeader(line)?.rows ?? 1);
 			if (reserved > 1 && reserved <= height) {
 				yield (clearRows ? "\r\n\x1b[2K" : "\r\n").repeat(reserved - 1);
 				yield `\x1b[${reserved - 1}A`;
@@ -165,13 +177,15 @@ export class TuiMainScreen extends TuiBase implements TUI {
 				yield `\x1b[${reserved - 1}B`;
 				row += reserved - 1;
 			} else {
-				yield line;
+				yield fit(line);
 			}
 		}
 	}
 
 	protected doRender(): void {
 		if (this.stopped) return;
+		const stats = { rowsFitted: 0, rowsDiffed: 0 };
+		this.frameStats = stats;
 		const width = Math.max(1, this.terminal.columns);
 		const height = Math.max(1, this.terminal.rows);
 		const widthChanged = this.previousWidth !== 0 && this.previousWidth !== width;
@@ -181,25 +195,57 @@ export class TuiMainScreen extends TuiBase implements TUI {
 			viewportTop = Math.max(0, viewportTop + this.previousHeight - height);
 		}
 		let hardwareRow = this.hardwareCursorRow;
+		const fit = (line: string): string => {
+			if (!isImageLine(line)) stats.rowsFitted++;
+			return this.fitLine(line, width);
+		};
 
-		let newLines = this.resolveFakeCursors(this.render(width).map((line) => line.replace(OSC133_ZONE_PREFIX, "")));
-		if (this.hasOverlayEntries) newLines = this.compositeOverlays(newLines, width, height);
-		const cursorPos = this.extractCursorPosition(newLines, height);
-		newLines = this.applyLineResets(newLines, width);
+		const showHardwareCursor = this.getShowHardwareCursor();
+		const { settledRows, tail } =
+			this.previousWidth <= 0 || widthChanged || heightChanged || this.previousShowHardwareCursor !== showHardwareCursor
+				? { settledRows: 0, tail: this.render(width) }
+				: this.renderIncremental(width);
+		const resolved = this.resolveFakeCursors(tail);
+		for (let index = 0; index < resolved.length; index++) {
+			this.documentLines[settledRows + index] = (resolved[index] ?? "").replace(OSC133_ZONE_PREFIX, "");
+		}
+		this.documentLines.length = settledRows + resolved.length;
+
+		const overlay = this.hasOverlayEntries
+			? this.compositeOverlayViewport(this.documentLines, width, height)
+			: undefined;
+		const overlayStart = overlay?.start ?? Infinity;
+		const newLines: FrameRows = {
+			length: overlay ? overlay.start + overlay.lines.length : this.documentLines.length,
+			at: (row) => (overlay && row >= overlay.start ? overlay.lines[row - overlay.start] : this.documentLines[row]) ?? "",
+		};
+		const previousLength = this.previousLines.length;
+		const startDiff = Math.min(settledRows, overlayStart, this.overlayStart);
+		const unchangedPlacements = firstPlacementAtOrAfter(this.kittyPlacements, startDiff);
+		const nextPlacements: KittyPlacement[] = [];
+		for (let row = startDiff; row < newLines.length; row++) {
+			const placement = parseKittyImageHeader(newLines.at(row));
+			if (placement) nextPlacements.push({ row, ...placement });
+		}
 
 		const updateBaseline = (reset: boolean): void => {
 			this.cursorRow = Math.max(0, newLines.length - 1);
 			this.hardwareCursorRow = hardwareRow;
 			this.previousViewportTop = viewportTop;
 			this.maxLinesRendered = reset ? newLines.length : Math.max(this.maxLinesRendered, newLines.length);
+			const cursorPos = this.findCursorPosition(newLines.length, newLines.at, Math.max(viewportTop, newLines.length - height));
 			this.positionHardwareCursor(cursorPos, newLines.length);
-			this.previousLines = newLines;
-			this.previousKittyImageIds = this.collectKittyImageIds(newLines);
+			for (let row = startDiff; row < newLines.length; row++) this.previousLines[row] = newLines.at(row);
+			this.previousLines.length = newLines.length;
+			this.kittyPlacements.length = unchangedPlacements;
+			for (const placement of nextPlacements) this.kittyPlacements.push(placement);
+			this.overlayStart = overlayStart;
 			this.previousWidth = width;
 			this.previousHeight = height;
+			this.previousShowHardwareCursor = showHardwareCursor;
 		};
 
-		const fullRender = (reason: string, kind: "initial" | "visible" | "replay"): void => {
+		const fullRender = (reason: string, kind: "initial" | "visible" | "replay" | "reflow"): void => {
 			this.fullRedrawCount++;
 			const redrawLogDirectory = process.env.PI_TUI_DEBUG_REDRAW === "1" ? this.logDirectory : undefined;
 			if (redrawLogDirectory !== undefined) {
@@ -214,7 +260,8 @@ export class TuiMainScreen extends TuiBase implements TUI {
 			let position = "";
 			let staleRows = 0;
 			viewportTop = Math.max(0, newLines.length - height);
-			if (kind === "replay") {
+			if (kind === "reflow") start = viewportTop;
+			if (kind === "replay" || kind === "reflow") {
 				position = "\x1b[2J\x1b[H";
 			} else if (kind === "visible") {
 				start = viewportTop;
@@ -233,8 +280,16 @@ export class TuiMainScreen extends TuiBase implements TUI {
 					staleRows = Math.max(0, Math.min(height, this.previousLines.length) - newLines.length);
 				}
 			}
-			const deletes = kind === "initial" ? "" : this.deleteKittyImages(this.previousKittyImageIds);
-			const rows = this.fullRows(newLines, start, height, kind === "visible");
+			const imageIds = new Set<number>();
+			if (kind !== "initial") {
+				for (const placement of this.kittyPlacements) {
+					for (const id of placement.ids) imageIds.add(id);
+				}
+			}
+			const deletes = this.deleteKittyImages(imageIds);
+			// A terminal can consume this transaction after the next frame has updated documentLines.
+			const drawn = Array.from({ length: newLines.length - start }, (_, index) => newLines.at(start + index));
+			const rows = this.fullRows({ length: drawn.length, at: (row) => drawn[row] ?? "" }, height, kind === "visible", fit);
 			writeTerminalChunks(this.terminal, (function* () {
 				yield `\x1b[?2026h${deletes}${position}`;
 				yield* rows;
@@ -261,7 +316,7 @@ export class TuiMainScreen extends TuiBase implements TUI {
 			return;
 		}
 		if (widthChanged || (heightChanged && !isTermuxSession())) {
-			fullRender("terminal geometry changed", "visible");
+			fullRender("terminal geometry changed", widthChanged ? "reflow" : "visible");
 			return;
 		}
 		if (this.getClearOnShrink() && newLines.length < this.maxLinesRendered && !this.hasOverlayEntries) {
@@ -269,30 +324,45 @@ export class TuiMainScreen extends TuiBase implements TUI {
 			return;
 		}
 
-		const previousLength = this.previousLines.length;
-		const dirty = Array.from({ length: Math.max(previousLength, newLines.length) }, (_, row) =>
-			this.previousLines[row] !== newLines[row],
-		);
-		const first = dirty.indexOf(true);
-		if (first < 0) {
+		const dirty = Array.from({ length: Math.max(previousLength, newLines.length) - startDiff }, (_, index) => {
+			const row = startDiff + index;
+			stats.rowsDiffed++;
+			return !this.sameOutput(this.previousLines[row], row < newLines.length ? newLines.at(row) : undefined);
+		});
+		const firstDirty = dirty.indexOf(true);
+		if (firstDirty < 0) {
 			updateBaseline(false);
 			return;
 		}
 
-		this.markKittyRows(dirty, first, this.previousLines);
-		this.markKittyRows(dirty, first, newLines);
-		if (dirty.indexOf(true) < viewportTop || (previousLength > newLines.length && newLines.length <= viewportTop)) {
+		const first = startDiff + firstDirty;
+		let firstDraw = first;
+		const previous: FrameRows = { length: previousLength, at: (row) => this.previousLines[row] ?? "" };
+		const imageIds = new Set<number>();
+		const markPlacement = (lines: FrameRows, placement: KittyPlacement, deleting: boolean): void => {
+			if (placement.ids.length === 0 || placement.row + placement.rows <= first) return;
+			const end = placement.row + this.getKittyImageReservedRows(lines, placement.row, placement.rows);
+			if (end <= first) return;
+			firstDraw = Math.min(firstDraw, placement.row);
+			dirty.fill(true, Math.max(0, placement.row - startDiff), end - startDiff);
+			if (deleting) for (const id of placement.ids) imageIds.add(id);
+		};
+		// A reserved run contains no other image anchor, so only the preceding anchor can cross the diff boundary.
+		const firstImage = Math.max(0, firstPlacementAtOrAfter(this.kittyPlacements, first) - 1);
+		for (let index = firstImage; index < this.kittyPlacements.length; index++) {
+			const placement = this.kittyPlacements[index];
+			if (!placement) continue;
+			markPlacement(previous, placement, true);
+			if (index < unchangedPlacements) markPlacement(newLines, placement, false);
+		}
+		for (const placement of nextPlacements) markPlacement(newLines, placement, false);
+		if (firstDraw < viewportTop || (previousLength > newLines.length && newLines.length <= viewportTop)) {
 			// Terminal scrollback cannot be edited in place. Update just the drawable rows.
 			fullRender("edit above viewport", "visible");
 			return;
 		}
 
-		const imageIds = new Set<number>();
-		for (let row = 0; row < previousLength; row++) {
-			if (!dirty[row]) continue;
-			for (const id of extractKittyImageIds(this.previousLines[row] ?? "")) imageIds.add(id);
-		}
-		const output = ["\x1b[?2026h", this.deleteKittyImages(imageIds)];
+		const output: (string | { line: string })[] = ["\x1b[?2026h", this.deleteKittyImages(imageIds)];
 		const moveTo = (row: number): void => {
 			const down = Math.min(row, viewportTop + height - 1) - hardwareRow;
 			if (down > 0) output.push(`\x1b[${down}B`);
@@ -303,8 +373,8 @@ export class TuiMainScreen extends TuiBase implements TUI {
 			hardwareRow = row;
 		};
 		let lastDrawn = -2;
-		for (let row = dirty.indexOf(true); row < newLines.length; row++) {
-			if (!dirty[row]) continue;
+		for (let row = firstDraw; row < newLines.length; row++) {
+			if (row >= startDiff && !dirty[row - startDiff]) continue;
 			if (lastDrawn + 1 === row || (row === previousLength && previousLength > 0)) {
 				// A short document can start at the bottom of the shell's screen. LF
 				// from the previous end advances correctly even when the origin is unknown.
@@ -316,8 +386,8 @@ export class TuiMainScreen extends TuiBase implements TUI {
 				moveTo(row);
 				output.push("\r");
 			}
-			const line = newLines[row] ?? "";
-			const reserved = isImageLine(line) ? this.getKittyImageReservedRows(newLines, row) : 1;
+			const line = newLines.at(row);
+			const reserved = this.getKittyImageReservedRows(newLines, row, parseKittyImageHeader(line)?.rows ?? 1);
 			if (reserved > 1) {
 				if (row - viewportTop + reserved > height) {
 					fullRender("Kitty placement would scroll", "replay");
@@ -328,7 +398,7 @@ export class TuiMainScreen extends TuiBase implements TUI {
 				row += reserved - 1;
 				hardwareRow = row;
 			} else {
-				output.push("\x1b[2K", line);
+				output.push("\x1b[2K", { line });
 			}
 			lastDrawn = row;
 		}
@@ -343,12 +413,18 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		if (process.env.PI_TUI_DEBUG === "1") {
 			const dir = path.join(tmpdir(), "tui");
 			const file = path.join(dir, `render-${Date.now()}-${Math.random().toString(36).slice(2)}.log`);
-			const details = { firstChanged: first, viewportTop, height, hardwareRow, cursorPos, newLines, previousLines: this.previousLines };
+			const details = {
+				firstChanged: first, viewportTop, height, hardwareRow,
+				newLines: Array.from({ length: newLines.length }, (_, row) => newLines.at(row)),
+				previousLines: [...this.previousLines],
+			};
 			void fs.promises.mkdir(dir, { recursive: true })
 				.then(() => fs.promises.writeFile(file, JSON.stringify(details, null, 2)))
 				.catch((error: unknown) => process.emitWarning(String(error)));
 		}
-		writeTerminalChunks(this.terminal, output);
+		writeTerminalChunks(this.terminal, (function* () {
+			for (const part of output) yield typeof part === "string" ? part : fit(part.line);
+		})());
 		updateBaseline(false);
 	}
 
@@ -358,13 +434,13 @@ export class TuiMainScreen extends TuiBase implements TUI {
 	 * @param totalLines Total number of rendered lines
 	 */
 	private positionHardwareCursor(cursorPos: { row: number; col: number } | null, totalLines: number): void {
-		if (!cursorPos || totalLines <= 0) {
+		if (!cursorPos || cursorPos.row < this.previousViewportTop ||
+			cursorPos.row >= this.previousViewportTop + this.terminal.rows || cursorPos.row >= totalLines) {
 			this.terminal.hideCursor();
 			return;
 		}
 
-		// Clamp cursor position to valid range
-		const targetRow = Math.max(0, Math.min(cursorPos.row, totalLines - 1));
+		const targetRow = cursorPos.row;
 		const targetCol = Math.max(0, Math.min(this.terminal.columns - 1, cursorPos.col));
 
 		// Move cursor from current position to target

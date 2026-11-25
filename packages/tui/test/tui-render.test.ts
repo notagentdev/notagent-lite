@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Terminal as XtermTerminalType } from "@xterm/headless";
 import { Image } from "../src/components/image.ts";
 import { Input } from "../src/components/input.ts";
+import { VStack } from "../src/components/v-stack.ts";
 import type { Terminal } from "../src/terminal.ts";
 import {
 	deleteKittyImage,
@@ -15,7 +16,7 @@ import {
 	setCapabilities,
 	setCellDimensions,
 } from "../src/terminal-image.ts";
-import { type Component, CURSOR_MARKER, renderFakeCursor, type TUI } from "../src/tui.ts";
+import { type Component, Container, CURSOR_MARKER, renderFakeCursor, type TUI } from "../src/tui.ts";
 import { TuiMainScreen } from "../src/tui-main-screen.ts";
 import { sliceByColumn } from "../src/utils.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
@@ -599,7 +600,163 @@ describe("TUI Kitty image cleanup", () => {
 	});
 });
 
+class IncrementalTestComponent extends TestComponent {
+	fullRenders = 0;
+	private previous: readonly string[] = [];
+	private width = 0;
+
+	override render(width: number): string[] {
+		this.fullRenders++;
+		this.previous = this.lines;
+		this.width = width;
+		return this.lines;
+	}
+
+	renderIncremental(width: number): { settledRows: number; tail: readonly string[] } {
+		let settledRows = 0;
+		if (this.width === width) {
+			while (settledRows < this.lines.length && this.previous[settledRows] === this.lines[settledRows]) {
+				settledRows++;
+			}
+		}
+		this.previous = this.lines;
+		this.width = width;
+		return { settledRows, tail: this.lines.slice(settledRows) };
+	}
+
+	override invalidate(): void {
+		this.width = 0;
+	}
+}
+
+describe("TUI incremental rendering", () => {
+	it("a frame with unchanged rows measures no row widths", () => {
+		const tui = new TuiMainScreen(new BoundedWriteTerminal());
+		const component = new TestComponent();
+		component.lines = ["界".repeat(100), "● status"];
+		tui.addChild(component);
+		tui.renderNow();
+		assert.deepEqual(tui.debugStats, { rowsFitted: 2, rowsDiffed: 0 });
+
+		tui.renderNow();
+		assert.deepEqual(tui.debugStats, { rowsFitted: 0, rowsDiffed: 0 });
+
+		component.lines = [component.lines[0], "● done"];
+		tui.renderNow();
+		assert.deepEqual(tui.debugStats, { rowsFitted: 1, rowsDiffed: 2 });
+	});
+
+	it("per-frame row work is independent of document length", () => {
+		for (const length of [1_000, 30_000]) {
+			const tui = new TuiMainScreen(new BoundedWriteTerminal());
+			const header = new TestComponent();
+			header.lines = ["header"];
+			const transcript = new IncrementalTestComponent();
+			transcript.lines = Array.from({ length }, (_, row) => `row ${row} 界`);
+			// Model a finalized transcript that can report the prefix in constant time.
+			transcript.renderIncremental = () => ({ settledRows: length, tail: [] });
+			const status = new TestComponent();
+			status.lines = ["working"];
+			const nested = new Container();
+			nested.addChild(header);
+			tui.addChild(new VStack([nested, transcript]));
+			tui.addChild(status);
+			tui.renderNow();
+
+			status.lines = ["done"];
+			tui.renderNow();
+			assert.deepEqual(tui.debugStats, { rowsFitted: 1, rowsDiffed: 1 });
+			assert.equal(transcript.fullRenders, 1);
+		}
+	});
+
+	it("redraws a settled Kitty anchor when a reserved tail row changes", () => {
+		const terminal = new BoundedWriteTerminal();
+		const tui = new TuiMainScreen(terminal);
+		const transcript = new IncrementalTestComponent();
+		const image = encodeKitty("AAAA", { columns: 2, rows: 2, imageId: 92, moveCursor: false });
+		transcript.lines = ["before", image, ""];
+		tui.addChild(transcript);
+		tui.renderNow();
+
+		terminal.writes.length = 0;
+		transcript.lines = ["before", image, "covered"];
+		tui.renderNow();
+
+		const output = terminal.writes.join("");
+		assert.ok(output.indexOf(deleteKittyImage(92)) >= 0);
+		assert.ok(output.indexOf(deleteKittyImage(92)) < output.indexOf(image));
+		assert.doesNotMatch(output, /before|\x1b\[2J/);
+		assert.deepEqual(tui.debugStats, { rowsFitted: 1, rowsDiffed: 1 });
+	});
+
+	it("appends, shrinks, resizes and replays an incremental child", async () => {
+		const terminal = new LoggingVirtualTerminal(20, 4);
+		const tui = new TuiMainScreen(terminal);
+		tui.setClearOnShrink(true);
+		const transcript = new IncrementalTestComponent();
+		const status = new TestComponent();
+		transcript.lines = ["one", "two", "three", "four"];
+		status.lines = ["ready"];
+		tui.addChild(transcript);
+		tui.addChild(status);
+		tui.start();
+		try {
+			tui.renderNow();
+			assert.deepEqual(await terminal.flushAndGetViewport(), ["two", "three", "four", "ready"]);
+
+			transcript.lines = [...transcript.lines, "five"];
+			tui.renderNow();
+			assert.deepEqual(await terminal.flushAndGetViewport(), ["three", "four", "five", "ready"]);
+
+			transcript.lines = ["one", "two"];
+			tui.renderNow();
+			assert.deepEqual(await terminal.flushAndGetViewport(), ["one", "two", "ready", ""]);
+
+			const fullRenders = transcript.fullRenders;
+			terminal.resize(12, 4);
+			tui.renderNow();
+			assert.deepEqual(await terminal.flushAndGetViewport(), ["one", "two", "ready", ""]);
+			assert.equal(transcript.fullRenders, fullRenders + 1);
+
+			terminal.clearWrites();
+			transcript.lines = ["one", "two", "three", "four", "five"];
+			tui.renderNow(true);
+			assert.deepEqual(await terminal.flushAndGetViewport(), ["three", "four", "five", "ready"]);
+			assert.equal(transcript.fullRenders, fullRenders + 2);
+			assert.match(terminal.getWrites(), /one.*two/s);
+		} finally {
+			tui.stop();
+		}
+	});
+});
+
 describe("TUI resize handling", () => {
+	it("narrowing a reflowing terminal with a short document leaves only the current frame", async () => {
+		const terminal = new LoggingVirtualTerminal(20, 10);
+		terminal.write("shell-0\r\nshell-1\r\nshell-2\r\n");
+		await terminal.flush();
+		const tui = new TuiMainScreen(terminal);
+		tui.addChild({
+			render: (width) => Array.from({ length: 4 }, (_, row) => `doc-${row}`.padEnd(width)),
+			invalidate() {},
+		});
+		tui.start();
+		try {
+			tui.renderNow();
+			await terminal.flush();
+			terminal.clearWrites();
+			terminal.resize(14, 10);
+			tui.renderNow();
+			assert.deepEqual((await terminal.flushAndGetViewport()).map((line) => line.trimEnd()), [
+				"doc-0", "doc-1", "doc-2", "doc-3", "", "", "", "", "", "",
+			]);
+			assert.doesNotMatch(terminal.getWrites(), /\x1b\[3J/);
+		} finally {
+			tui.stop();
+		}
+	});
+
 	it("triggers full re-render when terminal height changes", async () => {
 		await withEnv({ TERMUX_VERSION: undefined }, async () => {
 			const terminal = new VirtualTerminal(40, 10);
@@ -1045,6 +1202,32 @@ describe("TUI differential rendering", () => {
 });
 
 describe("TUI fake cursor", () => {
+	it("keeps the hardware cursor within the viewport when content shrinks", async () => {
+		const terminal = new LoggingVirtualTerminal(20, 5);
+		const tui = new TuiMainScreen(terminal, true);
+		const component = new TestComponent();
+		component.lines = Array.from({ length: 11 }, (_, row) => `L${row}`);
+		tui.addChild(component);
+		tui.start();
+		try {
+			tui.renderNow();
+			await terminal.flush();
+
+			component.lines = component.lines.slice(0, 7);
+			component.lines[4] += CURSOR_MARKER;
+			terminal.clearWrites();
+			tui.renderNow();
+			await terminal.flush();
+			assert.doesNotMatch(terminal.getWrites(), /\x1b\[3G/);
+
+			component.lines = [...component.lines, "L7", "L8", "L9"];
+			tui.renderNow();
+			assert.deepEqual(await terminal.flushAndGetViewport(), ["L6", "L7", "L8", "L9", ""]);
+		} finally {
+			tui.stop();
+		}
+	});
+
 	it("draws the focused fake cursor in reverse video and omits it when the hardware cursor is shown", async () => {
 		const terminal = new LoggingVirtualTerminal(20, 5);
 		const tui: TUI = new TuiMainScreen(terminal);

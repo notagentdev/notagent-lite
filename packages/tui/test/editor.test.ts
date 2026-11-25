@@ -1247,6 +1247,47 @@ describe("Editor component", () => {
 			assert.strictEqual(editor.getText(), "hello world");
 		});
 
+		it("kill and yank keep a paste marker collapsed", () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			const content = "x".repeat(2000);
+			editor.handleInput("prefix ");
+			editor.handleInput(`\x1b[200~${content}\x1b[201~`);
+			editor.handleInput("\x01"); // Ctrl+A
+			editor.handleInput("\x0b"); // Ctrl+K
+			assert.equal(editor.getText(), "");
+			editor.handleInput("\x19"); // Ctrl+Y
+			assert.match(editor.getText(), /^prefix \[paste #\d+ 2000 chars\]$/);
+			assert.equal(editor.getExpandedText(), `prefix ${content}`);
+		});
+
+		it("cycles accumulated multiline kills with collapsed pastes and gives repeated yanks distinct markers", () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			const first = "x".repeat(1100);
+			const second = "y".repeat(1200);
+			editor.handleInput("older");
+			editor.handleInput("\x15"); // Ctrl+U
+			editor.handleInput("head ");
+			editor.handleInput(`\x1b[200~${first}\x1b[201~`);
+			editor.handleInput("\x1b[13;2u"); // Shift+Enter
+			editor.handleInput(`\x1b[200~${second}\x1b[201~`);
+			editor.handleInput("\x15");
+			editor.handleInput("\x15");
+			editor.handleInput("\x15");
+
+			editor.handleInput("\x19"); // Ctrl+Y
+			const expanded = `head ${first}\n${second}`;
+			assert.equal(editor.getExpandedText(), expanded);
+			assert.match(editor.getText(), /^head \[paste #\d+ 1100 chars\]\n\[paste #\d+ 1200 chars\]$/);
+			editor.handleInput("\x1by"); // Alt+Y
+			assert.equal(editor.getText(), "older");
+			editor.handleInput("\x1by");
+			editor.handleInput("\x19");
+			assert.equal(editor.getExpandedText(), expanded + expanded);
+			const markers = editor.getText().match(/\[paste #\d+/g) ?? [];
+			assert.equal(markers.length, 4);
+			assert.equal(new Set(markers).size, 4);
+		});
+
 		it("Ctrl+K saves deleted text to kill ring", () => {
 			const editor = new Editor(createTestTUI(), defaultEditorTheme);
 

@@ -214,6 +214,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	readonly mode = "fullscreen" as const;
 	readonly [VIEWPORT_TUI] = true as const;
 	private previousScreen: string[] = [];
+	private previousRawScreen: string[] = [];
 	private lastDocument: string[] = [];
 	private previousScreenWidth = 0;
 	private previousScreenHeight = 0;
@@ -502,6 +503,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	protected override resetRenderState(): void {
 		this.previousScreen = [];
+		this.previousRawScreen = [];
 		this.previousScreenWidth = 0;
 		this.previousScreenHeight = 0;
 		this.currentLayout = undefined;
@@ -1722,11 +1724,10 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		screen = this.compositeFlashes(screen, width, height);
 
 		const cursorPos = this.extractCursorPosition(screen, height);
-		screen = this.applyLineResets(screen, width);
 
 		const fullRedraw =
 			this.previousScreen.length === 0 || this.previousScreenWidth !== width || this.previousScreenHeight !== height;
-		const changedRows = screen.map((line, row) => line !== this.previousScreen[row]);
+		const changedRows = screen.map((line, row) => !this.sameOutput(line, this.previousRawScreen[row]));
 		const imageAnchorsNeedRedraw = screen.some(
 			(line, row) => changedRows[row] && (isImageLine(line) || isImageLine(this.previousScreen[row] ?? "")),
 		);
@@ -1750,6 +1751,14 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				? this.prepareKittyScreen(screen)
 				: { lines: screen, evictedImageDeletion: "" };
 
+		const screenOutput = fullRedraw ? [] : this.previousScreen.slice(0, screen.length);
+		const fitOutputRow = (row: number): string => {
+			const line = preparedKittyScreen.lines[row];
+			if (line === undefined) return "";
+			const fitted = this.fitLine(line, width);
+			screenOutput[row] = isImageLine(fitted) ? (screen[row] ?? fitted) : fitted;
+			return fitted;
+		};
 		const output = [BEGIN_SYNCHRONIZED_OUTPUT];
 		if (fullRedraw) {
 			this.fullRedrawCount += 1;
@@ -1773,23 +1782,23 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const drawKittyImagesLast = redrawImages && this.imageProtocol === "kitty" && screen.some(isImageLine);
 		if (drawKittyImagesLast) {
 			for (let row = 0; row < height; row++) {
-				if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
+				if (!fullRedraw && !imagesNeedRedraw && !changedRows[row]) continue;
 				output.push(`\x1b[${row + 1};1H\x1b[2K`);
 			}
 			for (let row = 0; row < height; row++) {
-				if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
+				if (!fullRedraw && !imagesNeedRedraw && !changedRows[row]) continue;
 				if (isImageLine(preparedKittyScreen.lines[row] ?? "")) continue;
-				output.push(`\x1b[${row + 1};1H`, preparedKittyScreen.lines[row] ?? "");
+				output.push(`\x1b[${row + 1};1H`, fitOutputRow(row));
 			}
 			for (let row = 0; row < height; row++) {
-				if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
+				if (!fullRedraw && !imagesNeedRedraw && !changedRows[row]) continue;
 				if (!isImageLine(preparedKittyScreen.lines[row] ?? "")) continue;
-				output.push(`\x1b[${row + 1};1H`, preparedKittyScreen.lines[row] ?? "");
+				output.push(`\x1b[${row + 1};1H`, fitOutputRow(row));
 			}
 		} else {
 			for (let row = 0; row < height; row++) {
-				if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
-				output.push(`\x1b[${row + 1};1H\x1b[2K`, preparedKittyScreen.lines[row] ?? "");
+				if (!fullRedraw && !imagesNeedRedraw && !changedRows[row]) continue;
+				output.push(`\x1b[${row + 1};1H\x1b[2K`, fitOutputRow(row));
 			}
 		}
 
@@ -1802,7 +1811,8 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		output.push(END_SYNCHRONIZED_OUTPUT);
 		writeTerminalChunks(this.terminal, output);
 
-		this.previousScreen = screen;
+		this.previousScreen = screenOutput;
+		this.previousRawScreen = screen;
 		this.previousScreenWidth = width;
 		this.previousScreenHeight = height;
 		this.currentLayout = nextLayout;
