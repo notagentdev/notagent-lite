@@ -111,7 +111,13 @@ export class PromptInput {
 			throw new Error("Input belongs to an inactive session");
 		const kind = options.streamingBehavior;
 		if (!kind) throw new Error("Delivery mode is required during agent activity");
-		generation.queue.enqueue(kind, userMessage(input.text, input.images));
+		const message = userMessage(input.text, input.images);
+		const context = await submit(generation, input.text, signal);
+		this.ports.checkActive();
+		if (generation !== this.ports.current() || !generation.acceptActions)
+			throw new Error("Input belongs to an inactive session");
+		if (context) generation.queuedContext.set(message, context);
+		generation.queue.enqueue(kind, message);
 		generation.observeHook(
 			{
 				event: "UserPromptQueued",
@@ -217,18 +223,8 @@ export class PromptInput {
 		}
 		const additional: AgentMessage[] = [];
 		if (trigger?.messageType === "user") {
-			const result = await generation.hook({ event: "UserPromptSubmit", prompt: trigger.prompt }, signal);
-			signal.throwIfAborted();
-			if (result?.status === "cancelled") throw new Error("Prompt hook was cancelled");
-			if (result?.decision === "deny") throw new Error(result.reason);
-			if (result?.context)
-				additional.push(
-					customMessage({
-						customType: "hook_context",
-						content: [{ type: "text", text: result.context }],
-						display: false,
-					}),
-				);
+			const context = await submit(generation, trigger.prompt, signal);
+			if (context) additional.push(context);
 		}
 		if (trigger && generation.extensions.hasHandlers("before_agent_start")) {
 			const result = await generation.extensions.emitBeforeAgentStart(trigger, generation.systemOptions);
@@ -241,4 +237,22 @@ export class PromptInput {
 		disposition?.("started");
 		return [...(input ? [input] : []), ...generation.nextTurn, ...additional];
 	}
+}
+
+async function submit(
+	generation: Generation,
+	prompt: string,
+	signal?: AbortSignal,
+): Promise<CustomMessage | undefined> {
+	signal?.throwIfAborted();
+	const result = await generation.hook({ event: "UserPromptSubmit", prompt }, signal);
+	signal?.throwIfAborted();
+	if (result?.status === "cancelled") throw new Error("Prompt hook was cancelled");
+	if (result?.decision === "deny") throw new Error(result.reason);
+	if (result?.context)
+		return customMessage({
+			customType: "hook_context",
+			content: [{ type: "text", text: result.context }],
+			display: false,
+		});
 }

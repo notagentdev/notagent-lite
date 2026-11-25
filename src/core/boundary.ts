@@ -11,11 +11,30 @@ function previewEntries(generation: Generation, drafts: SessionBoundaryDraft[]):
 	for (const draft of drafts) {
 		const id = randomUUID();
 		const metadata = { id, parentId, timestamp: new Date().toISOString() };
-		branch.push(
-			draft.type === "compaction"
-				? { ...draft, ...metadata, firstKeptEntryId: draft.firstKeptEntryId ?? id, tokensBefore: 0, fromHook: true }
-				: { ...draft, ...metadata },
-		);
+		switch (draft.type) {
+			case "custom":
+			case "custom_message":
+				if (typeof draft.customType !== "string") throw new Error("Invalid boundary custom type");
+				if (draft.type === "custom_message" && typeof draft.content !== "string" && !Array.isArray(draft.content))
+					throw new Error("Invalid boundary custom content");
+				branch.push({ ...draft, ...metadata });
+				break;
+			case "context_edit":
+				branch.push({ ...draft, ...metadata });
+				break;
+			case "compaction":
+				if (typeof draft.summary !== "string") throw new Error("Invalid boundary summary");
+				branch.push({
+					...draft,
+					...metadata,
+					firstKeptEntryId: draft.firstKeptEntryId ?? id,
+					tokensBefore: 0,
+					fromHook: true,
+				});
+				break;
+			default:
+				throw new Error("Unknown boundary draft type");
+		}
 		parentId = id;
 	}
 	return branch;
@@ -47,18 +66,23 @@ export async function applyBoundary(
 		};
 	});
 	if (!result.valid || signal.aborted) return false;
-	for (const entry of result.entries) {
+	return generation.writes.run(async () => {
 		if (signal.aborted) return false;
-		if (entry.type === "custom_message") {
-			const { customType, content, display, details } = entry;
-			await generation.commit(
-				{ role: "custom", timestamp: Date.now(), customType, content, display, details },
-				{ signal, announce: true },
-			);
-			continue;
+		const entries = structuredClone(result.entries);
+		if (entries.length) {
+			const branch = previewEntries(generation, entries);
+			buildSessionProjection(branch, undefined, undefined, generation.folding ? foldReplacements(branch) : []);
 		}
-		await generation.writes.run(async () => {
-			signal.throwIfAborted();
+		for (const entry of entries) {
+			if (signal.aborted) return false;
+			if (entry.type === "custom_message") {
+				const { customType, content, display, details } = entry;
+				await generation.commitWithinWriter(
+					{ role: "custom", timestamp: Date.now(), customType, content, display, details },
+					{ signal, announce: true },
+				);
+				continue;
+			}
 			const session = generation.session;
 			const id =
 				entry.type === "custom"
@@ -74,7 +98,7 @@ export async function applyBoundary(
 								entry.usage,
 							);
 			generation.announceEntry(id);
-		});
-	}
-	return canContinue && result.continue;
+		}
+		return canContinue && result.continue;
+	});
 }

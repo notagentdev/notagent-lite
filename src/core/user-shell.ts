@@ -46,7 +46,10 @@ export async function userShell(
 		return output.append(data, stream);
 	};
 	let exitCode: number | undefined;
+	let interrupted = false;
+	let timedOut = false;
 	let outputIncomplete = false;
+	let descendantsMayBeRunning = false;
 	let cleanupError: string | undefined;
 	try {
 		if (!signal.aborted) {
@@ -55,6 +58,7 @@ export async function userShell(
 				exitCode = execution.exitCode ?? undefined;
 				outputIncomplete = execution.outputIncomplete === true;
 				cleanupError = execution.terminationError;
+				descendantsMayBeRunning = execution.descendantsMayBeRunning === true;
 			} else {
 				const child = generation.dependencies.shell.run(command, {
 					cwd: generation.cwd,
@@ -67,8 +71,11 @@ export async function userShell(
 				});
 				const [outcome] = await Promise.all([child.done, drain]);
 				if (outcome.kind === "spawn-error") throw outcome.error;
+				interrupted = outcome.kind === "aborted";
+				timedOut = outcome.kind === "timeout";
 				outputIncomplete = outcome.drained === false;
 				cleanupError = outcome.terminationError?.message;
+				descendantsMayBeRunning = outcome.descendantsMayBeRunning === true;
 				if (outcome.kind === "exited") exitCode = outcome.code;
 				if (outcome.kind === "signaled") exitCode = 128 + (constants.signals[outcome.signal] ?? 0);
 			}
@@ -85,14 +92,16 @@ export async function userShell(
 	return {
 		output: [
 			sanitize(content),
-			...(outputIncomplete && !signal.aborted ? ["[Output was cut off before all pipes closed.]"] : []),
+			...(timedOut ? ["[Command timed out.]"] : []),
+			...(outputIncomplete ? ["[Output was cut off before all pipes closed.]"] : []),
+			...(descendantsMayBeRunning ? ["[Descendant processes may still be running.]"] : []),
 			...(cleanupError ? [`[Process cleanup failed: ${cleanupError}]`] : []),
 		]
 			.filter(Boolean)
 			.join("\n"),
 		exitCode,
-		cancelled: signal.aborted,
-		truncated: truncation.truncated || (outputIncomplete && !signal.aborted),
+		cancelled: signal.aborted || interrupted,
+		truncated: truncation.truncated || outputIncomplete,
 		fullOutputPath: fullOutputFile?.kind === "saved" ? fullOutputFile.path : undefined,
 		fullOutputError: fullOutputFile?.kind === "failed" ? fullOutputFile.error : undefined,
 	};

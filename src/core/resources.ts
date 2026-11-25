@@ -29,5 +29,6 @@ export async function discoverResources(
 		await generation.resources.extendResources({ skillPaths, promptPaths });
 		generation.rebuildSystem();
 	}
+	if (themePaths.length) await generation.dependencies.applyThemePaths?.(themePaths);
 	return { skillPaths, promptPaths, themePaths };
 }

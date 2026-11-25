@@ -36,8 +36,10 @@ export class Generation {
 	readonly writes = new SessionWrites();
 	readonly toolWork = new ToolWork();
 	readonly events: SessionEvents;
-	readonly catalog: ToolCatalog;
+	private readonly inventory: ToolCatalog;
+	private toolsDirty = false;
 	readonly queue: InputQueue;
+	readonly queuedContext = new WeakMap<AgentMessage, AgentMessage>();
 	readonly folding: boolean;
 	readonly messageIds = new WeakMap<AgentMessage, string>();
 	readonly machine: RuntimeState;
@@ -50,10 +52,11 @@ export class Generation {
 	model?: Model<string>;
 	thinking: ThinkingLevel = "off";
 	runSystem?: SystemMessage;
-	system: SystemMessage;
-	systemOptions: BuildSystemPromptOptions;
+	private prompt: SystemMessage;
+	private promptOptions: BuildSystemPromptOptions;
 	turnNumber = 0;
 	acceptActions = false;
+	starting = false;
 	registeredProviders = false;
 	extensionResourcePaths: ResourceExtensionPaths = {};
 	pendingBash: AgentMessage[] = [];
@@ -84,7 +87,6 @@ export class Generation {
 				session,
 				new ModelRegistry(dependencies.models),
 			);
-		this.extensions.onError((error) => events.emit({ type: "extension_error", error }));
 		if (options.ui) this.extensions.setUIContext(options.ui, options.mode);
 		else if (options.mode) this.extensions.setUIContext(undefined, options.mode);
 		this.hooks = dependencies.hooks?.length
@@ -99,17 +101,43 @@ export class Generation {
 		this.queue = new InputQueue((change) => {
 			if (this.acceptActions) this.events.emit({ type: "queue_changed", change });
 		});
-		this.catalog = new ToolCatalog(this.extensions, session.getCwd(), dependencies.shell, {
+		this.inventory = new ToolCatalog(this.extensions, session.getCwd(), dependencies.shell, {
 			active: options.activeTools ?? this.settings.getDefaultTools(),
 			tools: options.customTools,
 			builtInOptions: options.toolOptions,
 			wrapTool: (tool) => this.toolWork.wrap(tool),
 			fold: this.folding ? createContextFoldToolDefinition(foldHost(this)) : undefined,
 		});
-		this.systemOptions = this.buildSystemOptions();
-		this.system = prepareSystem(this.systemOptions, this.catalog.declarations);
+		this.promptOptions = this.buildSystemOptions();
+		this.prompt = prepareSystem(this.promptOptions, this.inventory.declarations);
 		this.restoreSelection();
 		this.requestOptionProvider = options.model?.provider ?? this.model?.provider;
+	}
+
+	get catalog(): ToolCatalog {
+		this.refreshTools();
+		return this.inventory;
+	}
+
+	get system(): SystemMessage {
+		this.refreshTools();
+		return this.prompt;
+	}
+
+	get systemOptions(): BuildSystemPromptOptions {
+		this.refreshTools();
+		return this.promptOptions;
+	}
+
+	markToolsDirty(): void {
+		this.toolsDirty = true;
+	}
+
+	private refreshTools(): void {
+		if (!this.toolsDirty) return;
+		this.toolsDirty = false;
+		this.inventory.refresh();
+		this.rebuildSystem();
 	}
 
 	requestOptions(model: Model<string>) {
@@ -181,8 +209,8 @@ export class Generation {
 	}
 
 	rebuildSystem(): void {
-		this.systemOptions = this.buildSystemOptions();
-		this.system = prepareSystem(this.systemOptions, this.catalog.declarations);
+		this.promptOptions = this.buildSystemOptions();
+		this.prompt = prepareSystem(this.promptOptions, this.inventory.declarations);
 	}
 
 	pending() {
@@ -243,11 +271,17 @@ export class Generation {
 		this.events.emit(event);
 	}
 
-	commit(message: AgentMessage, options: { signal?: AbortSignal; announce?: boolean } = {}): Promise<AgentMessage> {
-		return this.writes.run(() => this.commitWithinWriter(message, options));
+	commit(
+		message: AgentMessage,
+		options: { signal?: AbortSignal; announce?: boolean; recover?: boolean } = {},
+	): Promise<AgentMessage> {
+		return this.writes.run(async () => {
+			if (options.recover) await this.recoverInterruptedToolsWithinWriter(options.signal);
+			return this.commitWithinWriter(message, options);
+		});
 	}
 
-	private async commitWithinWriter(
+	async commitWithinWriter(
 		message: AgentMessage,
 		options: { signal?: AbortSignal; announce?: boolean },
 	): Promise<AgentMessage> {
@@ -261,21 +295,23 @@ export class Generation {
 	}
 
 	recoverInterruptedTools(signal?: AbortSignal): Promise<void> {
-		return this.writes.run(async () => {
-			for (const { toolCall } of this.session.pendingToolCalls()) {
-				await this.commitWithinWriter(
-					{
-						role: "toolResult",
-						toolCallId: toolCall.id,
-						toolName: toolCall.name,
-						content: [{ type: "text", text: "Tool call was interrupted before its result was recorded." }],
-						isError: true,
-						timestamp: Date.now(),
-					},
-					{ signal, announce: true },
-				);
-			}
-		});
+		return this.writes.run(() => this.recoverInterruptedToolsWithinWriter(signal));
+	}
+
+	async recoverInterruptedToolsWithinWriter(signal?: AbortSignal): Promise<void> {
+		for (const { toolCall } of this.session.pendingToolCalls()) {
+			await this.commitWithinWriter(
+				{
+					role: "toolResult",
+					toolCallId: toolCall.id,
+					toolName: toolCall.name,
+					content: [{ type: "text", text: "Tool call was interrupted before its result was recorded." }],
+					isError: true,
+					timestamp: Date.now(),
+				},
+				{ signal, announce: true },
+			);
+		}
 	}
 
 	async appendFinalized(message: AgentMessage): Promise<AgentMessage> {

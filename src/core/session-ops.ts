@@ -139,7 +139,7 @@ export class SessionOperations {
 						moveTo(session, leaf);
 					}
 					if (signal.aborted || generated?.aborted) return { cancelled: true, aborted: true };
-					throw new Error(generated?.error ?? "Active branch changed during navigation");
+					throw generated?.budgetError ?? new Error(generated?.error ?? "Active branch changed during navigation");
 				}
 				let summaryEntry: Extract<SessionEntry, { type: "branch_summary" }> | undefined;
 				if (summary !== undefined) {

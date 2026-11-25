@@ -83,8 +83,14 @@ const old = "old evidence ".repeat(20);
 const history = [fauxAssistantMessage(old), fauxAssistantMessage("previous reply")];
 
 it("CORE-13 checks the final physical request after a large new prompt is admitted", async () => {
+	const longHistory = "old evidence ".repeat(280);
 	const { runtime, payloads } = await fixture(
-		[...history, fauxAssistantMessage("checkpoint"), fauxAssistantMessage("answer")],
+		[
+			fauxAssistantMessage(longHistory),
+			fauxAssistantMessage("previous reply"),
+			fauxAssistantMessage("checkpoint"),
+			fauxAssistantMessage("answer"),
+		],
 		{
 			models: [{ id: "small", contextWindow: 2400 }],
 			activeTools: [],
@@ -95,10 +101,10 @@ it("CORE-13 checks the final physical request after a large new prompt is admitt
 	);
 	await runtime.prompt("first");
 	await runtime.prompt("second");
-	const request = "recent user input ".repeat(600);
+	const request = "recent user input ".repeat(340);
 	await runtime.prompt(request);
 	expect(payloads).toHaveLength(4);
-	expect(payloads[2]?.map(text).join("\n")).toContain(old.trim());
+	expect(payloads[2]?.map(text).join("\n")).toContain(longHistory.trim());
 	expect(payloads[3]?.map(text).join("\n")).toContain("<summary>\ncheckpoint");
 	expect(payloads[3]?.map(text)).toContain(request);
 	expect(runtime.sessionManager.getEntries().filter(({ type }) => type === "compaction")).toHaveLength(1);

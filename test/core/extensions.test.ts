@@ -3,7 +3,6 @@ import { Type } from "typebox";
 import { expect, it, vi } from "vitest";
 import { createNoopUI, defineTool } from "../../src/extensions/index.ts";
 import type { HookDeclaration } from "../../src/hooks/index.ts";
-import { createBuiltinTheme } from "../../src/ui/index.ts";
 import { fixture, required, text } from "./fixture.ts";
 
 function sampleTool(
@@ -201,7 +200,7 @@ it("denies tool hooks and obtains an ask verdict through the bound UI", async ()
 	const b = await fixture([call(), fauxAssistantMessage("done")], {
 		customTools: [accepted],
 		mode: "rpc",
-		ui: { ...createNoopUI(() => createBuiltinTheme("dark", "truecolor")), confirm },
+		ui: Object.assign(createNoopUI(), { confirm }),
 		hooks: [
 			hook("PreToolUse", 'console.log(JSON.stringify({ hook_output: { decision: "ask", reason: "please approve" } }))'),
 		],

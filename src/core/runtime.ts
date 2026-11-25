@@ -19,6 +19,8 @@ import { contextUsage, sessionStats } from "./stats.ts";
 import type { BashResult, ExtensionBindings, ModelCycleResult, ModelMutationOptions } from "./types.ts";
 import { type UserShellOptions, userShell } from "./user-shell.ts";
 
+import { prepareWorkspace } from "./workspace.ts";
+
 type ReplacementReason = Exclude<SessionStartEvent["reason"], "startup">;
 
 export class SessionRuntime {
@@ -30,6 +32,9 @@ export class SessionRuntime {
 	private generation: Generation;
 	private replacement?: { controller: AbortController; settlement: PromiseWithResolvers<void> };
 	private disposed = false;
+	private disposal?: Promise<void>;
+	private initialization?: Promise<void>;
+	private initialActiveTools?: string[];
 	private shell?: { controller: AbortController; completion: Promise<BashResult> };
 	private bindings?: ExtensionBindings;
 	private scope: NonNullable<CreateSessionRuntimeOptions["scopedModels"]>;
@@ -55,6 +60,7 @@ export class SessionRuntime {
 	}
 
 	private bind(generation: Generation, sharesModels = false): void {
+		generation.extensions.onError((error) => this.events.emit({ type: "extension_error", error }));
 		bindExtensionActions(this, generation, sharesModels);
 		if (this.bindings) this.bindMode(generation, this.bindings);
 	}
@@ -70,15 +76,36 @@ export class SessionRuntime {
 		this.bindMode(this.generation, bindings);
 	}
 
-	async initialize(): Promise<void> {
-		this.bind(this.generation);
-		this.generation.acceptActions = true;
-		try {
-			await this.exclusive(() => this.sessionStarted(this.generation, "startup"));
-		} catch (error) {
+	initialize(): Promise<void> {
+		this.initialization ??= this.exclusive(async (signal) => {
+			const { session, extensions } = this.generation;
+			const workspace = await prepareWorkspace(
+				{ ...this.options, extensions },
+				session.getCwd(),
+				this.options.toolOptions,
+				(event) => this.events.emit(event),
+				signal,
+			);
+			this.generation = new Generation(
+				session,
+				workspace,
+				{
+					...this.options,
+					toolOptions: workspace.toolOptions,
+					activeTools: this.initialActiveTools ?? this.options.activeTools,
+				},
+				this.events,
+				this.machine,
+			);
+			this.bind(this.generation);
+			this.generation.acceptActions = true;
+			await this.sessionStarted(this.generation, "startup");
+		}).catch((error: unknown) => {
+			this.generation.acceptActions = false;
 			this.generation.extensions.invalidate();
 			throw error;
-		}
+		});
+		return this.initialization;
 	}
 
 	private async sessionStarted(
@@ -88,9 +115,17 @@ export class SessionRuntime {
 	) {
 		const recovery = generation.session.getTailRecovery();
 		if (recovery && reason !== "reload") this.events.emit({ type: "session_recovered", recovery });
-		await generation.extensions.emit({ type: "session_start", reason, previousSessionFile });
+		generation.starting = true;
+		try {
+			await generation.extensions.emit({ type: "session_start", reason, previousSessionFile });
+			await generation.writes.flush();
+		} finally {
+			generation.starting = false;
+		}
 		generation.extensions.reportUnhandledMcpServers();
 		generation.extensionResourcePaths = await discoverResources(generation, reason === "reload" ? "reload" : "startup");
+		for (const diagnostic of generation.resources.getDiagnostics())
+			this.events.emit({ type: "resource_diagnostic", diagnostic });
 		generation.observeHook({
 			event: "SessionStart",
 			source:
@@ -225,6 +260,7 @@ export class SessionRuntime {
 		return this.generation.catalog.getDefinition(name);
 	}
 	setActiveTools(names: readonly string[]) {
+		if (!this.initialization) this.initialActiveTools = [...names];
 		if (this.generation.catalog.setActive(names)) this.generation.rebuildSystem();
 	}
 	setActiveToolsByName(names: string[]) {
@@ -620,7 +656,39 @@ export class SessionRuntime {
 			if (sharesModels && old.registeredProviders)
 				throw new Error("Session replacement requires isolated extension provider registrations");
 			const options = reason === "reload" ? { ...this.options, activeTools: old.catalog.active.slice() } : this.options;
-			next = new Generation(session, dependencies, options, this.events, this.machine);
+			const crossWorkspace = session.getCwd() !== old.cwd;
+			if (
+				crossWorkspace &&
+				(dependencies.settings === old.settings ||
+					dependencies.resources === old.resources ||
+					(dependencies.hooks !== undefined && dependencies.hooks === old.dependencies.hooks))
+			)
+				throw new Error("A different workspace requires its own settings, resources and hook declarations");
+			if (
+				dependencies.settings === old.settings &&
+				dependencies.projectTrusted !== undefined &&
+				dependencies.projectTrusted !== old.settings.isProjectTrusted()
+			)
+				throw new Error("A trust change requires staged workspace settings");
+			const configured = await prepareWorkspace(
+				{
+					...dependencies,
+					agentDir: dependencies.agentDir ?? this.options.agentDir,
+					applyThemePaths: dependencies.applyThemePaths ?? this.options.applyThemePaths,
+				},
+				session.getCwd(),
+				this.options.toolOptions,
+				(event) => this.events.emit(event),
+				signal,
+				dependencies.resources !== old.resources,
+			);
+			next = new Generation(
+				session,
+				configured,
+				{ ...options, toolOptions: configured.toolOptions },
+				this.events,
+				this.machine,
+			);
 			this.bind(next, sharesModels);
 			signal.throwIfAborted();
 			return next;
@@ -652,19 +720,35 @@ export class SessionRuntime {
 		else this.generation.detach(this.dispose());
 	}
 
-	async dispose(): Promise<void> {
-		if (this.disposed) return;
-		this.disposed = true;
+	dispose(): Promise<void> {
+		if (!this.disposal) {
+			this.disposed = true;
+			this.disposal = Promise.resolve().then(() => this.disposeGeneration());
+		}
+		return this.disposal;
+	}
+
+	private async disposeGeneration(): Promise<void> {
 		await this.abort();
 		const generation = this.generation;
+		const wasActive = generation.acceptActions;
 		generation.acceptActions = false;
+		const errors: unknown[] = [];
 		try {
 			await generation.writes.flush();
-			await generation.extensions.emit({ type: "session_shutdown", reason: "quit" });
-			await generation.hook({ event: "SessionEnd", reason: "quit" });
-		} finally {
-			generation.extensions.invalidate();
-			await Promise.all([generation.session.close(), generation.models.close()]);
+			if (wasActive) {
+				await generation.extensions.emit({ type: "session_shutdown", reason: "quit" });
+				await generation.hook({ event: "SessionEnd", reason: "quit" });
+			}
+		} catch (error) {
+			errors.push(error);
 		}
+		generation.extensions.invalidate();
+		const results = await Promise.allSettled([generation.session.close(), generation.models.close()]);
+		for (const result of results) {
+			if (result.status === "rejected") errors.push(result.reason);
+		}
+		if (errors.length === 1) throw errors[0];
+		if (errors.length > 1) throw new AggregateError(errors, "Failed to close the session runtime");
 	}
 }

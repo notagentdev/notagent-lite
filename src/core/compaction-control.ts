@@ -1,3 +1,4 @@
+import { addAbortListener } from "node:events";
 import type { RetryCallbacks } from "@earendil-works/pi-ai";
 import {
 	type CompactionResult,
@@ -69,15 +70,18 @@ export async function runCompaction(
 	let aborted = false;
 	let errorMessage: string | undefined;
 	try {
-		const override = await generation.extensions.emit({
-			type: "session_before_compact",
-			preparation,
-			branchEntries: branch,
-			reason,
-			customInstructions,
-			willRetry,
+		const override = await compactPolicy(
+			generation.extensions.emit({
+				type: "session_before_compact",
+				preparation,
+				branchEntries: branch,
+				reason,
+				customInstructions,
+				willRetry,
+				signal,
+			}),
 			signal,
-		});
+		);
 		signal.throwIfAborted();
 		if (override?.cancel) {
 			aborted = true;
@@ -176,5 +180,16 @@ async function summarize(
 		throw error;
 	} finally {
 		await generation.writes.run(() => recordAttempts(generation, "compaction", attempts));
+	}
+}
+
+// Extensions can finish policy work after cancellation. Its answer cannot reach the writer then.
+async function compactPolicy<T>(policy: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
+	const cancelled = Promise.withResolvers<undefined>();
+	const listener = addAbortListener(signal, () => cancelled.resolve(undefined));
+	try {
+		return await Promise.race([policy, cancelled.promise]);
+	} finally {
+		listener[Symbol.dispose]();
 	}
 }

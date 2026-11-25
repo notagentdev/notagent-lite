@@ -23,7 +23,15 @@ export async function runPromptLoop(
 	while (!signal.aborted) {
 		host.beginAttempt(failed, drainAtStart);
 		drainAtStart = false;
-		outcome = await runLoop(host, signal);
+		generation.notify({ type: "agent_start" });
+		try {
+			await host.admitStartup(signal);
+			outcome = await runLoop(host, signal);
+		} catch (error) {
+			outcome = signal.aborted ? { status: "aborted", messages: [] } : { status: "failed", error, messages: [] };
+		}
+		await host.joinMaintenance();
+		await generation.writes.flush();
 		outcome.messages = host.completeAttempt(outcome.messages);
 		const model = host.lastModel;
 		const overflow = outcome.status === "error" && model && isContextOverflow(outcome.message, model.contextWindow);

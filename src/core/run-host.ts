@@ -2,7 +2,7 @@ import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core"
 import { type AssistantMessage, type Context, getCurrentTools } from "@earendil-works/pi-ai";
 import type { InputReservation, RunEvent, RunHost, RunTurn } from "../agent/index.ts";
 import { estimateRequestTokens, shouldCompact } from "../compaction/index.ts";
-import { effectiveThinkingLevel, type StreamOptions, VIRTUAL_MODEL_API } from "../models/index.ts";
+import { effectiveThinkingLevel, type StreamOptions } from "../models/index.ts";
 import { applyBoundary } from "./boundary.ts";
 import { runCompaction } from "./compaction-control.ts";
 import type { CreateSessionRuntimeOptions } from "./create.ts";
@@ -17,6 +17,8 @@ export class SessionRunHost implements RunHost {
 	readonly clock = { now: () => Date.now(), monotonicNow: () => performance.now() };
 	private readonly options: CreateSessionRuntimeOptions;
 	private initial: AgentMessage[];
+	private maintenance?: Promise<unknown>;
+	private readonly publishedEnds = new WeakSet<AgentMessage>();
 	private turnIndex = -1;
 	private turnOpen = false;
 	private startedMessage?: AgentMessage;
@@ -67,7 +69,7 @@ export class SessionRunHost implements RunHost {
 		});
 	}
 
-	async prepareRequest(signal: AbortSignal) {
+	async admitStartup(signal: AbortSignal): Promise<void> {
 		const generation = this.generation;
 		signal.throwIfAborted();
 		const startup = this.initial;
@@ -84,6 +86,20 @@ export class SessionRunHost implements RunHost {
 		}
 		await this.flushDeferred(signal);
 		await generation.writes.flush();
+	}
+
+	joinMaintenance(): Promise<unknown> {
+		return Promise.allSettled(this.maintenance ? [this.maintenance] : []);
+	}
+
+	private ownMaintenance<T>(work: Promise<T>): Promise<T> {
+		this.maintenance = work;
+		return work;
+	}
+
+	async prepareRequest(signal: AbortSignal) {
+		const generation = this.generation;
+		signal.throwIfAborted();
 		const selection = await this.options.prepareRequest?.({
 			model: generation.model,
 			thinkingLevel: generation.thinking,
@@ -94,8 +110,6 @@ export class SessionRunHost implements RunHost {
 		const selected = selection?.model ?? generation.model;
 		if (!selected) throw new Error("No model selected");
 		const system = generation.runSystem ?? generation.system;
-		const virtual = selected.api === VIRTUAL_MODEL_API;
-		if (!virtual) await applyReminder(generation, selected.contextWindow, signal);
 		const transcript = await this.prepareTranscript(system, selection?.messages);
 		const reason = this.failed ? "retry" : this.requestIndex === 0 ? "user" : "continuation";
 		const failed = this.failed;
@@ -115,30 +129,32 @@ export class SessionRunHost implements RunHost {
 				this.lastModel = model;
 				this.physicalThinkingLevel = thinkingLevel;
 				let sending = request;
-				if (virtual && (await applyReminder(generation, model.contextWindow, signal)))
+				if (await this.ownMaintenance(applyReminder(generation, model.contextWindow, signal)))
 					sending = { messages: convertToLlm(await this.prepareTranscript(system, selection?.messages)) };
-				const estimated = estimateRequestTokens({ messages: sending.messages });
 				const hasContextTransforms =
 					generation.extensions.hasHandlers("context") || generation.extensions.hasHandlers("context_with_system");
-				const size =
-					selection?.messages || hasContextTransforms
+				const measure = (context: Context) => {
+					const estimated = estimateRequestTokens({ messages: context.messages });
+					return selection?.messages || hasContextTransforms
 						? estimated
 						: Math.max(estimated, measureContext(generation, system));
+				};
 				const settings = generation.settings.getCompactionSettings(model);
+				const exceedsBudget = (context: Context) =>
+					model.contextWindow > 0 && shouldCompact(measure(context), model.contextWindow, settings);
 				const leaf = generation.session.getLeafId();
-				if (
-					model.contextWindow > 0 &&
-					shouldCompact(size, model.contextWindow, settings) &&
-					this.compactionLeaf !== leaf
-				) {
+				if (exceedsBudget(sending) && this.compactionLeaf !== leaf) {
+					let compacted: Awaited<ReturnType<typeof runCompaction>>;
 					try {
-						const compacted = await runCompaction(generation, model, "threshold", signal);
-						if (compacted)
-							sending = { messages: convertToLlm(await this.prepareTranscript(system, selection?.messages)) };
+						compacted = await this.ownMaintenance(runCompaction(generation, model, "threshold", signal));
 					} catch (error) {
 						this.reportObserverError(error);
 					}
 					this.compactionLeaf = generation.session.getLeafId();
+					if (compacted) {
+						sending = { messages: convertToLlm(await this.prepareTranscript(system, selection?.messages)) };
+						if (exceedsBudget(sending)) throw new Error("Request still exceeds the context budget after compaction");
+					}
 				}
 				signal.throwIfAborted();
 				this.exposedTools = new Set(getCurrentTools(sending.messages).map(({ name }) => name));
@@ -172,9 +188,14 @@ export class SessionRunHost implements RunHost {
 			message.role === "assistant" && this.physicalThinkingLevel !== undefined
 				? { ...message, thinkingLevel: this.physicalThinkingLevel }
 				: message;
-		const committed = await this.generation.commit(finalized, { signal });
-		if (announceStart) this.started.add(committed);
-		return committed;
+		try {
+			const committed = await this.generation.commit(finalized, { signal });
+			if (announceStart) this.started.add(committed);
+			return committed;
+		} catch (error) {
+			if (announceStart) this.generation.publishMessage({ type: "message_end", message, uncommitted: true });
+			throw error;
+		}
 	}
 
 	commit: RunHost["commit"] = (message) => {
@@ -206,12 +227,21 @@ export class SessionRunHost implements RunHost {
 			const generation = this.generation;
 			const candidate = this.reservations.get(reservation)?.get(id);
 			if (!candidate || signal.aborted) return undefined;
+			if (candidate.role === "user") await generation.recoverInterruptedToolsWithinWriter(signal);
+			if (signal.aborted) return undefined;
 			const finalized = await generation.finalize(candidate);
 			if (signal.aborted) return undefined;
 			const committed = await generation.queue.admit(reservation, id, () => generation.appendFinalized(finalized));
 			if (!committed) return undefined;
 			this.startMessage(committed);
 			this.started.add(committed);
+			const context = generation.queuedContext.get(candidate);
+			if (context) {
+				generation.publishMessage({ type: "message_end", message: committed });
+				this.publishedEnds.add(committed);
+				// The prompt is already admitted. A context failure must never restore that input.
+				await generation.commitWithinWriter(context, { announce: true });
+			}
 			return committed;
 		});
 
@@ -225,7 +255,7 @@ export class SessionRunHost implements RunHost {
 				const message = await this.commitInput(reservation, id, signal);
 				if (message) {
 					this.turnMessages.push(message);
-					this.generation.publishMessage({ type: "message_end", message });
+					if (!this.publishedEnds.has(message)) this.generation.publishMessage({ type: "message_end", message });
 				}
 			}
 		} finally {
@@ -254,7 +284,7 @@ export class SessionRunHost implements RunHost {
 		});
 		const outcome =
 			turn.message.stopReason === "error" ? "error" : turn.message.stopReason === "aborted" ? "aborted" : "completed";
-		await this.flushDeferred(signal);
+		await this.ownMaintenance(this.flushDeferred(signal));
 		const continued = await applyBoundary(
 			generation,
 			{ type: "turn_end", turnIndex: this.turnIndex, ...turn, messageEntryId, toolResultEntryIds, outcome },
@@ -267,6 +297,7 @@ export class SessionRunHost implements RunHost {
 		const generation = this.generation;
 		switch (event.type) {
 			case "agent_end":
+			case "agent_start":
 			case "turn_start":
 				return;
 			case "turn_end":
@@ -279,7 +310,7 @@ export class SessionRunHost implements RunHost {
 				this.streamed = event.message.role === "assistant";
 				return;
 			case "message_end":
-				if (!event.uncommitted) generation.publishMessage(event);
+				if (!this.publishedEnds.has(event.message)) generation.publishMessage(event);
 				return;
 			default:
 				generation.notify(event);

@@ -10,7 +10,7 @@ import type {
 } from "../extensions/index.ts";
 import type { HookDeclaration } from "../hooks/index.ts";
 import type { ModelRuntime, ScopedModel, StreamOptions } from "../models/index.ts";
-import type { ResourceLoader } from "../resources/index.ts";
+import type { ResourceExtensionPaths, ResourceLoader } from "../resources/index.ts";
 import type { SessionManager } from "../session/index.ts";
 import type { ShellBackend, ToolsOptions } from "../tools/index.ts";
 import { SessionRuntime } from "./runtime.ts";
@@ -25,6 +25,10 @@ export interface SessionDependencies {
 	hooks?: readonly HookDeclaration[];
 	projectTrusted?: boolean;
 	extensions?: ExtensionRunner;
+	/** Agent directory for tool subprocesses and automatic hook discovery. */
+	agentDir?: string;
+	/** Apply owner-attributed theme paths through the run mode's theme loader. */
+	applyThemePaths?: (paths: NonNullable<ResourceExtensionPaths["themePaths"]>) => void | Promise<void>;
 }
 
 type RequestOptions = Omit<
@@ -72,6 +76,15 @@ export interface CreateSessionRuntimeOptions extends SessionDependencies {
 
 export async function createSessionRuntime(options: CreateSessionRuntimeOptions): Promise<SessionRuntime> {
 	const runtime = new SessionRuntime(options, options.reportStartup);
-	await runtime.initialize();
-	return runtime;
+	try {
+		await runtime.initialize();
+		return runtime;
+	} catch (error) {
+		try {
+			await runtime.dispose();
+		} catch (cleanup) {
+			throw new AggregateError([error, cleanup], "Session initialization and cleanup failed");
+		}
+		throw error;
+	}
 }

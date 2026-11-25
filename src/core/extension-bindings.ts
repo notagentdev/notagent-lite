@@ -12,9 +12,13 @@ export function bindExtensionActions(runtime: SessionRuntime, generation: Genera
 			return action(...args);
 		};
 	const actions: ExtensionActions = {
-		sendMessage: guarded((message, options) =>
-			generation.detach(runtime.whenReady(generation, () => runtime.sendCustomMessage(message, options))),
-		),
+		sendMessage: guarded((message, options) => {
+			if (generation.starting && !options?.triggerTurn && options?.deliverAs !== "nextTurn") {
+				generation.detach(generation.commit({ ...message, role: "custom", timestamp: Date.now() }, { announce: true }));
+				return;
+			}
+			generation.detach(runtime.whenReady(generation, () => runtime.sendCustomMessage(message, options)));
+		}),
 		sendUserMessage: guarded((content, options) =>
 			generation.detach(runtime.whenReady(generation, () => runtime.sendUserMessage(content, options))),
 		),
@@ -36,10 +40,7 @@ export function bindExtensionActions(runtime: SessionRuntime, generation: Genera
 		getAllTools: () => generation.catalog.getAll(),
 		getSettings: () => generation.settings.getSettings(),
 		setActiveTools: guarded((names) => runtime.setActiveTools(names)),
-		refreshTools: () => {
-			generation.catalog.refresh();
-			generation.rebuildSystem();
-		},
+		refreshTools: () => generation.markToolsDirty(),
 		getCommands: () => [
 			...extensions.getRegisteredCommands().map(({ invocationName, description, sourceInfo }) => ({
 				name: invocationName,
@@ -62,7 +63,7 @@ export function bindExtensionActions(runtime: SessionRuntime, generation: Genera
 		abort: () => {
 			generation.detach(runtime.abort());
 		},
-		hasPendingMessages: () => generation.queue.snapshot().length > 0,
+		hasPendingMessages: () => generation.queue.pendingCount > 0,
 		shutdown: guarded(() => runtime.requestShutdown()),
 		getContextUsage: () => runtime.getContextUsage(),
 		getSystemPrompt: () => String((generation.runSystem ?? generation.system).content),

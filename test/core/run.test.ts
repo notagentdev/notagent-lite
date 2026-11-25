@@ -413,7 +413,8 @@ it("scopes virtual request credentials to the selected provider and carries the 
 	const seen: unknown[] = [];
 	const record =
 		(message: string): Parameters<typeof destination.setResponses>[0][number] =>
-		(_ctx, options, _state, model) => {
+		(context, options, state, model) => {
+			if (!context.messages.length || state.callCount < 1) throw new Error("Expected an active request");
 			seen.push({
 				apiKey: options?.apiKey,
 				headers: options?.headers,

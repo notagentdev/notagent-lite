@@ -1,10 +1,14 @@
 import type { InputQueueUpdate } from "../agent/index.ts";
 import type { ExtensionError } from "../extensions/index.ts";
-import type { HookRunDiagnostic } from "../hooks/index.ts";
+import type { HookLoadDiagnostic, HookRunDiagnostic } from "../hooks/index.ts";
+import type { ResourceDiagnostic } from "../resources/index.ts";
 import type { AgentSessionEvent } from "./types.ts";
 
 export type RuntimeEvent =
-	| AgentSessionEvent
+	| Exclude<AgentSessionEvent, { type: "message_end" }>
+	| (Extract<AgentSessionEvent, { type: "message_end" }> & { readonly uncommitted?: true })
+	| { type: "resource_diagnostic"; diagnostic: ResourceDiagnostic }
+	| { type: "hook_load_diagnostic"; diagnostic: HookLoadDiagnostic }
 	| { type: "extension_error"; error: ExtensionError }
 	| { type: "hook_diagnostic"; diagnostic: HookRunDiagnostic }
 	| { type: "observer_error"; error: unknown }
