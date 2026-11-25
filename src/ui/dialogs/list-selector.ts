@@ -39,10 +39,15 @@ export class ListSelector<T> implements Component, Focusable {
 	private readonly options: ListSelectorOptions<T>;
 	private readonly list: ScrollList<T>;
 	private readonly search: SearchField | undefined;
+	/** Item labels and the subtitle come from outside; they are neutralised where they enter the selector. */
+	private readonly label: (item: T) => string;
+	private readonly subtitle: string | undefined;
 
 	constructor(ctx: DialogContext, options: ListSelectorOptions<T>) {
 		this.ctx = ctx;
 		this.options = options;
+		this.label = (item) => sanitizeLine(options.label(item));
+		this.subtitle = options.subtitle === undefined ? undefined : sanitizeLine(options.subtitle);
 		this.list = new ScrollList((item, selected) => this.row(item, selected), options.maxVisible ?? DEFAULT_MAX_VISIBLE);
 		this.list.setItems(options.items, options.initial);
 		this.search = options.searchable ? new SearchField("Search:") : undefined;
@@ -74,7 +79,7 @@ export class ListSelector<T> implements Component, Focusable {
 		if (!this.list.handleNavigation(this.ctx, data) && this.search?.handleInput(data)) {
 			const query = this.search.query().trim();
 			const items = this.options.items;
-			this.list.setItems(query === "" ? items : fuzzyFilter([...items], query, this.options.label));
+			this.list.setItems(query === "" ? items : fuzzyFilter([...items], query, this.label));
 			this.list.select(0);
 		}
 		const after = this.list.selectedItem();
@@ -82,10 +87,10 @@ export class ListSelector<T> implements Component, Focusable {
 	}
 
 	render(width: number): string[] {
-		const subtitle = this.options.subtitle;
+		const subtitle = this.subtitle;
 		return framedRows(this.ctx, width, [
 			...titleRows(this.ctx, this.options.title, width),
-			...(subtitle ? textRows(this.ctx.theme.fg("muted", sanitizeLine(subtitle)), 1, width) : []),
+			...(subtitle ? textRows(this.ctx.theme.fg("muted", subtitle), 1, width) : []),
 			...(this.search ? this.search.render(this.ctx, width) : []),
 			blankRow(width),
 			...this.list.render(this.ctx, width, this.options.emptyText ?? "Nothing to choose from"),
@@ -107,7 +112,7 @@ export class ListSelector<T> implements Component, Focusable {
 
 	private row(item: T, selected: boolean): string {
 		const { theme } = this.ctx;
-		const label = sanitizeLine(this.options.label(item));
+		const label = this.label(item);
 		const cursor = selected ? theme.fg("accent", "→ ") : "  ";
 		const marker = this.options.isCurrent?.(item) ? theme.fg("accent", "✓ ") : "  ";
 		const detail = this.options.detail?.(item);

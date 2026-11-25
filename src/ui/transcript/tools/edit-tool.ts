@@ -1,7 +1,6 @@
 import { diffLines } from "diff";
 import { renderDiffRows } from "../../diff/diff.ts";
 import { textRows } from "../../text/layout.ts";
-import { sanitizeText } from "../../text/sanitize.ts";
 import { getLanguageFromPath } from "../../theme/highlight.ts";
 import type { Theme } from "../../theme/theme.ts";
 import type { RenderContext } from "../context.ts";
@@ -21,14 +20,14 @@ export function renderEditTool(item: ToolItem, state: EntryState, ctx: RenderCon
 	const language = typeof path === "string" ? getLanguageFromPath(path) : undefined;
 	const preview = item.editPreview;
 	const diff = resultDiff(item) ?? (preview?.kind === "diff" ? preview.diff : undefined);
-	const previewError = preview?.kind === "error" ? sanitizeText(preview.error) : undefined;
+	const previewError = preview?.kind === "error" ? preview.error : undefined;
 	const result = item.result;
 	const resultError = result?.isError ? resultText(result) : undefined;
 	return toolBlock(item, state, ctx, {
 		call: (width) => [
 			...wrapRows(pathCallText(theme, ctx.env, path), width),
 			...(diff !== undefined
-				? washedRows(renderDiffRows(theme, sanitizeText(diff), language), width)
+				? washedRows(renderDiffRows(theme, diff, language), width)
 				: previewError !== undefined
 					? wrapRows(theme.fg("error", previewError), width)
 					: []),

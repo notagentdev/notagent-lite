@@ -1,6 +1,5 @@
 import { formatBytes, formatDuration, formatLiveDuration, formatPreciseDuration } from "../../text/format.ts";
-import { truncateLine } from "../../text/layout.ts";
-import { sanitizeText } from "../../text/sanitize.ts";
+import { appendRows, truncateLine } from "../../text/layout.ts";
 import { highlightCode } from "../../theme/highlight.ts";
 import type { RenderContext } from "../context.ts";
 import type { EntryState } from "../entry-state.ts";
@@ -28,7 +27,7 @@ function commandCallText(item: ToolItem, ctx: RenderContext): string {
 	const { theme } = ctx;
 	const command = stringArg(item.args, "command");
 	if (command === null) return theme.fg("error", "[invalid arg]");
-	const text = sanitizeText(command ?? "");
+	const text = command ?? "";
 	if (text.trim() === "") return theme.fg("toolOutput", "...");
 	return theme.fg("toolTitle", theme.bold("$ ")) + highlightCode(theme, text, "bash").join("\n");
 }
@@ -56,12 +55,12 @@ function outputRows(item: ToolItem, ctx: RenderContext, width: number): string[]
 	if (!ctx.expanded && visual.length > COLLAPSED_LINES) {
 		const skipped = visual.length - COLLAPSED_LINES;
 		rows.push(truncateLine(expandHint(theme, `... (${skipped} earlier lines,`, ctx.keys.expand), width));
-		rows.push(...visual.slice(-COLLAPSED_LINES));
+		appendRows(rows, visual.slice(-COLLAPSED_LINES));
 	} else {
-		rows.push(...visual);
+		appendRows(rows, visual);
 	}
 	const warning = truncationWarning(item);
-	if (warning !== undefined) rows.push(...wrapRows(theme.fg("warning", warning), width));
+	if (warning !== undefined) appendRows(rows, wrapRows(theme.fg("warning", warning), width));
 	const timing = timingText(item, ctx.frame.now);
 	if (timing !== undefined) rows.push(theme.fg("muted", `(${timing})`));
 	return rows;
@@ -83,7 +82,7 @@ function truncationWarning(item: ToolItem): string | undefined {
 	if (!isTruncationInfo(truncation) || !truncation.truncated) return undefined;
 	const parts: string[] = [];
 	const fullOutputPath = "fullOutputPath" in details ? details.fullOutputPath : undefined;
-	if (typeof fullOutputPath === "string") parts.push(`Full output: ${sanitizeText(fullOutputPath)}`);
+	if (typeof fullOutputPath === "string") parts.push(`Full output: ${fullOutputPath}`);
 	parts.push(
 		truncation.truncatedBy === "lines"
 			? `Truncated: showing ${truncation.outputLines} of ${truncation.totalLines} lines`

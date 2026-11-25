@@ -1,5 +1,4 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { sanitizeLine } from "../text/sanitize.ts";
 import type { DialogContext } from "./dialog-kit.ts";
 import { ListSelector } from "./list-selector.ts";
 
@@ -159,7 +158,7 @@ export function createUserMessageSelector(
 		title: "Fork from message",
 		subtitle: "Select a user message to copy the active path up to that point into a new session",
 		items: options.messages,
-		label: (message) => sanitizeLine(message.text).trim(),
+		label: (message) => message.text.trim(),
 		initial: (message) => message === last,
 		emptyText: "No user messages found",
 		onSelect: (message) => options.onSelect(message.entryId),

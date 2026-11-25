@@ -1,6 +1,6 @@
 import { badgeHeading } from "../primitives/dot.ts";
 import { blankRow, textRows } from "../text/layout.ts";
-import { sanitizeLine, sanitizeText } from "../text/sanitize.ts";
+import { oneLine, sanitizeText } from "../text/sanitize.ts";
 import type { RenderContext } from "./context.ts";
 import type { EntryState } from "./entry-state.ts";
 import type { CustomItem } from "./items.ts";
@@ -30,7 +30,8 @@ export function renderCustomMessage(item: CustomItem, state: EntryState, ctx: Re
 			);
 			if (component) return [blankRow(ctx.width), ...component.render(ctx.width)];
 		} catch (error) {
-			failure = `Message renderer for "${sanitizeLine(message.customType)}" failed: ${error instanceof Error ? error.message : String(error)}`;
+			ctx.reportError(`message renderer "${oneLine(message.customType)}"`, error);
+			failure = `Message renderer for "${message.customType}" failed: ${error instanceof Error ? error.message : String(error)}`;
 		}
 	}
 	const text =
@@ -39,8 +40,8 @@ export function renderCustomMessage(item: CustomItem, state: EntryState, ctx: Re
 			: message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
 	return [
 		blankRow(ctx.width),
-		...textRows(badgeHeading(ctx.theme, sanitizeLine(message.customType)), 0, ctx.width),
-		...state.markdown("body", MESSAGE_BODY).render(ctx.theme, sanitizeText(text), false, ctx.width),
+		...textRows(badgeHeading(ctx.theme, oneLine(message.customType)), 0, ctx.width),
+		...state.markdown("body", MESSAGE_BODY).render(ctx.theme, text, false, ctx.width),
 		...(failure === undefined ? [] : noticeRows(ctx, "error", sanitizeText(failure), 2)),
 	];
 }

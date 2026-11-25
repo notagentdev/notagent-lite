@@ -8,7 +8,7 @@ import {
 	TUI_KEYBINDINGS,
 	KeybindingsManager as TuiKeybindingsManager,
 } from "@better-pi/tui";
-import { formatKeyText } from "./shared/keybinding-hints.ts";
+import { formatKeys } from "./shared/keybinding-hints.ts";
 import type { AppKeybinding, KeybindingsManager } from "./types.ts";
 
 /** The platform facts the default key bindings depend on; passed in, never looked up. */
@@ -272,12 +272,12 @@ export class AppKeybindingsManager extends TuiKeybindingsManager implements Keyb
 
 	/** Configured keys of an action for display: `ctrl+o`, `escape/ctrl+c`, `option+up` on macOS. */
 	keyText(keybinding: Keybinding): string {
-		return formatKeyText(this.getKeys(keybinding).join("/"), { macOS: this.platform.os === "darwin" });
+		return formatKeys(this.getKeys(keybinding), { macOS: this.platform.os === "darwin" });
 	}
 
 	/** Like {@link keyText}, capitalised: `Option+Up`. */
 	keyDisplayText(keybinding: Keybinding): string {
-		return formatKeyText(this.getKeys(keybinding).join("/"), {
+		return formatKeys(this.getKeys(keybinding), {
 			capitalize: true,
 			macOS: this.platform.os === "darwin",
 		});

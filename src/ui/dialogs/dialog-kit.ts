@@ -1,5 +1,6 @@
 import { decodeKittyPrintable, isKeyRelease, type Keybinding } from "@better-pi/tui";
 import type { AppKeybindingsManager } from "../keybindings.ts";
+import { styleKeyHint } from "../shared/keybinding-hints.ts";
 import { blankRow, fitLine, textRows } from "../text/layout.ts";
 import type { Theme } from "../theme/theme.ts";
 
@@ -16,7 +17,7 @@ export function keyHint(ctx: DialogContext, keybinding: Keybinding, description:
 
 /** A hint for a literal key text such as `↑↓`. */
 export function rawKeyHint(ctx: DialogContext, keys: string, description: string): string {
-	return ctx.theme.fg("dim", keys) + ctx.theme.fg("muted", ` ${description}`);
+	return styleKeyHint(ctx.theme, keys, description);
 }
 
 /** A bold `accent` title in column 1. */

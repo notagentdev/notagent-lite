@@ -17,19 +17,22 @@ export interface InputDialogOptions extends DialogOutcomeOptions {
 /** An extension's `input`: a single-line text field with an optional placeholder (`dim`). */
 export class InputDialog implements Component, Focusable {
 	private readonly ctx: DialogContext;
-	private readonly options: InputDialogOptions;
+	private readonly title: string;
+	private readonly description: string | undefined;
 	private readonly outcome: DialogOutcome<string>;
 	private readonly input: Input;
 
 	constructor(ctx: DialogContext, options: InputDialogOptions) {
 		this.ctx = ctx;
-		this.options = options;
+		// The extension's text is neutralised once, on entry, including the value that becomes editable text.
+		this.title = sanitizeLine(options.title);
+		this.description = options.description === undefined ? undefined : sanitizeText(options.description);
 		this.outcome = new DialogOutcome(options.onDone, options);
 		this.input = new Input({
 			placeholder: options.placeholder ? sanitizeLine(options.placeholder) : undefined,
 			placeholderStyle: (text) => ctx.theme.fg("dim", text),
 		});
-		if (options.initialValue) this.input.setValue(options.initialValue);
+		if (options.initialValue) this.input.setValue(sanitizeLine(options.initialValue));
 	}
 
 	get focused(): boolean {
@@ -57,13 +60,11 @@ export class InputDialog implements Component, Focusable {
 
 	render(width: number): string[] {
 		const seconds = this.outcome.remainingSeconds();
-		const title = sanitizeLine(this.options.title) + (seconds === undefined ? "" : ` (${seconds}s)`);
-		const description = this.options.description;
+		const title = this.title + (seconds === undefined ? "" : ` (${seconds}s)`);
+		const description = this.description;
 		return framedRows(this.ctx, width, [
 			...titleRows(this.ctx, title, width),
-			...(description
-				? [blankRow(width), ...textRows(this.ctx.theme.fg("text", sanitizeText(description)), 1, width)]
-				: []),
+			...(description ? [blankRow(width), ...textRows(this.ctx.theme.fg("text", description), 1, width)] : []),
 			blankRow(width),
 			...indentLines(this.input.render(Math.max(1, width - 2)), 1, width),
 			blankRow(width),

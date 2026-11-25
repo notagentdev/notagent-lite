@@ -57,12 +57,12 @@ export function itemAnimation(item: TranscriptItem, theme: Theme): AnimationDema
 	switch (item.kind) {
 		case "assistant":
 			return { ...NO_ANIMATION, timers: isThinkingRunning(item) && item.thinkingStartedAt !== undefined };
-		case "tool":
-			return {
-				shimmer: false,
-				blink: item.status === "running",
-				timers: item.status === "running" && item.startedAt !== undefined,
-			};
+		case "tool": {
+			const running = item.status === "running";
+			// Only the built-in shell look shows a running time; other rows need no clock frames.
+			const showsTime = (item.toolName === "bash" || item.toolName === "powershell") && item.renderers === undefined;
+			return { shimmer: false, blink: running, timers: running && showsTime && item.startedAt !== undefined };
+		}
 		case "explore":
 			return {
 				shimmer: false,

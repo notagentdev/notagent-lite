@@ -461,7 +461,7 @@ describe("other tools", () => {
 				},
 			},
 		);
-		expect(frame(renderAlone(item, 40))).toEqual(["", "● Deploy", "  renderCall failed: bad call"]);
+		expect(frame(renderAlone(item, 40))).toEqual(["", "● Deploy", "  deploy renderCall failed: bad call"]);
 	});
 
 	it("falls back to a text line for images when images are off", () => {

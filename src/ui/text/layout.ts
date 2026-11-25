@@ -50,3 +50,8 @@ export function textRows(text: string, paddingX: number, width: number): string[
 	const contentWidth = Math.max(1, width - padding * 2);
 	return indentLines(wrapText(text, contentWidth), padding, width);
 }
+
+/** Appends rows one by one: spreading an unbounded array into `push` overflows the call stack. */
+export function appendRows(target: string[], rows: readonly string[]): void {
+	for (const row of rows) target.push(row);
+}

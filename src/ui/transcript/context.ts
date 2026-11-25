@@ -52,4 +52,6 @@ export interface RenderContext {
 	/** Handed to extension renderers (`keyText`, `keyHint`). */
 	readonly hints: KeybindingHints;
 	readonly env: ChatEnvironment;
+	/** Reports an extension renderer that failed; the element shows a failure line in its place. */
+	readonly reportError: (source: string, error: unknown) => void;
 }

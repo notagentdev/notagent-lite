@@ -1,7 +1,7 @@
 import { type DotState, dotHeading, statusDot } from "../primitives/dot.ts";
 import { formatLiveDuration, formatPreciseDuration, pluralize } from "../text/format.ts";
 import { blankRow, fitLine } from "../text/layout.ts";
-import { sanitizeLine } from "../text/sanitize.ts";
+import { oneLine } from "../text/sanitize.ts";
 import type { RenderContext } from "./context.ts";
 import type { ExploreEntry, ExploreItem } from "./items.ts";
 
@@ -76,7 +76,7 @@ function describeEntry(entry: ExploreEntry): { label: string; detail: string; ra
 	const text = (...names: string[]) => {
 		for (const name of names) {
 			const value = entry.args[name];
-			if (typeof value === "string") return sanitizeLine(value);
+			if (typeof value === "string") return oneLine(value);
 		}
 		return "";
 	};

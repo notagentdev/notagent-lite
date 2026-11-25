@@ -4,6 +4,7 @@ import {
 	type AutocompleteSuggestions,
 	fuzzyFilter,
 } from "@better-pi/tui";
+import { sanitizeLine, sanitizeText } from "../text/sanitize.ts";
 
 type Awaitable<T> = T | Promise<T>;
 
@@ -31,7 +32,8 @@ export class SlashCommandProvider implements AutocompleteProvider {
 	private readonly maxResults: number;
 
 	constructor(commands: readonly ChatCommand[], maxResults = 50) {
-		this.commands = commands;
+		// Names, hints and descriptions come from extensions, skills and prompt files: neutralised on entry.
+		this.commands = commands.map(neutralizeCommand);
 		this.maxResults = maxResults;
 	}
 
@@ -53,8 +55,9 @@ export class SlashCommandProvider implements AutocompleteProvider {
 		const command = this.commands.find((candidate) => candidate.name === before.slice(1, space));
 		if (command?.getArgumentCompletions === undefined) return null;
 		const argumentPrefix = before.slice(space + 1);
-		const items = await command.getArgumentCompletions(argumentPrefix);
-		return items && items.length > 0 ? { items: items.slice(0, this.maxResults), prefix: argumentPrefix } : null;
+		const offered = (await command.getArgumentCompletions(argumentPrefix)) ?? [];
+		const items = offered.flatMap(neutralizeCompletion).slice(0, this.maxResults);
+		return items.length > 0 ? { items, prefix: argumentPrefix } : null;
 	}
 
 	applyCompletion(
@@ -69,6 +72,34 @@ export class SlashCommandProvider implements AutocompleteProvider {
 		const isCommand = line.slice(0, cursorCol) === prefix && prefix.startsWith("/");
 		return replaceBeforeCursor(lines, cursorLine, cursorCol, prefix, isCommand ? `${item.value} ` : item.value);
 	}
+}
+
+function neutralizeCommand(command: ChatCommand): ChatCommand {
+	return {
+		...command,
+		name: sanitizeLine(command.name),
+		description: command.description === undefined ? undefined : sanitizeLine(command.description),
+		argumentHint: command.argumentHint === undefined ? undefined : sanitizeLine(command.argumentHint),
+	};
+}
+
+/**
+ * An item from an extension's completer with its label and description neutralised. An item whose value carries
+ * control characters is not offered: the value becomes draft text, and a cleaned value would mean something else.
+ */
+function neutralizeCompletion(item: AutocompleteItem): AutocompleteItem[] {
+	if (hasControlCharacters(item.value)) return [];
+	return [
+		{
+			value: item.value,
+			label: sanitizeLine(item.label),
+			description: item.description === undefined ? undefined : sanitizeLine(item.description),
+		},
+	];
+}
+
+function hasControlCharacters(text: string): boolean {
+	return sanitizeText(text) !== text || /[\n\r\t]/.test(text);
 }
 
 function commandItem(command: ChatCommand): AutocompleteItem {
@@ -105,7 +136,8 @@ export class FileReferenceProvider implements AutocompleteProvider {
 		const prefix = atToken(lines, cursorLine, cursorCol);
 		if (prefix === undefined) return null;
 		const query = prefix.slice(1).replace(/^"/, "");
-		const candidates = await this.search(query, options.signal);
+		// File names may hold control sequences; such a path is not offered, since its value becomes draft text.
+		const candidates = (await this.search(query, options.signal)).filter((path) => !hasControlCharacters(path));
 		if (options.signal.aborted) return null;
 		const ranked = query === "" ? [...candidates] : fuzzyFilter([...candidates], query, (path) => path);
 		const items = ranked.slice(0, this.maxResults).map((path) => ({

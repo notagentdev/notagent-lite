@@ -42,12 +42,16 @@ export class ModelSelector implements Component, Focusable {
 	private readonly ctx: DialogContext;
 	private readonly options: ModelSelectorOptions;
 	private readonly search: SearchField;
-	private readonly list: ScrollList<ModelOption>;
+	private readonly list: ScrollList<ModelRow>;
+	private readonly all: readonly ModelRow[];
+	private readonly scoped: readonly ModelRow[];
 	private scope: Scope = "all";
 
 	constructor(ctx: DialogContext, options: ModelSelectorOptions) {
 		this.ctx = ctx;
 		this.options = options;
+		this.all = options.models.map(modelRow);
+		this.scoped = (options.scopedModels ?? []).map(modelRow);
 		this.search = new SearchField("Search:", options.initialQuery);
 		this.list = new ScrollList(
 			(model, selected) => this.row(model, selected),
@@ -76,11 +80,11 @@ export class ModelSelector implements Component, Focusable {
 			this.scope = this.scope === "all" ? "scoped" : "all";
 			this.applyFilter(false);
 		} else if (keys.matches(data, "tui.select.confirm")) {
-			if (selected) this.options.onSelect(selected);
+			if (selected) this.options.onSelect(selected.model);
 		} else if (keys.matches(data, "tui.select.cancel")) {
 			this.options.onCancel();
 		} else if (keys.matches(data, "app.models.save") && this.options.onSaveDefault) {
-			if (selected) this.options.onSaveDefault(selected);
+			if (selected) this.options.onSaveDefault(selected.model);
 		} else if (!this.list.handleNavigation(this.ctx, data) && this.search.handleInput(data)) {
 			this.applyFilter(false);
 		}
@@ -118,35 +122,48 @@ export class ModelSelector implements Component, Focusable {
 	}
 
 	private hasScope(): boolean {
-		return (this.options.scopedModels?.length ?? 0) > 0;
+		return this.scoped.length > 0;
 	}
 
 	private applyFilter(selectCurrent: boolean): void {
-		const source = this.scope === "scoped" ? (this.options.scopedModels ?? []) : this.options.models;
+		const source = this.scope === "scoped" ? this.scoped : this.all;
 		const query = this.search.query().trim();
-		const models =
-			query === ""
-				? source
-				: fuzzyFilter([...source], query, (model) => `${model.provider}/${model.id} ${model.name ?? ""}`);
+		const rows = query === "" ? source : fuzzyFilter([...source], query, (row) => row.searchText);
 		const current = this.options.current;
-		this.list.setItems(models, selectCurrent && current ? (model) => isModel(model, current) : undefined);
+		this.list.setItems(rows, selectCurrent && current ? (row) => isModel(row.model, current) : undefined);
 		if (!selectCurrent) this.list.select(0);
 	}
 
-	private row(model: ModelOption, selected: boolean): string {
+	private row(row: ModelRow, selected: boolean): string {
 		const { theme } = this.ctx;
+		const { model, id } = row;
 		const current = this.options.current;
 		const cursor = selected ? theme.fg("accent", "→ ") : "  ";
 		const marker = current && isModel(model, current) ? theme.fg("accent", "✓ ") : "  ";
-		const id = sanitizeLine(model.id);
-		const name = model.name && model.name !== model.id ? theme.fg("muted", ` (${sanitizeLine(model.name)})`) : "";
+		const name = row.name && row.name !== id ? theme.fg("muted", ` (${row.name})`) : "";
 		const details = [
 			model.contextWindow > 0 ? `${formatTokenCount(model.contextWindow)} ctx` : undefined,
 			model.reasoning ? "thinking" : undefined,
 		].filter((part) => part !== undefined);
 		const detailText = details.length > 0 ? theme.fg("dim", ` · ${details.join(" · ")}`) : "";
-		return ` ${cursor}${marker}${selected ? theme.fg("accent", id) : id}${name} ${theme.fg("muted", `[${sanitizeLine(model.provider)}]`)}${detailText}`;
+		return ` ${cursor}${marker}${selected ? theme.fg("accent", id) : id}${name} ${theme.fg("muted", `[${row.provider}]`)}${detailText}`;
 	}
+}
+
+/** A model with its texts neutralised once, where it enters the selector. */
+interface ModelRow {
+	readonly model: ModelOption;
+	readonly provider: string;
+	readonly id: string;
+	readonly name: string | undefined;
+	readonly searchText: string;
+}
+
+function modelRow(model: ModelOption): ModelRow {
+	const provider = sanitizeLine(model.provider);
+	const id = sanitizeLine(model.id);
+	const name = model.name === undefined ? undefined : sanitizeLine(model.name);
+	return { model, provider, id, name, searchText: `${provider}/${id} ${name ?? ""}` };
 }
 
 function isModel(model: ModelOption, reference: { readonly provider: string; readonly id: string }): boolean {

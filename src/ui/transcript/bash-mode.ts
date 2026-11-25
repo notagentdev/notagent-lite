@@ -1,6 +1,5 @@
 import { dotHeading } from "../primitives/dot.ts";
 import { blankRow, textRows } from "../text/layout.ts";
-import { sanitizeText } from "../text/sanitize.ts";
 import type { RenderContext } from "./context.ts";
 import type { BashModeItem } from "./items.ts";
 
@@ -16,7 +15,7 @@ export function renderBashMode(item: BashModeItem, ctx: RenderContext): string[]
 	const label = item.excludeFromContext ? "Bash (excluded from context)" : "Bash";
 	let title = dotHeading(theme, label, item.status, ctx.frame.blinkOn);
 	if (item.status === "running") title += theme.fg("muted", ` (${ctx.keys.selectCancel} to cancel)`);
-	const command = theme.fg(item.excludeFromContext ? "dim" : "bashMode", `$ ${sanitizeText(item.command)}`);
+	const command = theme.fg(item.excludeFromContext ? "dim" : "bashMode", `$ ${item.command}`);
 	const lines = outputLines(item.output);
 	const hidden = Math.max(0, lines.length - COLLAPSED_LINES);
 	const shown = ctx.expanded ? lines : lines.slice(-COLLAPSED_LINES);
@@ -32,7 +31,7 @@ export function renderBashMode(item: BashModeItem, ctx: RenderContext): string[]
 }
 
 function outputLines(output: string): string[] {
-	const text = sanitizeText(output).replace(/\n+$/, "");
+	const text = output.replace(/\n+$/, "");
 	return text === "" ? [] : text.split("\n");
 }
 
@@ -53,7 +52,6 @@ function statusRows(item: BashModeItem, ctx: RenderContext, hidden: number): str
 	}
 	if (item.cancelled) lines.push(theme.fg("warning", "(cancelled)"));
 	else if (item.exitCode !== undefined && item.exitCode !== 0) lines.push(theme.fg("error", `(exit ${item.exitCode})`));
-	if (item.fullOutputPath)
-		lines.push(theme.fg("warning", `Output truncated. Full output: ${sanitizeText(item.fullOutputPath)}`));
+	if (item.fullOutputPath) lines.push(theme.fg("warning", `Output truncated. Full output: ${item.fullOutputPath}`));
 	return lines.length === 0 ? [] : textRows(`\n${lines.join("\n")}`, 2, ctx.width);
 }

@@ -178,7 +178,8 @@ function resolveVariable(
 ): ResolvedColorValue {
 	if (typeof value === "number" || isLiteral(value)) return value;
 	if (chain.includes(value)) throw new Error(`circular variable reference: ${[...chain, value].join(" -> ")}`);
-	const next = vars[value];
+	// Only the document's own variables count: `constructor` or `__proto__` are not variables.
+	const next = Object.hasOwn(vars, value) ? vars[value] : undefined;
 	if (next === undefined) throw new Error(`variable "${value}" is not defined in vars`);
 	return resolveVariable(next, vars, [...chain, value]);
 }

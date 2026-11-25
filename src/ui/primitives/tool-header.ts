@@ -1,5 +1,5 @@
 import { sliceByColumn, visibleWidth } from "@better-pi/tui";
-import { blankRow } from "../text/layout.ts";
+import { appendRows, blankRow } from "../text/layout.ts";
 import type { Theme } from "../theme/theme.ts";
 
 /** Every row of a dot block after its heading row starts at this column. */
@@ -38,7 +38,10 @@ export function toolHeader(theme: Theme, input: ToolHeaderInput, width: number):
 	const lines = width > BODY_COLUMN ? input.renderContent(width - BODY_COLUMN) : [];
 	const rows = [sliceByColumn(input.heading, 0, width, true)];
 	if (lines.some((line) => visibleWidth(line.trimEnd()) > 0))
-		rows.push(...lines.map((line) => underHeading(line, width)));
+		appendRows(
+			rows,
+			lines.map((line) => underHeading(line, width)),
+		);
 	if (input.suffix) rows.push(underHeading(input.suffix, width));
 	return rows;
 }

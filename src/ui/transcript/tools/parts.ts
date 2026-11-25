@@ -3,15 +3,15 @@ import { pathToFileURL } from "node:url";
 import { hyperlink } from "@better-pi/tui";
 import { fitLine, wrapText } from "../../text/layout.ts";
 import { shortenHome } from "../../text/paths.ts";
-import { sanitizeLine, sanitizeText } from "../../text/sanitize.ts";
+import { oneLine } from "../../text/sanitize.ts";
 import type { Theme } from "../../theme/theme.ts";
 import type { ChatEnvironment } from "../context.ts";
 import type { ToolResultData } from "../items.ts";
 
-/** The text blocks of a result, joined by line breaks and sanitized. */
+/** The text blocks of a result, joined by line breaks. */
 export function resultText(result: ToolResultData | undefined): string {
 	if (result === undefined) return "";
-	return sanitizeText(result.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n"));
+	return result.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
 }
 
 /** Whether a result has visible text, which makes an expanded block end with the collapse hint. */
@@ -35,7 +35,7 @@ export function stringArg(args: Readonly<Record<string, unknown>>, ...names: str
  */
 export function pathCallText(theme: Theme, env: ChatEnvironment, value: string | undefined | null): string {
 	if (value === undefined || value === null) return theme.fg("error", "[invalid arg]");
-	const path = sanitizeLine(value);
+	const path = oneLine(value);
 	if (path === "") return theme.fg("toolOutput", "...");
 	const styled = theme.fg("toolOutput", shortenHome(path, env.homeDir));
 	if (!env.hyperlinks) return styled;

@@ -39,9 +39,9 @@ export class SessionSelector implements Component, Focusable {
 	private readonly ctx: DialogContext;
 	private readonly options: SessionSelectorOptions;
 	private readonly search = new SearchField("Search:");
-	private readonly list: ScrollList<SessionInfo>;
-	private currentSessions: readonly SessionInfo[];
-	private allSessions: readonly SessionInfo[] | undefined;
+	private readonly list: ScrollList<SessionRow>;
+	private currentSessions: readonly SessionRow[];
+	private allSessions: readonly SessionRow[] | undefined;
 	private scope: Scope = "current";
 	private sort: SortMode = "recent";
 	private namedOnly = false;
@@ -51,8 +51,8 @@ export class SessionSelector implements Component, Focusable {
 	constructor(ctx: DialogContext, options: SessionSelectorOptions) {
 		this.ctx = ctx;
 		this.options = options;
-		this.currentSessions = options.currentSessions;
-		this.allSessions = options.allSessions;
+		this.currentSessions = options.currentSessions.map(sessionRow);
+		this.allSessions = options.allSessions?.map(sessionRow);
 		this.list = new ScrollList(
 			(session, selected, width) => this.row(session, selected, width),
 			options.maxVisible ?? DEFAULT_MAX_VISIBLE,
@@ -74,20 +74,20 @@ export class SessionSelector implements Component, Focusable {
 
 	/** Supplies the sessions of all projects once the host has loaded them. */
 	setAllSessions(sessions: readonly SessionInfo[]): void {
-		this.allSessions = sessions;
+		this.allSessions = sessions.map(sessionRow);
 		this.applyFilter();
 	}
 
 	/** Removes a session from both lists, after it was deleted or moved. */
 	removeSession(path: string): void {
-		this.currentSessions = this.currentSessions.filter((session) => session.path !== path);
-		this.allSessions = this.allSessions?.filter((session) => session.path !== path);
+		this.currentSessions = this.currentSessions.filter((row) => row.info.path !== path);
+		this.allSessions = this.allSessions?.filter((row) => row.info.path !== path);
 		this.applyFilter();
 	}
 
 	handleInput(data: string): void {
 		const keys = this.ctx.keybindings;
-		const selected = this.list.selectedItem();
+		const selected = this.list.selectedItem()?.info;
 		if (this.confirmingDelete) {
 			if (keys.matches(data, "tui.select.confirm")) this.delete(this.confirmingDelete);
 			else if (keys.matches(data, "tui.select.cancel")) this.confirmingDelete = undefined;
@@ -180,37 +180,37 @@ export class SessionSelector implements Component, Focusable {
 		const source = this.scope === "current" ? this.currentSessions : (this.allSessions ?? []);
 		const terms = parseSearchTerms(this.search.query());
 		const scored = source
-			.filter((session) => !this.namedOnly || Boolean(session.name?.trim()))
-			.map((session) => ({ session, score: relevance(session, terms) }))
+			.filter((row) => !this.namedOnly || row.named)
+			.map((row) => ({ row, score: relevance(row, terms) }))
 			.filter((entry) => entry.score > 0 || terms.length === 0);
 		scored.sort((a, b) =>
 			this.sort === "relevance" && a.score !== b.score
 				? b.score - a.score
-				: b.session.modified.getTime() - a.session.modified.getTime(),
+				: b.row.info.modified.getTime() - a.row.info.modified.getTime(),
 		);
-		const selectedPath = this.list.selectedItem()?.path;
+		const selectedPath = this.list.selectedItem()?.info.path;
 		this.list.setItems(
-			scored.map((entry) => entry.session),
-			(session) => session.path === selectedPath,
+			scored.map((entry) => entry.row),
+			(row) => row.info.path === selectedPath,
 		);
 	}
 
-	private row(session: SessionInfo, selected: boolean, width: number): string {
+	private row(row: SessionRow, selected: boolean, width: number): string {
 		const { theme } = this.ctx;
 		const { homeDir } = this.options;
+		const session = row.info;
 		const right = [
-			this.showPath ? shortenHome(sanitizeLine(session.path), homeDir) : undefined,
-			this.scope === "all" && session.cwd ? shortenHome(sanitizeLine(session.cwd), homeDir) : undefined,
+			this.showPath ? shortenHome(row.path, homeDir) : undefined,
+			this.scope === "all" && row.cwd ? shortenHome(row.cwd, homeDir) : undefined,
 			`${session.messageCount} ${formatAge(this.options.now - session.modified.getTime())}`,
 		]
 			.filter((part) => part !== undefined)
 			.join(" ");
 		const cursor = selected ? theme.fg("accent", "› ") : "  ";
-		const title = sanitizeLine(session.name?.trim() || session.firstMessage).trim();
 		const available = Math.max(10, width - 3 - visibleWidth(right) - 2);
-		let text = truncateLine(title, available);
+		let text = truncateLine(row.title, available);
 		if (session.path === this.options.currentSessionPath) text = theme.fg("accent", text);
-		else if (session.name?.trim()) text = theme.fg("warning", text);
+		else if (row.named) text = theme.fg("warning", text);
 		if (selected) text = theme.bold(text);
 		const left = ` ${cursor}${text}`;
 		const gap = Math.max(1, width - visibleWidth(left) - visibleWidth(right));
@@ -229,17 +229,43 @@ function parseSearchTerms(query: string): string[] {
 	return terms;
 }
 
+/** A session with its texts neutralised once, where it enters the selector; `info` is handed back as given. */
+interface SessionRow {
+	readonly info: SessionInfo;
+	readonly title: string;
+	readonly path: string;
+	readonly cwd: string;
+	readonly named: boolean;
+	/** Lower-cased search fields. */
+	readonly name: string;
+	readonly first: string;
+	readonly rest: string;
+}
+
+function sessionRow(info: SessionInfo): SessionRow {
+	const name = sanitizeLine(info.name ?? "").trim();
+	const first = sanitizeLine(info.firstMessage).trim();
+	const cwd = sanitizeLine(info.cwd);
+	return {
+		info,
+		title: name || first,
+		path: sanitizeLine(info.path),
+		cwd,
+		named: name !== "",
+		name: name.toLowerCase(),
+		first: first.toLowerCase(),
+		rest: `${sanitizeLine(info.allMessagesText)} ${cwd}`.toLowerCase(),
+	};
+}
+
 /** Zero unless every term occurs; then hits in the name count most, then in the first message, then elsewhere. */
-function relevance(session: SessionInfo, terms: readonly string[]): number {
+function relevance(row: SessionRow, terms: readonly string[]): number {
 	if (terms.length === 0) return 1;
-	const name = (session.name ?? "").toLowerCase();
-	const first = session.firstMessage.toLowerCase();
-	const rest = `${session.allMessagesText} ${session.cwd}`.toLowerCase();
 	let score = 0;
 	for (const term of terms) {
-		if (name.includes(term)) score += 3;
-		else if (first.includes(term)) score += 2;
-		else if (rest.includes(term)) score += 1;
+		if (row.name.includes(term)) score += 3;
+		else if (row.first.includes(term)) score += 2;
+		else if (row.rest.includes(term)) score += 1;
 		else return 0;
 	}
 	return score;

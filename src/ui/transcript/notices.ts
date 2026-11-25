@@ -1,5 +1,4 @@
 import { blankRow, textRows } from "../text/layout.ts";
-import { sanitizeText } from "../text/sanitize.ts";
 import type { UiColor } from "../theme/tokens.ts";
 import type { RenderContext } from "./context.ts";
 import type { NoticeItem } from "./items.ts";
@@ -15,7 +14,7 @@ const NOTICE_STYLES: Readonly<Record<NoticeItem["level"], { prefix: string; colo
 export function renderNotice(item: NoticeItem, ctx: RenderContext): string[] {
 	const { prefix, color } = NOTICE_STYLES[item.level];
 	const padding = item.level === "error" ? ctx.env.outputPad : 1;
-	return [blankRow(ctx.width), ...noticeRows(ctx, color, prefix + sanitizeText(item.text), padding)];
+	return [blankRow(ctx.width), ...noticeRows(ctx, color, prefix + item.text, padding)];
 }
 
 /** Rows of a coloured notice text; the colour is applied per line so wrapped rows keep it. */

@@ -1,7 +1,7 @@
 import { Image, imageFallback } from "@better-pi/tui";
 import { dotHeading } from "../../primitives/dot.ts";
 import { BODY_COLUMN, toolHeader } from "../../primitives/tool-header.ts";
-import { blankRow, indentLines, textRows } from "../../text/layout.ts";
+import { appendRows, blankRow, indentLines, textRows } from "../../text/layout.ts";
 import type { RenderContext } from "../context.ts";
 import type { EntryState } from "../entry-state.ts";
 import type { ToolItem } from "../items.ts";
@@ -29,15 +29,21 @@ export function toolBlock(item: ToolItem, state: EntryState, ctx: RenderContext,
 	const rows = [blankRow(width)];
 	const bodyWidth = Math.max(1, width - BODY_COLUMN * 2);
 	if (parts.call) {
-		rows.push(...toolHeader(theme, { heading, renderContent: parts.call, parens: true, suffix: parts.suffix }, width));
-		if (parts.result) rows.push(...indentLines(parts.result(bodyWidth), BODY_COLUMN, width));
+		appendRows(
+			rows,
+			toolHeader(theme, { heading, renderContent: parts.call, parens: true, suffix: parts.suffix }, width),
+		);
+		if (parts.result) appendRows(rows, indentLines(parts.result(bodyWidth), BODY_COLUMN, width));
 	} else {
 		const hoisted = parts.result ?? (() => []);
-		rows.push(...toolHeader(theme, { heading, renderContent: hoisted, parens: false, suffix: parts.suffix }, width));
+		appendRows(
+			rows,
+			toolHeader(theme, { heading, renderContent: hoisted, parens: false, suffix: parts.suffix }, width),
+		);
 	}
-	rows.push(...(parts.trailer ?? []));
+	appendRows(rows, parts.trailer ?? []);
 	if (ctx.expanded && hasTextOutput(item.result)) {
-		rows.push(...textRows(theme.fg("muted", `(${ctx.keys.expand} to collapse)`), BODY_COLUMN, width));
+		appendRows(rows, textRows(theme.fg("muted", `(${ctx.keys.expand} to collapse)`), BODY_COLUMN, width));
 	}
 	return [...rows, ...imageRows(item, state, ctx)];
 }
@@ -49,7 +55,7 @@ function imageRows(item: ToolItem, state: EntryState, ctx: RenderContext): strin
 	images.forEach((image, index) => {
 		rows.push(blankRow(ctx.width));
 		if (!ctx.env.showImages) {
-			rows.push(...textRows(ctx.theme.fg("toolOutput", imageFallback(image.mimeType)), BODY_COLUMN, ctx.width));
+			appendRows(rows, textRows(ctx.theme.fg("toolOutput", imageFallback(image.mimeType)), BODY_COLUMN, ctx.width));
 			return;
 		}
 		const key = `${index}:${image.mimeType}:${image.data.length}`;
@@ -63,7 +69,7 @@ function imageRows(item: ToolItem, state: EntryState, ctx: RenderContext): strin
 			);
 			state.images.set(key, component);
 		}
-		rows.push(...indentLines(component.render(Math.max(1, ctx.width - BODY_COLUMN)), BODY_COLUMN, ctx.width));
+		appendRows(rows, indentLines(component.render(Math.max(1, ctx.width - BODY_COLUMN)), BODY_COLUMN, ctx.width));
 	});
 	return rows;
 }

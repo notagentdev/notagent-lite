@@ -29,6 +29,8 @@ export interface EditorDialogOptions extends DialogOutcomeOptions {
 export class EditorDialog implements Component, Focusable {
 	private readonly ctx: DialogContext;
 	private readonly options: EditorDialogOptions;
+	private readonly title: string;
+	private readonly description: string | undefined;
 	private readonly outcome: DialogOutcome<string>;
 	private readonly editor: Editor;
 	private readonly tui: TUI;
@@ -38,9 +40,12 @@ export class EditorDialog implements Component, Focusable {
 		this.tui = tui;
 		this.ctx = ctx;
 		this.options = options;
+		// The extension's text is neutralised once, on entry, including the prefill that becomes the draft.
+		this.title = sanitizeLine(options.title);
+		this.description = options.description === undefined ? undefined : sanitizeText(options.description);
 		this.outcome = new DialogOutcome(options.onDone, options);
 		this.editor = new Editor(tui, getEditorTheme(ctx.theme), { paddingX: 1 });
-		if (options.prefill) this.editor.setText(options.prefill);
+		if (options.prefill) this.editor.setText(sanitizeText(options.prefill));
 		this.editor.onSubmit = (text) => this.outcome.finish(text);
 	}
 
@@ -76,8 +81,8 @@ export class EditorDialog implements Component, Focusable {
 	render(width: number): string[] {
 		const { theme } = this.ctx;
 		const seconds = this.outcome.remainingSeconds();
-		const title = sanitizeLine(this.options.title) + (seconds === undefined ? "" : ` (${seconds}s)`);
-		const description = this.options.description;
+		const title = this.title + (seconds === undefined ? "" : ` (${seconds}s)`);
+		const description = this.description;
 		const hints = [
 			keyHint(this.ctx, "tui.select.confirm", "submit"),
 			keyHint(this.ctx, "tui.input.newLine", "newline"),
@@ -86,7 +91,7 @@ export class EditorDialog implements Component, Focusable {
 		];
 		return framedRows(this.ctx, width, [
 			...titleRows(this.ctx, title, width),
-			...(description ? [blankRow(width), ...textRows(theme.fg("text", sanitizeText(description)), 1, width)] : []),
+			...(description ? [blankRow(width), ...textRows(theme.fg("text", description), 1, width)] : []),
 			blankRow(width),
 			...this.editor.render(width),
 			...textRows(theme.fg("warning", this.externalStatus), 1, width),
@@ -107,7 +112,7 @@ export class EditorDialog implements Component, Focusable {
 			}),
 		);
 		this.externalStatus = result.kind === "failed" ? sanitizeLine(result.message) : "";
-		if (result.kind === "complete") this.editor.setText(result.text);
+		if (result.kind === "complete") this.editor.setText(sanitizeText(result.text));
 		this.tui.requestRender();
 	}
 }

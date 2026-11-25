@@ -1,12 +1,13 @@
 import type { Component } from "@better-pi/tui";
+import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ToolRenderContext } from "../../../extensions/types.ts";
 import { BODY_COLUMN } from "../../primitives/tool-header.ts";
-import { blankRow, textRows } from "../../text/layout.ts";
-import { sanitizeText } from "../../text/sanitize.ts";
+import { appendRows, blankRow, textRows, wrapText } from "../../text/layout.ts";
+import { oneLine, sanitizeText } from "../../text/sanitize.ts";
 import type { RenderContext } from "../context.ts";
 import type { EntryState } from "../entry-state.ts";
-import type { ToolItem } from "../items.ts";
-import { resultText, wrapRows } from "./parts.ts";
+import type { ToolItem, ToolResultData } from "../items.ts";
+import { expandHint, resultText } from "./parts.ts";
 import { type ToolBlockParts, toolBlock } from "./tool-shell.ts";
 
 /**
@@ -17,17 +18,17 @@ import { type ToolBlockParts, toolBlock } from "./tool-shell.ts";
  */
 export function renderGenericTool(item: ToolItem, state: EntryState, ctx: RenderContext): string[] {
 	const renderers = item.renderers;
-	const failures: string[] = [];
+	const failures = new Failures(item.toolName, ctx);
 	const context = rendererContext(item, state, ctx);
 	const call = renderers?.renderCall
-		? guard(failures, "renderCall", () => renderers.renderCall?.(item.args, ctx.theme, context.call))
+		? failures.guard("renderCall", () => renderers.renderCall?.(item.args, ctx.theme, context.call))
 		: undefined;
 	state.extension.call = call;
 	const result =
 		item.result && renderers?.renderResult
-			? guard(failures, "renderResult", () =>
+			? failures.guard("renderResult", () =>
 					renderers.renderResult?.(
-						{ content: [...(item.result?.content ?? [])], details: item.result?.details },
+						toolResultOf(item.result),
 						{ expanded: ctx.expanded, isPartial: item.partial },
 						ctx.theme,
 						context.result,
@@ -35,54 +36,117 @@ export function renderGenericTool(item: ToolItem, state: EntryState, ctx: Render
 				)
 			: undefined;
 	state.extension.result = result;
-	const failureRows = failures.flatMap((failure) =>
-		textRows(ctx.theme.fg("error", sanitizeText(failure)), BODY_COLUMN, ctx.width),
-	);
+	const callRows = call ? (width: number) => failures.renderComponent("renderCall", call, width) : undefined;
+	const resultRows = resultRenderer(item, ctx, result, failures);
 	if (renderers?.renderShell === "self") {
-		return [
-			blankRow(ctx.width),
-			...(call?.render(ctx.width) ?? []),
-			...(result?.render(ctx.width) ?? []),
-			...failureRows,
-		];
+		const rows = [blankRow(ctx.width)];
+		appendRows(rows, callRows?.(ctx.width) ?? []);
+		if (result) appendRows(rows, failures.renderComponent("renderResult", result, ctx.width));
+		appendRows(rows, failures.rows());
+		return rows;
 	}
-	const resultRows = resultRenderer(item, ctx, result);
-	const trailer = [...argumentRows(item, ctx), ...failureRows];
-	return toolBlock(
-		item,
-		state,
-		ctx,
-		call ? { call: (width) => call.render(width), result: resultRows, trailer } : { result: resultRows, trailer },
-	);
+	const parts: ToolBlockParts = { call: callRows, result: resultRows, trailer: argumentRows(item, ctx) };
+	const rows = toolBlock(item, state, ctx, parts);
+	// Component failures are known only after the block has rendered the components.
+	appendRows(rows, failures.rows());
+	return rows;
 }
 
-/** The result's component, or its text output in `toolOutput` without a visibly empty first line. */
+/** The complete result as the agent produced it: content, details, structured content (an explicit null too), usage. */
+function toolResultOf(result: ToolResultData | undefined): AgentToolResult<unknown> {
+	const toolResult: AgentToolResult<unknown> = { content: [...(result?.content ?? [])], details: result?.details };
+	if (result?.structuredContent !== undefined) toolResult.structuredContent = result.structuredContent;
+	if (result?.usage !== undefined) toolResult.usage = result.usage;
+	return toolResult;
+}
+
+/**
+ * The result's component, or its text output in `toolOutput` without a visibly empty first line. Collapsed, the
+ * text shows its first lines and a hint, so a huge result from any tool stays a few rows.
+ */
 function resultRenderer(
 	item: ToolItem,
 	ctx: RenderContext,
 	component: Component | undefined,
+	failures: Failures,
 ): ToolBlockParts["result"] {
-	if (component) return (width) => component.render(width);
+	if (component) return (width) => failures.renderComponent("renderResult", component, width);
 	const output = resultText(item.result).replace(/^[ \t]*\n/, "");
 	if (output.trim() === "") return undefined;
-	return (width) => wrapRows(ctx.theme.fg("toolOutput", output), width);
+	return (width) => outputRows(ctx, output, width);
+}
+
+const COLLAPSED_LINES = 10;
+
+function outputRows(ctx: RenderContext, output: string, width: number): string[] {
+	const lines = output.split("\n");
+	const rows: string[] = [];
+	let used = 0;
+	for (const line of lines) {
+		if (!ctx.expanded && rows.length >= COLLAPSED_LINES) break;
+		appendRows(rows, wrapText(ctx.theme.fg("toolOutput", line), width));
+		used++;
+	}
+	if (ctx.expanded || used === lines.length) return rows;
+	rows.length = Math.min(rows.length, COLLAPSED_LINES);
+	rows.push(expandHint(ctx.theme, `... (${lines.length - used} more lines,`, ctx.keys.expand));
+	return rows;
+}
+
+/**
+ * Failures of an extension's renderers for one row: a throw while creating or rendering a component becomes a
+ * failure line naming the tool, is reported to the host once, and never breaks the transcript.
+ */
+class Failures {
+	private readonly toolName: string;
+	private readonly ctx: RenderContext;
+	private readonly messages = new Set<string>();
+
+	constructor(toolName: string, ctx: RenderContext) {
+		this.toolName = toolName;
+		this.ctx = ctx;
+	}
+
+	guard(stage: string, create: () => Component | undefined): Component | undefined {
+		try {
+			return create();
+		} catch (error) {
+			this.record(stage, error);
+			return undefined;
+		}
+	}
+
+	renderComponent(stage: string, component: Component, width: number): readonly string[] {
+		try {
+			return component.render(width);
+		} catch (error) {
+			this.record(stage, error);
+			return [];
+		}
+	}
+
+	rows(): string[] {
+		const rows: string[] = [];
+		for (const message of this.messages) {
+			appendRows(rows, textRows(this.ctx.theme.fg("error", message), BODY_COLUMN, this.ctx.width));
+		}
+		return rows;
+	}
+
+	private record(stage: string, error: unknown): void {
+		const source = `${oneLine(this.toolName)} ${stage}`;
+		const message = `${source} failed: ${oneLine(sanitizeText(error instanceof Error ? error.message : String(error)))}`;
+		if (this.messages.has(message)) return;
+		this.messages.add(message);
+		this.ctx.reportError(source, error);
+	}
 }
 
 /** For a tool with no definition, the pretty-printed arguments after a blank row when expanded. */
 function argumentRows(item: ToolItem, ctx: RenderContext): string[] {
 	if (item.renderers !== undefined || !ctx.expanded || Object.keys(item.args).length === 0) return [];
-	const json = sanitizeText(JSON.stringify(item.args, null, 2));
+	const json = JSON.stringify(item.args, null, 2);
 	return [blankRow(ctx.width), ...textRows(json, BODY_COLUMN, ctx.width)];
-}
-
-/** Calls an extension renderer; a throw becomes a visible failure line instead of breaking the transcript. */
-function guard(failures: string[], name: string, render: () => Component | undefined): Component | undefined {
-	try {
-		return render();
-	} catch (error) {
-		failures.push(`${name} failed: ${error instanceof Error ? error.message : String(error)}`);
-		return undefined;
-	}
 }
 
 /** The contexts handed to `renderCall` and `renderResult`, each with its own `lastComponent`. */

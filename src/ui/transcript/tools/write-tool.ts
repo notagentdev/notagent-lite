@@ -1,6 +1,5 @@
 import { diffInfoLine, washedAddedRow } from "../../diff/diff.ts";
-import { blankRow } from "../../text/layout.ts";
-import { sanitizeText } from "../../text/sanitize.ts";
+import { appendRows, blankRow } from "../../text/layout.ts";
 import { getLanguageFromPath, highlightCode } from "../../theme/highlight.ts";
 import type { RenderContext } from "../context.ts";
 import type { EntryState } from "../entry-state.ts";
@@ -34,7 +33,7 @@ export function renderWriteTool(item: ToolItem, state: EntryState, ctx: RenderCo
 
 /** The content's lines without trailing empty lines. */
 function contentLines(content: string): string[] {
-	const lines = sanitizeText(content).split("\n");
+	const lines = content.split("\n");
 	while (lines.length > 0 && lines.at(-1) === "") lines.pop();
 	return lines;
 }
@@ -62,6 +61,6 @@ function previewRows(ctx: RenderContext, lines: readonly string[], path: string,
 		);
 	}
 	const info = diffInfoLine(theme, lines.length, 0);
-	if (info !== undefined) rows.push(...wrapRows(info, width));
+	if (info !== undefined) appendRows(rows, wrapRows(info, width));
 	return rows;
 }

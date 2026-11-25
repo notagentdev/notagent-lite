@@ -1,7 +1,6 @@
 import { badgeHeading } from "../primitives/dot.ts";
 import { formatThousands } from "../text/format.ts";
 import { blankRow, textRows } from "../text/layout.ts";
-import { sanitizeText } from "../text/sanitize.ts";
 import type { RenderContext } from "./context.ts";
 import type { EntryState } from "./entry-state.ts";
 import type { BranchSummaryItem, CompactionItem, SkillItem } from "./items.ts";
@@ -14,23 +13,23 @@ export function renderCompaction(item: CompactionItem, state: EntryState, ctx: R
 			? formatThousands(item.tokensBefore)
 			: `${formatThousands(item.tokensBefore)} → ${formatThousands(item.tokensAfter)}`;
 	const detail = `Compacted from ${tokens} tokens`;
-	return messageBlock(ctx, state, "compaction", detail, `**${detail}**\n\n${sanitizeText(item.summary)}`);
+	return messageBlock(ctx, state, "compaction", detail, `**${detail}**\n\n${item.summary}`);
 }
 
 /** `● Branch Branch summary (ctrl+o to expand)`, or the header and `**Branch Summary**` with the summary. */
 export function renderBranchSummary(item: BranchSummaryItem, state: EntryState, ctx: RenderContext): string[] {
-	return messageBlock(ctx, state, "branch", "Branch summary", `**Branch Summary**\n\n${sanitizeText(item.summary)}`);
+	return messageBlock(ctx, state, "branch", "Branch summary", `**Branch Summary**\n\n${item.summary}`);
 }
 
 /** `● Skill <name> (ctrl+o to expand)`, or the header and `**<name>**` with the skill content. */
 export function renderSkill(item: SkillItem, state: EntryState, ctx: RenderContext): string[] {
 	const { theme, width } = ctx;
-	const name = sanitizeText(item.name);
+	const name = item.name;
 	if (!ctx.expanded) {
 		const row = `${badgeHeading(theme, "skill")} ${theme.fg("customMessageText", name)}${theme.fg("dim", ` (${ctx.keys.expand} to expand)`)}`;
 		return [blankRow(width), ...textRows(row, 0, width)];
 	}
-	return expandedBlock(ctx, state, "skill", `**${name}**\n\n${sanitizeText(item.content)}`);
+	return expandedBlock(ctx, state, "skill", `**${name}**\n\n${item.content}`);
 }
 
 function messageBlock(ctx: RenderContext, state: EntryState, label: string, detail: string, body: string): string[] {

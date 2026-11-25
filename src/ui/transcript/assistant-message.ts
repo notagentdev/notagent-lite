@@ -1,7 +1,6 @@
 import { applyMarker, markerLayout } from "../primitives/marker.ts";
 import { formatLiveDuration, formatPreciseDuration } from "../text/format.ts";
-import { blankRow, fitLine, truncateLine } from "../text/layout.ts";
-import { sanitizeText } from "../text/sanitize.ts";
+import { appendRows, blankRow, fitLine, truncateLine } from "../text/layout.ts";
 import type { RenderContext } from "./context.ts";
 import type { EntryState } from "./entry-state.ts";
 import type { AssistantItem } from "./items.ts";
@@ -33,12 +32,12 @@ export function renderAssistantMessage(item: AssistantItem, state: EntryState, c
 			if (texts.length === 0 || ctx.hideThinking) continue;
 			const rest = blocks.slice(index);
 			if (runStart > 0) rows.push(blankRow(ctx.width));
-			rows.push(...thinkingRows(item, state, ctx, texts.join("\n\n"), runStart, rest));
+			appendRows(rows, thinkingRows(item, state, ctx, texts.join("\n\n"), runStart, rest));
 			if (rest.some((next) => isVisible(next, ctx.hideThinking))) rows.push(blankRow(ctx.width));
 			continue;
 		}
 		if (block?.type === "text" && block.text.trim() !== "")
-			rows.push(...textBlockRows(item, state, ctx, index, block.text));
+			appendRows(rows, textBlockRows(item, state, ctx, index, block.text));
 		index++;
 	}
 	return [...rows, ...stopRows(item, ctx)];
@@ -69,7 +68,7 @@ function textBlockRows(
 ): string[] {
 	const layout = markerLayout(ctx.width, ctx.env.outputPad);
 	const markdown = state.markdown(`text-${index}`, ASSISTANT_TEXT);
-	const content = markdown.render(ctx.theme, sanitizeText(text).trim(), item.streaming, layout.contentWidth);
+	const content = markdown.render(ctx.theme, text.trim(), item.streaming, layout.contentWidth);
 	return applyMarker(content, ctx.theme.fg("text", ASSISTANT_MARKER), layout, ctx.width);
 }
 
@@ -94,7 +93,7 @@ function thinkingRows(
 	if (!ctx.expanded) return rows;
 	const padding = Math.max(ctx.env.outputPad + 1, 2);
 	const markdown = state.markdown(`thinking-${runStart}`, thinkingText(padding));
-	return [...rows, ...markdown.render(theme, sanitizeText(text), item.streaming, width)];
+	return [...rows, ...markdown.render(theme, text, item.streaming, width)];
 }
 
 function thinkingDuration(item: AssistantItem, running: boolean, isLastRun: boolean, now: number): string | undefined {
@@ -108,7 +107,7 @@ function thinkingDuration(item: AssistantItem, running: boolean, isLastRun: bool
 function stopRows(item: AssistantItem, ctx: RenderContext): string[] {
 	const text = stopText(item);
 	if (text === undefined) return [];
-	return [blankRow(ctx.width), ...noticeRows(ctx, "error", sanitizeText(text), ctx.env.outputPad)];
+	return [blankRow(ctx.width), ...noticeRows(ctx, "error", text, ctx.env.outputPad)];
 }
 
 function stopText(item: AssistantItem): string | undefined {

@@ -108,8 +108,14 @@ export const TOKEN_NAMES: readonly UiToken[] = Object.keys(THEME_TOKENS).filter(
 
 /** A record with one value per token. */
 export function tokenRecord<Value>(value: (token: UiToken) => Value): Record<UiToken, Value> {
-	// fromEntries cannot type its keys; the entries come from TOKEN_NAMES, so every token is present.
-	return Object.fromEntries(TOKEN_NAMES.map((token) => [token, value(token)])) as Record<UiToken, Value>;
+	const record: Partial<Record<UiToken, Value>> = {};
+	for (const token of TOKEN_NAMES) record[token] = value(token);
+	if (!isComplete(record)) throw new Error("tokenRecord: a theme token has no value");
+	return record;
+}
+
+function isComplete<Value>(record: Partial<Record<UiToken, Value>>): record is Record<UiToken, Value> {
+	return TOKEN_NAMES.every((token) => record[token] !== undefined);
 }
 
 /** Whether a token is painted as a background (`48;…`). */

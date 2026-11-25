@@ -20,6 +20,16 @@ export function formatKeyText(key: string, options: KeyTextOptions = {}): string
 		.join("/");
 }
 
+/** The configured keys of an action for display, alternatives joined by `/`. */
+export function formatKeys(keys: readonly string[], options: KeyTextOptions = {}): string {
+	return formatKeyText(keys.join("/"), options);
+}
+
+/** A hint as every surface draws it: the keys in `dim`, the description in `muted`. */
+export function styleKeyHint(theme: Pick<Theme, "fg">, keys: string, description: string): string {
+	return theme.fg("dim", keys) + theme.fg("muted", ` ${description}`);
+}
+
 /** The pi helpers `keyText`, `keyHint`, `keyDisplayText` and `rawKeyHint`, bound to a theme and key bindings. */
 export interface ChatKeybindingHints extends KeybindingHints {
 	/** Configured keys, capitalised: `Option+Up`. */
@@ -38,8 +48,8 @@ export function createKeybindingHints(
 	macOS: boolean,
 ): ChatKeybindingHints {
 	const keys = (keybinding: Keybinding, capitalize: boolean) =>
-		formatKeyText(keybindings.getKeys(keybinding).join("/"), { capitalize, macOS });
-	const hint = (key: string, description: string) => theme.fg("dim", key) + theme.fg("muted", ` ${description}`);
+		formatKeys(keybindings.getKeys(keybinding), { capitalize, macOS });
+	const hint = (key: string, description: string) => styleKeyHint(theme, key, description);
 	return {
 		keyText: (keybinding) => keys(keybinding, false),
 		keyDisplayText: (keybinding) => keys(keybinding, true),

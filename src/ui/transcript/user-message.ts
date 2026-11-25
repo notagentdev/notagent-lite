@@ -1,6 +1,5 @@
 import { applyMarker, markerLayout } from "../primitives/marker.ts";
 import { fitLine } from "../text/layout.ts";
-import { sanitizeText } from "../text/sanitize.ts";
 import type { RenderContext } from "./context.ts";
 import type { EntryState } from "./entry-state.ts";
 import type { UserItem } from "./items.ts";
@@ -16,7 +15,7 @@ export const USER_MARKER = "❯";
 export function renderUserMessage(item: UserItem, state: EntryState, ctx: RenderContext): string[] {
 	const { theme, width } = ctx;
 	const layout = markerLayout(width, ctx.env.outputPad);
-	const content = state.markdown("text", USER_TEXT).render(theme, sanitizeText(item.text), false, layout.contentWidth);
+	const content = state.markdown("text", USER_TEXT).render(theme, item.text, false, layout.contentWidth);
 	return applyMarker(content, theme.fg("text", USER_MARKER), layout, width).map((row) =>
 		theme.bg("userMessageBg", fitLine(row, width)),
 	);

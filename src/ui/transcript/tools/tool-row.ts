@@ -1,4 +1,4 @@
-import { sanitizeLine } from "../../text/sanitize.ts";
+import { oneLine } from "../../text/sanitize.ts";
 import type { RenderContext } from "../context.ts";
 import type { EntryState } from "../entry-state.ts";
 import type { ToolItem } from "../items.ts";
@@ -35,7 +35,7 @@ export function renderToolRow(item: ToolItem, state: EntryState, ctx: RenderCont
 
 /** `● Context_fold (fold <from> .. <to>)`, `(unfold <id>)`, `(search <query>)`; the result uncoloured at column 2. */
 function renderContextFoldTool(item: ToolItem, state: EntryState, ctx: RenderContext): string[] {
-	const text = (...names: string[]) => sanitizeLine(stringArg(item.args, ...names) ?? "").trim();
+	const text = (...names: string[]) => oneLine(stringArg(item.args, ...names) ?? "").trim();
 	const action = text("action");
 	const detail =
 		action === "fold"

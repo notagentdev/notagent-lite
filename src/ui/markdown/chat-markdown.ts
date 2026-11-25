@@ -1,5 +1,5 @@
 import { type DefaultTextStyle, Markdown, type MarkdownOptions } from "@better-pi/tui";
-import { blankRow } from "../text/layout.ts";
+import { appendRows, blankRow } from "../text/layout.ts";
 import { getMarkdownTheme } from "../theme/component-themes.ts";
 import type { Theme } from "../theme/theme.ts";
 import { formatJsonAnswer, normalizeHeadings } from "./transform.ts";
@@ -27,13 +27,17 @@ interface Chunk {
 }
 
 const STRUCTURAL_LINE_START = /^(?:[#\-*+>|<`~=]|\d+[.)]|\$\$|\\\[|\s)/;
-const STRUCTURAL_CHARACTERS = /[|`<>[\]!]/;
+/** Inline constructs that never reach past their paragraph: code spans and inline links or images. */
+const SELF_CONTAINED_INLINE = /(`+)[\s\S]*?\1|!?\[[^[\]]*\]\([^()]*\)/g;
+/** What is left that could depend on later text: reference links (`[x]`, `[x][y]`), tables, HTML. */
+const STRUCTURAL_CHARACTERS = /[|<[\]]/;
 
 /**
  * A markdown slot whose text grows while it streams. Completed plain paragraphs at the start of the text are
  * frozen into chunks of their own and never parsed again; only the open tail is re-parsed when text is appended.
- * A paragraph is frozen only when nothing in it can depend on later text (no structure, no links, no inline
- * code), so the chunked rendering is identical to rendering the whole text at once.
+ * A paragraph is frozen only when nothing in it can depend on later text (no block structure, no reference links,
+ * tables or HTML; inline code and inline links are self-contained), so the chunked rendering is identical to
+ * rendering the whole text at once.
  */
 export class ChatMarkdown {
 	readonly stats: MarkdownStats = { chunkRenders: 0 };
@@ -52,11 +56,12 @@ export class ChatMarkdown {
 		this.update(theme, text, streaming);
 		const rows: string[] = [];
 		for (const chunk of this.chunks) {
-			rows.push(...this.renderChunk(chunk, width), blankRow(width));
+			appendRows(rows, this.renderChunk(chunk, width));
+			rows.push(blankRow(width));
 		}
 		const tailRows = this.tail ? this.renderChunk(this.tail, width) : [];
 		if (tailRows.length === 0) rows.pop();
-		rows.push(...tailRows);
+		appendRows(rows, tailRows);
 		return rows;
 	}
 
@@ -134,6 +139,6 @@ export class ChatMarkdown {
 
 /** A complete paragraph that renders the same alone as within the whole text. */
 function isPlainParagraph(paragraph: string): boolean {
-	if (paragraph.trim() === "" || STRUCTURAL_CHARACTERS.test(paragraph)) return false;
+	if (paragraph.trim() === "" || STRUCTURAL_CHARACTERS.test(paragraph.replace(SELF_CONTAINED_INLINE, ""))) return false;
 	return paragraph.split("\n").every((line) => !STRUCTURAL_LINE_START.test(line));
 }

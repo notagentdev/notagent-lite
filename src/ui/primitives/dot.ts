@@ -1,3 +1,4 @@
+import { oneLine } from "../text/sanitize.ts";
 import type { Theme } from "../theme/theme.ts";
 
 /** The state a block's status dot shows. */
@@ -23,9 +24,13 @@ export function statusDot(theme: Theme, state: DotState, blinkOn: boolean): stri
 	}
 }
 
-/** A tool name for display: first character upper-cased, nothing else changed (`context_fold` → `Context_fold`). */
+/**
+ * A tool name for display: first character upper-cased, nothing else changed (`context_fold` → `Context_fold`).
+ * The name is expected neutralised already; line breaks are folded so a heading stays one row.
+ */
 export function displayName(name: string): string {
-	return name.charAt(0).toUpperCase() + name.slice(1);
+	const line = oneLine(name);
+	return line.charAt(0).toUpperCase() + line.slice(1);
 }
 
 /** `dot + " " + bold(displayName(label))`; the label keeps the default foreground. */

@@ -1,4 +1,4 @@
-import type { AssistantMessage, ImageContent, TextContent } from "@earendil-works/pi-ai";
+import type { AssistantMessage, ImageContent, JsonValue, TextContent, Usage } from "@earendil-works/pi-ai";
 import type { MessageRenderer, ToolRenderers } from "../../extensions/types.ts";
 import type { CustomMessage } from "../../session/types.ts";
 import type { DotState } from "../primitives/dot.ts";
@@ -7,7 +7,8 @@ import type { CompactionReason } from "../status/indicator.ts";
 /**
  * Presentation data of the transcript. Every item has a stable id and a revision that its owner raises whenever
  * the item changes; the view re-renders an item only when its revision (or the width, theme or expansion)
- * changes. Times are milliseconds of the host clock.
+ * changes. Times are milliseconds of the host clock. Strings may come straight from the model, tools, files or
+ * extensions: the transcript neutralises them when an item enters it (see `neutralizeItem`).
  */
 export type TranscriptItem =
 	| UserItem
@@ -50,6 +51,10 @@ export interface AssistantItem extends ItemBase {
 export interface ToolResultData {
 	readonly content: readonly (TextContent | ImageContent)[];
 	readonly details?: unknown;
+	/** Structured output for programmatic callers, passed to the tool's renderer unchanged (an explicit null stays). */
+	readonly structuredContent?: JsonValue;
+	/** Usage of the tool's own execution, passed to the tool's renderer unchanged. */
+	readonly usage?: Usage;
 	readonly isError: boolean;
 }
 

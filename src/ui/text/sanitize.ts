@@ -13,7 +13,36 @@ export function sanitizeText(text: string): string {
 	return withoutSequences.replace(/\r\n?/g, "\n").replace(CONTROL_CHARACTERS, "");
 }
 
-/** Collapses text to one line: sanitized, every run of line breaks and tabs replaced by one space. */
+/** Collapses already neutralised text to one line: every run of line breaks and tabs becomes one space. */
+export function oneLine(text: string): string {
+	return text.replace(/[\n\t]+/g, " ");
+}
+
+/** Neutralises text and collapses it to one line. */
 export function sanitizeLine(text: string): string {
-	return sanitizeText(text).replace(/[\n\t]+/g, " ");
+	return oneLine(sanitizeText(text));
+}
+
+/**
+ * A copy of JSON-like data (tool arguments) with every string neutralised; plain objects and arrays are copied,
+ * other values kept.
+ */
+export function sanitizeJson(value: unknown): unknown {
+	if (typeof value === "string") return sanitizeText(value);
+	if (Array.isArray(value)) return value.map(sanitizeJson);
+	if (isPlainObject(value)) return sanitizeRecord(value);
+	return value;
+}
+
+/** {@link sanitizeJson} for a record: keys and string values neutralised. */
+export function sanitizeRecord(record: Readonly<Record<string, unknown>>): Record<string, unknown> {
+	const copy: Record<string, unknown> = {};
+	for (const [key, entry] of Object.entries(record)) copy[sanitizeText(key)] = sanitizeJson(entry);
+	return copy;
+}
+
+function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
+	if (typeof value !== "object" || value === null) return false;
+	const prototype = Object.getPrototypeOf(value);
+	return prototype === Object.prototype || prototype === null;
 }

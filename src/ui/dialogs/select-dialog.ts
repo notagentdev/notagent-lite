@@ -19,28 +19,36 @@ export interface SelectDialogOptions extends DialogOutcomeOptions {
 
 const DEFAULT_MAX_VISIBLE = 10;
 
+/** An option as given and as shown. */
+interface ChoiceRow {
+	readonly value: string;
+	readonly label: string;
+}
+
 /** An extension's `select`: a title, an optional description and a list of options; the countdown sits in the title. */
 export class SelectDialog implements Component {
 	private readonly ctx: DialogContext;
 	private readonly options: SelectDialogOptions;
+	private readonly title: string;
+	private readonly description: string | undefined;
 	private readonly outcome: DialogOutcome<string>;
-	private readonly list: ScrollList<string>;
+	private readonly list: ScrollList<ChoiceRow>;
 
 	constructor(ctx: DialogContext, options: SelectDialogOptions) {
 		this.ctx = ctx;
 		this.options = options;
+		// The extension's text is neutralised once, on entry; the chosen option is returned as given.
+		this.title = sanitizeLine(options.title);
+		this.description = options.description === undefined ? undefined : sanitizeText(options.description);
 		this.outcome = new DialogOutcome(options.onDone, options);
-		this.list = new ScrollList(
-			(option, selected) => this.row(option, selected),
-			options.maxVisible ?? DEFAULT_MAX_VISIBLE,
-		);
-		this.list.setItems(options.options);
+		this.list = new ScrollList((row, selected) => this.row(row, selected), options.maxVisible ?? DEFAULT_MAX_VISIBLE);
+		this.list.setItems(options.options.map((value) => ({ value, label: sanitizeLine(value) })));
 	}
 
 	handleInput(data: string): void {
 		const keys = this.ctx.keybindings;
 		if (keys.matches(data, "app.tools.expand")) this.options.onToggleToolsExpanded?.();
-		else if (keys.matches(data, "tui.select.confirm")) this.outcome.finish(this.list.selectedItem());
+		else if (keys.matches(data, "tui.select.confirm")) this.outcome.finish(this.list.selectedItem()?.value);
 		else if (keys.matches(data, "tui.select.cancel")) this.outcome.finish(undefined);
 		else this.list.handleNavigation(this.ctx, data);
 	}
@@ -57,11 +65,11 @@ export class SelectDialog implements Component {
 	render(width: number): string[] {
 		const { theme } = this.ctx;
 		const seconds = this.outcome.remainingSeconds();
-		const title = sanitizeLine(this.options.title) + (seconds === undefined ? "" : ` (${seconds}s)`);
-		const description = this.options.description;
+		const title = this.title + (seconds === undefined ? "" : ` (${seconds}s)`);
+		const description = this.description;
 		return framedRows(this.ctx, width, [
 			...titleRows(this.ctx, title, width),
-			...(description ? [blankRow(width), ...textRows(theme.fg("text", sanitizeText(description)), 1, width)] : []),
+			...(description ? [blankRow(width), ...textRows(theme.fg("text", description), 1, width)] : []),
 			blankRow(width),
 			...this.list.render(this.ctx, width, "No options"),
 			blankRow(width),
@@ -80,9 +88,9 @@ export class SelectDialog implements Component {
 		// Nothing is cached: every render draws from the current state.
 	}
 
-	private row(option: string, selected: boolean): string {
+	private row(option: ChoiceRow, selected: boolean): string {
 		const { theme } = this.ctx;
-		const text = sanitizeLine(option);
+		const text = option.label;
 		return selected ? ` ${theme.fg("accent", "→ ")}${theme.fg("accent", text)}` : `   ${theme.fg("text", text)}`;
 	}
 }
