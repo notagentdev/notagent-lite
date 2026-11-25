@@ -1,3 +1,4 @@
+import { getCurrentSystemMessage } from "@earendil-works/pi-ai/utils/transcript";
 import { describe, expect, it } from "vitest";
 import { foldReplacements, planFold, planUnfold } from "../../src/fold/index.ts";
 import { buildSessionProjection } from "../../src/session/index.ts";
@@ -19,7 +20,7 @@ import {
 	toolResult,
 	user,
 } from "./fixtures.ts";
-import { ADAPTERS, type Adapter, buildPayload, conversation, frame } from "./payload.ts";
+import { ADAPTERS, type Adapter, buildPayload, conversation, frame, TOOLS } from "./payload.ts";
 
 const BIG = "x".repeat(4000);
 const REMINDER_TEXT = "[Context reminder: an older standing reminder]";
@@ -268,6 +269,36 @@ describe.each(ADAPTERS)("prompt cache through $api", (adapter) => {
 		expect(sibling.join("\n")).not.toContain("[Folded context");
 		moveLeaf(log, "r-now");
 		expect(await items(adapter, log)).toEqual(folded);
+	});
+});
+
+describe("system and tool state", () => {
+	it("does not change the normalized system and tool frame when a fold spans an update", async () => {
+		const log = createLog();
+		addMessage(log, "s0", { role: "system", content: "old system", toolsAdded: TOOLS.slice(0, 1), timestamp: 0 });
+		addMessage(log, "u1", user("task"));
+		addStep(log, "a1", BIG);
+		addMessage(log, "s1", {
+			role: "system",
+			content: "new system",
+			toolsAdded: TOOLS.slice(1),
+			timestamp: 5,
+		});
+		addStep(log, "a2", BIG);
+		addStep(log, "a3", "small");
+		addMessage(log, "now", assistant("now", [{ id: "call-now", name: "context_fold" }]));
+		const before = project(log);
+		recordFold(log, "f1", "a1", "a2", "folded across the update");
+		const after = project(log);
+		expect(JSON.stringify(getCurrentSystemMessage(after))).toBe(JSON.stringify(getCurrentSystemMessage(before)));
+		expect(JSON.stringify(getCurrentSystemMessage(after))).toContain("new system");
+		for (const adapter of ADAPTERS) {
+			const framed = (messages: typeof before) => buildPayload(adapter, messages, "short", "transcript");
+			const beforePayload = await framed(before);
+			const afterPayload = await framed(after);
+			expect(frame(adapter, afterPayload)).toBe(frame(adapter, beforePayload));
+			expect(conversation(adapter, afterPayload).join("\n")).toContain("folded across the update");
+		}
 	});
 });
 

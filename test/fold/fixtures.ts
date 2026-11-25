@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage, Message, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 import {
 	FOLD_ENTRY_TYPE,
 	FOLD_REMINDER_TYPE,
@@ -64,6 +64,15 @@ export function addCompaction(log: Log, id: string, firstKeptEntryId: string, su
 	return push(log, { ...base(log, id), type: "compaction", summary, firstKeptEntryId, tokensBefore: 1000 });
 }
 
+export function addContextEdit(log: Log, id: string, targetId: string, replacement: string | null): string {
+	return push(log, {
+		...base(log, id),
+		type: "context_edit",
+		targetId,
+		replacement: replacement === null ? null : { content: replacement },
+	});
+}
+
 export function moveLeaf(log: Log, id: string | null): void {
 	log.leaf = id;
 }
@@ -108,12 +117,14 @@ export function assistant(text: string, calls: CallSpec[] = []): AssistantMessag
 		content: [
 			{ type: "thinking", thinking: `thinking about ${text}`, thinkingSignature: `sig-${text}` },
 			{ type: "text", text },
-			...calls.map((call) => ({
-				type: "toolCall" as const,
-				id: call.id,
-				name: call.name ?? "grep",
-				arguments: call.arguments ?? { pattern: call.id },
-			})),
+			...calls.map(
+				(call): ToolCall => ({
+					type: "toolCall",
+					id: call.id,
+					name: call.name ?? "grep",
+					arguments: call.arguments ?? { pattern: call.id },
+				}),
+			),
 		],
 		api: "anthropic-messages",
 		provider: "anthropic",

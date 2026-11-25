@@ -1,5 +1,5 @@
-import type { SessionEntry } from "../session/types.ts";
-import { analyzeBranch, type BranchFolds, type FoldStart, nextFoldStart, tokenLedger } from "./folds.ts";
+import { type FoldAnalysis, type FoldInput, type IndexRange, type Step, toAnalysis } from "./folds.ts";
+import { foldMessageTokenBound } from "./message.ts";
 import { foldBalance, guardedEnd } from "./plan.ts";
 
 /** How full the context is: estimated tokens of the live messages and the model's window (0 = unknown). */
@@ -14,51 +14,59 @@ function fillLine(fill: ContextFill): string {
 	return `Context: about ${fill.tokens} of ${fill.contextWindow} tokens (${percent}%).`;
 }
 
-function startLine(start: FoldStart): string {
-	if (start.precedingFold) {
-		return `The next fold starts at ${start.step.id}, or at fold ${start.precedingFold.id} to extend it.`;
-	}
-	return `The next fold starts at ${start.step.id}.`;
+function startLine(analysis: FoldAnalysis, oldest: Step): string {
+	const preceding = analysis.foldBefore(oldest.start);
+	if (preceding) return `The next fold starts at ${oldest.id}, or at fold ${preceding.id} to extend it.`;
+	return `The next fold starts at ${oldest.id}.`;
 }
 
-/**
- * The tail guard in numbers: a fold from the next start must fold at least as much as it leaves after it,
- * because what follows a fold is re-sent without the prompt cache.
- */
-function reachLine(view: BranchFolds, start: FoldStart): string {
-	const ledger = tokenLedger(view);
-	const foldStart = start.step.start;
-	const reach = guardedEnd(view, ledger, foldStart, foldStart);
+/** The bound of a summary message over `range` with an empty summary: the room the header alone takes. */
+function headerTokens(analysis: FoldAnalysis, range: IndexRange): number {
+	return foldMessageTokenBound({
+		firstEntryId: "",
+		lastEntryId: "",
+		summary: "",
+		steps: analysis.steps.length,
+		foldedTokens: analysis.rawTokens(range.start, range.end),
+	});
+}
+
+/** The guard in numbers: what a fold from the next start removes, what it leaves behind, the room for a summary. */
+function reachLine(analysis: FoldAnalysis, oldest: Step): string {
+	const foldStart = oldest.start;
+	const reach = guardedEnd(analysis, foldStart, foldStart, (range) => headerTokens(analysis, range));
+	const end = reach ?? analysis.lastFoldable ?? oldest;
+	const range = { start: foldStart, end: end.end };
+	const { removedTokens, tailTokens } = foldBalance(analysis, range, 0);
 	if (reach === undefined) {
-		const last = view.foldable.at(-1) ?? start.step;
-		const balance = foldBalance(ledger, { start: foldStart, end: last.end });
 		return (
-			`A fold from ${start.step.id} is not accepted yet: even up to ${last.id} it would fold about ` +
-			`${balance.foldedTokens} tokens and leave about ${balance.tailTokens} after it, which are re-sent without the prompt cache.`
+			`A fold from ${oldest.id} is not accepted yet: even up to ${end.id} it would remove about ${removedTokens} ` +
+			`tokens and leave about ${tailTokens} after it, which are re-sent without the prompt cache.`
 		);
 	}
-	const balance = foldBalance(ledger, { start: foldStart, end: reach.end });
 	return (
-		`A fold from ${start.step.id} must reach at least ${reach.id}: it then folds about ${balance.foldedTokens} ` +
-		`tokens and leaves about ${balance.tailTokens} after it, which are re-sent without the prompt cache.`
+		`A fold from ${oldest.id} must reach at least ${reach.id}: it then removes about ${removedTokens} tokens and ` +
+		`leaves about ${tailTokens} after it, which are re-sent without the prompt cache, so its summary message may ` +
+		`take at most about ${removedTokens - tailTokens} tokens.`
 	);
 }
 
 /** The text of the `status` action. */
-export function foldStatus(branch: readonly SessionEntry[], fill: ContextFill): string {
-	const view = analyzeBranch(branch);
+export function foldStatus(input: FoldInput, fill: ContextFill): string {
+	const analysis = toAnalysis(input);
 	const lines = [fillLine(fill)];
-	const start = nextFoldStart(view);
-	if (start === undefined) {
+	const foldable = analysis.foldable;
+	const oldest = foldable[0];
+	if (oldest === undefined) {
 		lines.push("No finished steps to fold.");
 	} else {
-		lines.push(`Foldable steps, oldest first (${view.foldable.length}):`);
-		for (const step of view.foldable) lines.push(`- ${step.id} ~${step.tokens} tokens: ${step.preview}`);
-		lines.push(startLine(start), reachLine(view, start));
+		lines.push(`Foldable steps, oldest first (${foldable.length}):`);
+		for (const step of foldable) lines.push(`- ${step.id} ~${step.tokens} tokens: ${step.preview}`);
+		lines.push(startLine(analysis, oldest), reachLine(analysis, oldest));
 	}
-	if (view.folds.length > 0) {
-		lines.push(`Folds in force (${view.folds.length}):`);
-		for (const fold of view.folds) {
+	if (analysis.folds.length > 0) {
+		lines.push(`Folds in force (${analysis.folds.length}):`);
+		for (const fold of analysis.folds) {
 			const firstLine = fold.record.summary.split("\n")[0] ?? "";
 			lines.push(`- ${fold.id} ${fold.record.steps} step(s), ~${fold.record.foldedTokens} tokens folded: ${firstLine}`);
 		}

@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { foldableSteps, planFold, planUnfold } from "../../src/fold/index.ts";
+import { foldMessageTokenBound } from "../../src/fold/message.ts";
 import { estimateTokens } from "../../src/session/index.ts";
 import {
 	addCompaction,
+	addContextEdit,
 	addFold,
 	addMessage,
 	addStep,
@@ -135,20 +137,6 @@ describe("planning a fold", () => {
 		);
 	});
 
-	it("rejects a range that cuts through a fold", () => {
-		const log = createLog();
-		addMessage(log, "u1", user("go"));
-		addStep(log, "a1", BIG);
-		// Step a2 ends with a result that answers no call of it, so a fold may start there without orphaning a call.
-		addMessage(log, "a2", assistant("call", [{ id: "call-a2" }]));
-		addMessage(log, "r-a2", toolResult("unmatched", BIG));
-		addStep(log, "a3", BIG);
-		addStep(log, "now", "in flight");
-		// A hand-edited fold that starts inside step a2.
-		addFold(log, "f1", { firstEntryId: "r-a2", lastEntryId: "r-a3", summary: "odd", steps: 1, foldedTokens: 1 });
-		expect(errorOf(fold(log, "a1", "a2"))).toBe("the range cuts through fold f1; include all of it or none of it");
-	});
-
 	it("rejects a range that would separate a tool call from its result", () => {
 		const log = createLog();
 		addMessage(log, "u1", user("go"));
@@ -173,10 +161,17 @@ describe("planning a fold", () => {
 		const branch = branchOf(log);
 		const [a1, a2, a3] = foldableSteps(branch);
 		const now = messageTokens(branch.slice(-2));
-		const folded = a1?.tokens ?? 0;
+		const removed = a1?.tokens ?? 0;
+		const summary = foldMessageTokenBound({
+			firstEntryId: "a1",
+			lastEntryId: "r-a1",
+			summary: "summary",
+			steps: 1,
+			foldedTokens: removed,
+		});
 		const tail = (a2?.tokens ?? 0) + (a3?.tokens ?? 0) + now;
 		expect(errorOf(fold(log, "a1", "a1"))).toBe(
-			`the fold leaves about ${tail} tokens after a1 but folds only about ${folded}, and everything after a fold is re-sent without the prompt cache; extend it to at least a2`,
+			`the fold saves about ${removed - summary} tokens (it removes about ${removed}, its summary adds about ${summary}) but leaves about ${tail} tokens after a1, and everything after a fold is re-sent without the prompt cache; extend it to at least a2`,
 		);
 		expect(fold(log, "a1", "a2").ok).toBe(true);
 	});
@@ -188,7 +183,7 @@ describe("planning a fold", () => {
 		addStep(log, "now", BIG);
 		const result = fold(log, "a1", "a1");
 		expect(errorOf(result)).toMatch(
-			/^the fold leaves about \d+ tokens after a1 but folds only about \d+, and everything after a fold is re-sent without the prompt cache; no finished step reaches far enough yet, so fold later, when more finished work is behind you$/,
+			/^the fold would not shrink the context: it removes about \d+ tokens but its summary adds about \d+; write a shorter summary or no finished step reaches far enough yet, so fold later, when more finished work is behind you$/,
 		);
 	});
 
@@ -205,11 +200,10 @@ describe("planning a fold", () => {
 		expect(result.plan.rewrittenTokens).toBe(tail);
 	});
 
-	it("accepts rewriting the preceding fold alone while a later step is foldable", () => {
+	it("rejects rewriting the preceding fold alone, which saves nothing", () => {
 		const log = logWithSteps(5);
 		accept(log, "f1", "a1", "a3");
-		const result = fold(log, "f1", "f1", "rewritten");
-		expect(result.ok && result.plan.data).toMatchObject({ firstEntryId: "a1", lastEntryId: "r-a3", steps: 3 });
+		expect(errorOf(fold(log, "f1", "f1", "rewritten"))).toMatch(/^the fold would not shrink the context: /);
 	});
 
 	it("accepts a range that contains whole folds and counts their steps", () => {
@@ -219,6 +213,49 @@ describe("planning a fold", () => {
 		addUnfold(log, "x1", "f1");
 		const result = fold(log, "a1", "a5");
 		expect(result.ok && result.plan.data).toMatchObject({ firstEntryId: "a1", lastEntryId: "r-a5", steps: 5 });
+	});
+});
+
+describe("the cache guard", () => {
+	it("a large preserved user message cannot subsidize an oversized fold", () => {
+		const log = createLog();
+		addMessage(log, "u1", user("go"));
+		addStep(log, "a1", "short");
+		addMessage(log, "u2", user("y".repeat(20_000)));
+		addStep(log, "a2", "short");
+		addStep(log, "now", "in flight");
+		const result = fold(log, "a1", "a2", "z".repeat(8000));
+		expect(errorOf(result)).toMatch(
+			/^the fold would not shrink the context: it removes about \d+ tokens but its summary adds about \d+;/,
+		);
+	});
+
+	it("credits an inner fold at its summary size, not at the size of what it folded", () => {
+		const log = logWithSteps(4, [4000, 4000, 40, 1000]);
+		accept(log, "f1", "a1", "a2");
+		expect(errorOf(fold(log, "f1", "a3", "wider"))).toMatch(
+			/^the fold saves about \d+ tokens .* but leaves about \d+ tokens after a3/,
+		);
+	});
+
+	it("does not offer or credit a step omitted by a context edit", () => {
+		const log = createLog();
+		addMessage(log, "u1", user("go"));
+		addMessage(log, "a1", assistant(`thinking aloud ${BIG}`));
+		addStep(log, "a2", BIG);
+		addStep(log, "a3", BIG);
+		addContextEdit(log, "e1", "a1", null);
+		addContextEdit(log, "e2", "r-a2", "short");
+		addStep(log, "now", "in flight");
+		const branch = branchOf(log);
+		const steps = foldableSteps(branch);
+		expect(steps.map((step) => step.id)).toEqual(["a2", "a3"]);
+		const a2 = branch.find((entry) => entry.id === "a2");
+		const a2Tokens = a2?.type === "message" ? estimateTokens(a2.message) : 0;
+		expect(steps[0]?.tokens).toBe(a2Tokens + estimateTokens(toolResult("call-a2", "short")));
+		expect(errorOf(fold(log, "a1", "a3"))).toBe(
+			`a1 is not a foldable step or an active fold; list them with action "status". The newest step, the one making this call, cannot be folded.`,
+		);
 	});
 });
 

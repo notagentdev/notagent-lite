@@ -81,12 +81,23 @@ export const SESSION_ID = "fold-session";
 /** The serialized request body as a plain JSON object. */
 export type Payload = Record<string, unknown>;
 
+/**
+ * Where the system prompt and tools come from: a fixed frame given beside the messages, or only the system
+ * messages persisted in the transcript itself.
+ */
+export type FrameSource = "fixed" | "transcript";
+
 export async function buildPayload(
 	adapter: Adapter,
 	messages: readonly AgentMessage[],
 	cacheRetention: CacheRetention = "short",
+	frameSource: FrameSource = "fixed",
 ): Promise<Payload> {
-	const context = normalizeContext({ systemPrompt: SYSTEM_PROMPT, tools: TOOLS, messages: toLlm(messages) });
+	const context = normalizeContext(
+		frameSource === "fixed"
+			? { systemPrompt: SYSTEM_PROMPT, tools: TOOLS, messages: toLlm(messages) }
+			: { messages: toLlm(messages) },
+	);
 	let captured: string | undefined;
 	const events = adapter.stream(context, {
 		apiKey: "test-key",

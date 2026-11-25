@@ -1,7 +1,7 @@
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { type Static, Type } from "typebox";
 import type { ToolDefinition } from "../extensions/types.ts";
-import type { SessionEntry } from "../session/types.ts";
+import type { FoldAnalysis } from "./folds.ts";
 import { type PlannedFold, type PlannedUnfold, type PlanResult, planFold, planUnfold } from "./plan.ts";
 import { searchFolds } from "./search.ts";
 import { type ContextFill, foldStatus } from "./status.ts";
@@ -43,20 +43,20 @@ export type FoldEntryAppend = PlannedFold | PlannedUnfold;
 
 /** What the session runtime provides to the `context_fold` tool. */
 export interface ContextFoldHost {
-	/** The committed active branch, root to leaf. */
-	branch(): readonly SessionEntry[];
+	/** The fold analysis of the committed active branch, brought up to date (see {@link FoldAnalysis.update}). */
+	analysis(): FoldAnalysis;
 	/** Estimated tokens of the live context and the model's context window (0 = unknown). */
 	contextFill(): ContextFill;
 	/**
 	 * Validates and appends in one step, serialized with every other change to the session: reads the
-	 * committed active branch, passes it to `decide`, and appends the custom entry `decide` returns as a child
+	 * committed active branch, passes its up-to-date analysis to `decide`, and appends the custom entry `decide` returns as a child
 	 * of the current leaf, with no other change in between. If `decide` throws, nothing is appended and the
 	 * error propagates. If the write fails, the promise rejects and neither the journal nor the leaf changes.
 	 * Resolves with the new entry's id and what `decide` returned. A successful append marks the context for
 	 * a rebuild before the next request.
 	 */
 	appendAtomically<T extends FoldEntryAppend>(
-		decide: (branch: readonly SessionEntry[]) => T,
+		decide: (analysis: FoldAnalysis) => T,
 	): Promise<{ entryId: string; appended: T }>;
 }
 
@@ -109,8 +109,8 @@ function textResult(text: string): AgentToolResult<undefined> {
 }
 
 async function fold(host: ContextFoldHost, from: string, to: string, summary: string): Promise<string> {
-	const { entryId, appended } = await host.appendAtomically((branch) =>
-		accepted(planFold(branch, { from, to, summary })),
+	const { entryId, appended } = await host.appendAtomically((analysis) =>
+		accepted(planFold(analysis, { from, to, summary })),
 	);
 	const { steps, foldedTokens } = appended.data;
 	const done =
@@ -124,7 +124,7 @@ async function fold(host: ContextFoldHost, from: string, to: string, summary: st
 }
 
 async function unfold(host: ContextFoldHost, foldId: string): Promise<string> {
-	const { appended } = await host.appendAtomically((branch) => accepted(planUnfold(branch, foldId)));
+	const { appended } = await host.appendAtomically((analysis) => accepted(planUnfold(analysis, foldId)));
 	return (
 		`Unfolded ${foldId}. From your next request on, its steps are back in the context. ` +
 		`The context is rewritten from the start of ${foldId}: about ${appended.rewrittenTokens} tokens are re-sent without the prompt cache.`
@@ -132,7 +132,7 @@ async function unfold(host: ContextFoldHost, foldId: string): Promise<string> {
 }
 
 function search(host: ContextFoldHost, query: string): string {
-	const hits = searchFolds(host.branch(), query);
+	const hits = searchFolds(host.analysis(), query);
 	if (hits.length === 0) return `No match for "${query}" inside the folds in force.`;
 	const lines = hits.map((hit) => `- fold ${hit.foldId} (entry ${hit.entryId}): ${hit.snippet}`);
 	return [`${hits.length} match(es) for "${query}":`, ...lines].join("\n");
@@ -141,7 +141,7 @@ function search(host: ContextFoldHost, query: string): string {
 async function run(host: ContextFoldHost, action: FoldAction): Promise<string> {
 	switch (action.kind) {
 		case "status":
-			return foldStatus(host.branch(), host.contextFill());
+			return foldStatus(host.analysis(), host.contextFill());
 		case "fold":
 			return fold(host, action.from, action.to, action.summary);
 		case "unfold":

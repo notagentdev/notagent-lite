@@ -101,6 +101,17 @@ describe("fold reminders", () => {
 		expect(due(log)).toBeDefined();
 	});
 
+	it("an ignored fold or unfold preserves a standing reminder's watermark", () => {
+		const log = logWithSteps(3);
+		addStep(log, "a4", "small");
+		remind(log, "n1");
+		expect(due(log)).toBeUndefined();
+		addFold(log, "f1", { firstEntryId: "missing", lastEntryId: "r-a1", summary: "s", steps: 1, foldedTokens: 1 });
+		expect(due(log)).toBeUndefined();
+		addUnfold(log, "x1", "f-unknown");
+		expect(due(log)).toBeUndefined();
+	});
+
 	it("ignores reminders before the newest compaction", () => {
 		const log = logWithSteps(3);
 		remind(log, "n1");

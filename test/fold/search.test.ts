@@ -80,8 +80,9 @@ describe("searching folds", () => {
 		addMessage(log, "u1", user("go"));
 		addStep(log, "a1", "r");
 		addMessage(log, "u2", user("remember the password"));
+		addStep(log, "a2", "r");
 		addStep(log, "a3", "next");
-		addFold(log, "f1", record("a1", "u2"));
+		addFold(log, "f1", record("a1", "r-a2"));
 		expect(searchFolds(branchOf(log), "password").map((hit) => hit.entryId)).toEqual(["u2"]);
 	});
 });

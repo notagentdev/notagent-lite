@@ -1,7 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { sessionEntryToContextMessages } from "../session/index.ts";
-import type { SessionEntry } from "../session/types.ts";
-import { analyzeBranch } from "./folds.ts";
+import { type FoldInput, toAnalysis } from "./folds.ts";
 
 /** One place a search matched inside a fold. */
 export interface FoldHit {
@@ -71,15 +70,16 @@ function snippet(text: string, start: number, end: number): string {
 }
 
 /**
- * Case-insensitive search through the original entries of the folds in force on `branch`, in fold order,
- * returning at most {@link FOLD_SEARCH_LIMIT} non-overlapping matches.
+ * Case-insensitive search through the original entries (as written, before context edits) of the folds in
+ * force, in fold order, returning at most {@link FOLD_SEARCH_LIMIT} non-overlapping matches.
  */
-export function searchFolds(branch: readonly SessionEntry[], query: string): FoldHit[] {
+export function searchFolds(input: FoldInput, query: string): FoldHit[] {
 	const needle = lowerCodePoints(query.trim());
 	if (needle === "") return [];
+	const analysis = toAnalysis(input);
 	const hits: FoldHit[] = [];
-	for (const fold of analyzeBranch(branch).folds) {
-		for (const entry of branch.slice(fold.start, fold.end + 1)) {
+	for (const fold of analysis.folds) {
+		for (const entry of analysis.branch.slice(fold.start, fold.end + 1)) {
 			for (const message of sessionEntryToContextMessages(entry)) {
 				const text = searchableText(message);
 				const { lower, origins } = lowerWithOrigins(text);

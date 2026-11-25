@@ -27,7 +27,7 @@ describe("fold status", () => {
 				`- a2 ~${a2?.tokens} tokens: grep | step a2`,
 				`- a3 ~${a3?.tokens} tokens: grep | step a3`,
 				"The next fold starts at a1.",
-				`A fold from a1 must reach at least a2: it then folds about ${folded} tokens and leaves about ${tail} after it, which are re-sent without the prompt cache.`,
+				`A fold from a1 must reach at least a2: it then removes about ${folded} tokens and leaves about ${tail} after it, which are re-sent without the prompt cache, so its summary message may take at most about ${folded - tail} tokens.`,
 			].join("\n"),
 		);
 	});
@@ -56,7 +56,7 @@ describe("fold status", () => {
 		const [a1] = foldableSteps(branch);
 		const tail = messageTokens(branch.slice(-2));
 		expect(foldStatus(branch, { tokens: 1, contextWindow: 3 }).split("\n").slice(-1)).toEqual([
-			`A fold from a1 is not accepted yet: even up to a1 it would fold about ${a1?.tokens} tokens and leave about ${tail} after it, which are re-sent without the prompt cache.`,
+			`A fold from a1 is not accepted yet: even up to a1 it would remove about ${a1?.tokens} tokens and leave about ${tail} after it, which are re-sent without the prompt cache.`,
 		]);
 
 		const empty = createLog();

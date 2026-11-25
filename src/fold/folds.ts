@@ -1,57 +1,58 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { estimateTokens, sessionEntryToContextMessages } from "../session/index.ts";
-import type { SessionEntry } from "../session/types.ts";
+import { estimateTokens, projectContextEntry } from "../session/index.ts";
+import type { ContextEditEntry, SessionEntry } from "../session/types.ts";
 import { foldMessage } from "./message.ts";
-import { type FoldRecord, readFoldRecord, readUnfoldTarget } from "./records.ts";
+import { FOLD_REMINDER_TYPE, type FoldRecord, readFoldRecord, readUnfoldTarget } from "./records.ts";
 
-/** A fold in force. `start` and `end` are inclusive indices into the branch it was resolved on. */
-export interface ActiveFold {
+/** An inclusive range of branch indices. */
+export interface IndexRange {
+	start: number;
+	end: number;
+}
+
+/** A fold in force. `start` and `end` are inclusive indices into the analysed branch. */
+export interface ActiveFold extends IndexRange {
 	/** The id of the fold entry, which is how the model names the fold. */
 	id: string;
 	record: FoldRecord;
-	start: number;
-	end: number;
 	/** Timestamp of the range's last entry, which the summary message carries. */
 	endTimestamp: string;
+	/** Estimated tokens of the summary message that stands in for the range. */
+	summaryTokens: number;
+	/** The folds this one replaced by containing them; an unfold brings them back. */
+	covered: readonly ActiveFold[];
 }
 
 /**
  * One unit the model can fold: an assistant message and the tool results it produced. Folding whole steps
- * keeps every tool call next to its result, which providers require. `start` and `end` are inclusive
- * branch indices; `id` is the assistant entry's id.
+ * keeps every tool call next to its result, which providers require. `start` and `end` are inclusive branch
+ * indices; `id` is the assistant entry's id.
  */
-export interface Step {
+export interface Step extends IndexRange {
 	id: string;
 	/** The id of the step's last entry: its last tool result, or the assistant entry itself. */
 	lastEntryId: string;
-	start: number;
-	end: number;
+	/** Estimated tokens the step contributes to the context, after context edits. */
 	tokens: number;
 	preview: string;
+	/** True when a context edit removed the assistant message from the context. */
+	hidden: boolean;
 }
 
-/** What folding knows about one branch (root to leaf). */
-export interface BranchFolds {
-	branch: readonly SessionEntry[];
-	/** Index of the first entry after the newest compaction; nothing before it can be folded. */
-	first: number;
-	/** Folds in force, sorted by start. */
-	folds: ActiveFold[];
-	/** Every step after the newest compaction, including folded ones and the newest. */
-	steps: Step[];
-	/** The steps the model may fold: not wholly inside a fold, and not the newest one. */
-	foldable: Step[];
-	/** Estimated tokens of each entry's model-visible messages; zero before `first`. */
-	tokens: number[];
-	/** The tool calls after the newest compaction that have a result, with the entry indices of both. */
-	exchanges: ToolExchange[];
+/** One accepted fold or unfold, with the folds in force right after it. */
+export interface FoldEvent {
+	index: number;
+	folds: readonly ActiveFold[];
 }
 
-/** A tool call and its result, located by the branch indices of their entries. */
-export interface ToolExchange {
-	toolCallId: string;
-	call: number;
-	result: number;
+/** How much work an analysis has done; the runtime and tests use it to check that work stays incremental. */
+export interface FoldAnalysisStats {
+	/** Token estimates computed (one per message estimated; cached estimates are not counted). */
+	estimates: number;
+	/** Full analyses of a branch from its root. */
+	rebuilds: number;
+	/** Entries processed in total, by rebuilds and by extensions. */
+	entriesProcessed: number;
 }
 
 const PREVIEW_TEXT_LENGTH = 70;
@@ -60,84 +61,38 @@ function messageRole(entry: SessionEntry): string | undefined {
 	return entry.type === "message" && typeof entry.message.role === "string" ? entry.message.role : undefined;
 }
 
-export function isUserEntry(entry: SessionEntry): boolean {
-	return messageRole(entry) === "user";
+/**
+ * Entries a fold keeps in place inside its range: the user's own messages, and system or tool-state updates,
+ * which must never be hidden behind a summary. Everything else in the range is replaced.
+ */
+export function keptByFold(entry: SessionEntry): boolean {
+	const role = messageRole(entry);
+	return role === "user" || role === "system";
 }
 
-function sumTokens(messages: readonly AgentMessage[]): number {
-	let total = 0;
-	for (const message of messages) total += estimateTokens(message);
-	return total;
-}
-
-function newestCompactionEnd(branch: readonly SessionEntry[]): number {
-	return branch.findLastIndex((entry) => entry.type === "compaction") + 1;
-}
-
-/** An inclusive range of branch indices. */
-export interface IndexRange {
-	start: number;
-	end: number;
+/** Entries after which the analysis must start over: they change the boundary or earlier contributions. */
+function restructures(entry: SessionEntry): boolean {
+	return entry.type === "compaction" || entry.type === "context_edit";
 }
 
 export function contains(outer: IndexRange, inner: IndexRange): boolean {
 	return outer.start <= inner.start && inner.end <= outer.end;
 }
 
-export function overlaps(a: IndexRange, b: IndexRange): boolean {
-	return a.start <= b.end && b.start <= a.end;
-}
-
-/**
- * Replays the fold and unfold records after the newest compaction in order. `alsoUnfolded` names one more
- * fold to treat as taken back, which is how an unfold is previewed before it is recorded.
- */
-function resolveFolds(
-	branch: readonly SessionEntry[],
-	first: number,
-	exchanges: readonly ToolExchange[],
-	alsoUnfolded?: string,
-): ActiveFold[] {
-	const suffix = Array.from(branch.entries()).slice(first);
-	const positions = new Map<string, { index: number; timestamp: string }>();
-	const unfolded = new Set<string>(alsoUnfolded === undefined ? [] : [alsoUnfolded]);
-	for (const [index, entry] of suffix) {
-		positions.set(entry.id, { index, timestamp: entry.timestamp });
-		const target = readUnfoldTarget(entry);
-		if (target !== undefined) unfolded.add(target);
+/** Index of the first element whose `start` is at least `start`, in an array sorted by `start`. */
+function lowerBound(sorted: readonly IndexRange[], start: number): number {
+	let low = 0;
+	let high = sorted.length;
+	while (low < high) {
+		const middle = (low + high) >> 1;
+		if ((sorted[middle]?.start ?? 0) < start) low = middle + 1;
+		else high = middle;
 	}
-
-	let accepted: ActiveFold[] = [];
-	for (const [index, entry] of suffix) {
-		const record = unfolded.has(entry.id) ? undefined : readFoldRecord(entry);
-		if (record === undefined) continue;
-		const start = positions.get(record.firstEntryId);
-		const end = positions.get(record.lastEntryId);
-		// A fold covers what came before it, never itself or what follows.
-		if (start === undefined || end === undefined || start.index > end.index || end.index >= index) continue;
-		const candidate: ActiveFold = {
-			id: entry.id,
-			record,
-			start: start.index,
-			end: end.index,
-			endTimestamp: end.timestamp,
-		};
-		// A range that only partly overlaps another fold, or that would orphan half of a tool exchange, cannot
-		// be planned; a hand-edited file may still contain one, and the projection must not fail on it.
-		if (accepted.some((fold) => overlaps(fold, candidate) && !contains(candidate, fold))) continue;
-		if (separatedExchange(exchanges, candidate) !== undefined) continue;
-		accepted = accepted.filter((fold) => !contains(candidate, fold));
-		accepted.push(candidate);
-	}
-	return accepted.sort((a, b) => a.start - b.start);
+	return low;
 }
 
 function normalizeWhitespace(text: string): string {
 	return text.split(/\s+/).filter(Boolean).join(" ");
-}
-
-function clip(text: string, length: number): string {
-	return Array.from(text).slice(0, length).join("");
 }
 
 function stepPreview(messages: readonly AgentMessage[]): string {
@@ -150,143 +105,425 @@ function stepPreview(messages: readonly AgentMessage[]): string {
 			if (block.type === "text" && text === "") text = normalizeWhitespace(block.text);
 		}
 	}
-	return [tools.join(", "), clip(text, PREVIEW_TEXT_LENGTH)].filter(Boolean).join(" | ");
+	const clipped = Array.from(text).slice(0, PREVIEW_TEXT_LENGTH).join("");
+	return [tools.join(", "), clipped].filter(Boolean).join(" | ");
 }
 
-function collectSteps(
-	branch: readonly SessionEntry[],
-	first: number,
-	messages: readonly (readonly AgentMessage[])[],
-	tokens: readonly number[],
-): Step[] {
-	const steps: Step[] = [];
-	let open: Step | undefined;
-	for (const [index, entry] of Array.from(branch.entries()).slice(first)) {
+/**
+ * Folding's view of one branch (root to leaf): the steps, the folds in force, token totals and the reminder
+ * watermark. Fold and unfold records are replayed in order, each accepted only if it would have been legal at
+ * its position in history. The runtime keeps one instance per session and calls {@link FoldAnalysis.update}
+ * with the current branch: appended entries are processed in O(new entries); only a compaction, a context
+ * edit or a move to another branch starts the analysis over. Token estimates are cached per entry, so each is
+ * computed once.
+ */
+export class FoldAnalysis {
+	readonly stats: FoldAnalysisStats = { estimates: 0, rebuilds: 0, entriesProcessed: 0 };
+	private readonly estimateCache = new Map<string, number>();
+	private entries: readonly SessionEntry[] = [];
+	private boundary = 0;
+	private edits = new Map<string, ContextEditEntry>();
+	private positions = new Map<string, number>();
+	private tokens: number[] = [];
+	private rawPrefix: number[] = [0];
+	private removablePrefix: number[] = [0];
+	private allSteps: Step[] = [];
+	private stepAtStart = new Map<number, Step>();
+	private stepAtEnd = new Map<number, Step>();
+	private newestOpen = false;
+	private openSteps: Step[] = [];
+	private openIds = new Set<string>();
+	private mass = 0;
+	private visibleOpen = 0;
+	private calls = new Map<string, number>();
+	private crossings = new Map<number, string>();
+	private inForce: ActiveFold[] = [];
+	private foldEvents: FoldEvent[] = [];
+	private mark = 0;
+
+	/** Brings the analysis up to date with `branch` and returns it. */
+	update(branch: readonly SessionEntry[]): this {
+		const known = this.entries.length;
+		const lastKnown = this.entries[known - 1];
+		const continues = known > 0 && branch.length >= known && branch[known - 1]?.id === lastKnown?.id;
+		const appended = continues ? branch.slice(known) : [];
+		if (!continues || appended.some(restructures)) {
+			this.rebuild(branch);
+			return this;
+		}
+		this.entries = branch;
+		for (const [offset, entry] of appended.entries()) this.process(entry, known + offset);
+		return this;
+	}
+
+	/** The analysed branch, root to leaf. */
+	get branch(): readonly SessionEntry[] {
+		return this.entries;
+	}
+
+	/** Index of the first entry after the newest compaction; nothing before it can be folded. */
+	get first(): number {
+		return this.boundary;
+	}
+
+	/** Folds in force, sorted by start. */
+	get folds(): readonly ActiveFold[] {
+		return this.inForce;
+	}
+
+	/** Every step after the newest compaction, including folded ones and the newest. */
+	get steps(): readonly Step[] {
+		return this.allSteps;
+	}
+
+	/** The steps the model may fold, oldest first: finished, not inside a fold, not hidden by a context edit. */
+	get foldable(): Step[] {
+		return this.openSteps.filter((step) => !step.hidden);
+	}
+
+	/** Number of foldable steps. */
+	get foldableCount(): number {
+		return this.visibleOpen;
+	}
+
+	/** Estimated tokens of the foldable steps. */
+	get foldableMass(): number {
+		return this.mass;
+	}
+
+	/** The oldest foldable step. */
+	get firstFoldable(): Step | undefined {
+		return this.openSteps.find((step) => !step.hidden);
+	}
+
+	/** The newest foldable step. */
+	get lastFoldable(): Step | undefined {
+		return this.openSteps.findLast((step) => !step.hidden);
+	}
+
+	/**
+	 * The foldable mass at the last accepted reminder event: a standing reminder sets it to the mass foldable
+	 * when it was appended, an accepted unfold to the mass foldable right after it, an accepted fold resets it
+	 * to zero. Ignored records do not touch it.
+	 */
+	get watermark(): number {
+		return this.mark;
+	}
+
+	/** The accepted fold and unfold events, in order. */
+	get events(): readonly FoldEvent[] {
+		return this.foldEvents;
+	}
+
+	/** The branch index of entry `id`, if it is on the branch. */
+	indexOf(id: string): number | undefined {
+		return this.positions.get(id);
+	}
+
+	/** A step by the id of its assistant entry. */
+	step(id: string): Step | undefined {
+		const index = this.positions.get(id);
+		const step = index === undefined ? undefined : this.stepAtStart.get(index);
+		return step?.id === id ? step : undefined;
+	}
+
+	/** Whether `step` is foldable now. */
+	isFoldable(step: Step): boolean {
+		return this.openIds.has(step.id) && !step.hidden;
+	}
+
+	/** The fold in force whose entry id is `id`. */
+	fold(id: string): ActiveFold | undefined {
+		return this.inForce.find((fold) => fold.id === id);
+	}
+
+	/** The fold in force that contains `range`, if any. */
+	foldContaining(range: IndexRange): ActiveFold | undefined {
+		const candidate = this.inForce[lowerBound(this.inForce, range.start + 1) - 1];
+		return candidate && contains(candidate, range) ? candidate : undefined;
+	}
+
+	/** The fold in force with the greatest end before `index`. */
+	foldBefore(index: number): ActiveFold | undefined {
+		const candidate = this.inForce[lowerBound(this.inForce, index) - 1];
+		return candidate && candidate.end < index ? candidate : undefined;
+	}
+
+	/** Foldable steps and folds in force that start at or after `index`, sorted by start. */
+	unitsFrom(index: number): (Step | ActiveFold)[] {
+		const steps = this.openSteps.slice(lowerBound(this.openSteps, index)).filter((step) => !step.hidden);
+		const folds = this.inForce.slice(lowerBound(this.inForce, index));
+		return [...steps, ...folds].sort((a, b) => a.start - b.start);
+	}
+
+	/** The id of a tool call whose call and result lie on different sides of the cut before `index`. */
+	crossingAt(index: number): string | undefined {
+		return this.crossings.get(index);
+	}
+
+	/** Estimated tokens of the entries in the inclusive range, after context edits and before folds. */
+	rawTokens(start: number, end: number): number {
+		return (this.rawPrefix[end + 1] ?? 0) - (this.rawPrefix[start] ?? 0);
+	}
+
+	/** Estimated tokens, in the inclusive range, of entries a fold keeps in place. */
+	keptTokens(start: number, end: number): number {
+		const removable = (this.removablePrefix[end + 1] ?? 0) - (this.removablePrefix[start] ?? 0);
+		return this.rawTokens(start, end) - removable;
+	}
+
+	/**
+	 * Estimated tokens that the entries up to index `end` (inclusive) contribute to the context when `folds`
+	 * are in force: inside a fold only kept entries count, and a fold's summary counts once its range is
+	 * complete. Constant work per fold.
+	 */
+	contextUpTo(end: number, folds: readonly ActiveFold[] = this.inForce): number {
+		let total = this.rawTokens(0, end);
+		for (const fold of folds) {
+			if (fold.start > end) continue;
+			const last = Math.min(fold.end, end);
+			total -= this.rawTokens(fold.start, last) - this.keptTokens(fold.start, last);
+			if (fold.end <= end) total += fold.summaryTokens;
+		}
+		return total;
+	}
+
+	/** Estimated tokens the context holds from index `start` to the end of the branch, with the folds in force. */
+	contextFrom(start: number): number {
+		const last = this.entries.length - 1;
+		return this.contextUpTo(last) - this.contextUpTo(start - 1);
+	}
+
+	/** The folds that were in force for a request made just before index `index`. */
+	foldsBefore(index: number): readonly ActiveFold[] {
+		return this.foldEvents.findLast((event) => event.index < index)?.folds ?? [];
+	}
+
+	private rebuild(branch: readonly SessionEntry[]): void {
+		this.stats.rebuilds++;
+		this.entries = branch;
+		this.boundary = branch.findLastIndex((entry) => entry.type === "compaction") + 1;
+		this.edits = new Map();
+		for (const entry of branch.slice(this.boundary)) {
+			if (entry.type === "context_edit") this.edits.set(entry.targetId, entry);
+		}
+		this.positions = new Map();
+		this.tokens = [];
+		this.rawPrefix = [0];
+		this.removablePrefix = [0];
+		this.allSteps = [];
+		this.stepAtStart = new Map();
+		this.stepAtEnd = new Map();
+		this.newestOpen = false;
+		this.openSteps = [];
+		this.openIds = new Set();
+		this.mass = 0;
+		this.visibleOpen = 0;
+		this.calls = new Map();
+		this.crossings = new Map();
+		this.inForce = [];
+		this.foldEvents = [];
+		this.mark = 0;
+		for (const [index, entry] of branch.entries()) this.process(entry, index);
+	}
+
+	private estimate(entry: SessionEntry, messages: readonly AgentMessage[]): number {
+		const edit = this.edits.get(entry.id);
+		const key = edit ? `${entry.id}\u0000${edit.id}` : entry.id;
+		const cached = this.estimateCache.get(key);
+		if (cached !== undefined) return cached;
+		let total = 0;
+		for (const message of messages) {
+			this.stats.estimates++;
+			total += estimateTokens(message);
+		}
+		this.estimateCache.set(key, total);
+		return total;
+	}
+
+	private process(entry: SessionEntry, index: number): void {
+		this.stats.entriesProcessed++;
+		this.positions.set(entry.id, index);
+		const counted = index >= this.boundary;
+		const messages = counted ? projectContextEntry(entry, this.edits.get(entry.id)) : [];
+		const tokens = counted ? this.estimate(entry, messages) : 0;
+		this.tokens.push(tokens);
+		this.rawPrefix.push((this.rawPrefix.at(-1) ?? 0) + tokens);
+		this.removablePrefix.push((this.removablePrefix.at(-1) ?? 0) + (keptByFold(entry) ? 0 : tokens));
+		if (!counted) return;
+		this.trackSteps(entry, index, messages, tokens);
+		this.trackExchanges(messages, index);
+		const record = readFoldRecord(entry);
+		if (record) this.replayFold(entry, index, record);
+		const target = readUnfoldTarget(entry);
+		if (target !== undefined) this.replayUnfold(index, target);
+		if (entry.type === "custom_message" && entry.customType === FOLD_REMINDER_TYPE) this.mark = this.mass;
+	}
+
+	private trackSteps(entry: SessionEntry, index: number, messages: readonly AgentMessage[], tokens: number): void {
 		const role = messageRole(entry);
-		const entryTokens = tokens[index] ?? 0;
+		const newest = this.allSteps.at(-1);
 		if (role === "assistant") {
-			if (open) steps.push(open);
-			const preview = stepPreview(messages[index] ?? []);
-			open = { id: entry.id, lastEntryId: entry.id, start: index, end: index, tokens: entryTokens, preview };
+			// The step that was newest is finished now; nothing can have folded it yet.
+			if (newest) this.open(newest, this.openSteps.length);
+			const step: Step = {
+				id: entry.id,
+				lastEntryId: entry.id,
+				start: index,
+				end: index,
+				tokens,
+				preview: stepPreview(messages),
+				hidden: messages.length === 0,
+			};
+			this.allSteps.push(step);
+			this.stepAtStart.set(index, step);
+			this.stepAtEnd.set(index, step);
+			this.newestOpen = true;
 		} else if (role === "toolResult") {
-			if (open) {
-				open.lastEntryId = entry.id;
-				open.end = index;
-				open.tokens += entryTokens;
+			if (newest && this.newestOpen) {
+				this.stepAtEnd.delete(newest.end);
+				newest.end = index;
+				newest.lastEntryId = entry.id;
+				newest.tokens += tokens;
+				this.stepAtEnd.set(index, newest);
 			}
 		} else if (role !== undefined) {
 			// Anything else the model reads closes the step: a user message, a shell command the user ran.
-			if (open) steps.push(open);
-			open = undefined;
+			this.newestOpen = false;
 		}
 	}
-	if (open) steps.push(open);
-	return steps;
-}
 
-function collectExchanges(messages: readonly (readonly AgentMessage[])[]): ToolExchange[] {
-	const calls = new Map<string, number>();
-	const exchanges: ToolExchange[] = [];
-	for (const [index, entryMessages] of messages.entries()) {
-		for (const message of entryMessages) {
+	private trackExchanges(messages: readonly AgentMessage[], index: number): void {
+		for (const message of messages) {
 			if (message.role === "assistant") {
 				for (const block of message.content) {
-					if (block.type === "toolCall") calls.set(block.id, index);
+					if (block.type === "toolCall") this.calls.set(block.id, index);
 				}
 			}
-			const call = message.role === "toolResult" ? calls.get(message.toolCallId) : undefined;
-			if (message.role === "toolResult" && call !== undefined) {
-				exchanges.push({ toolCallId: message.toolCallId, call, result: index });
+			if (message.role !== "toolResult") continue;
+			const call = this.calls.get(message.toolCallId);
+			if (call === undefined) continue;
+			// Every cut between the call and its result would separate them.
+			for (let cut = call + 1; cut <= index; cut++) {
+				if (!this.crossings.has(cut)) this.crossings.set(cut, message.toolCallId);
 			}
 		}
 	}
-	return exchanges;
-}
 
-function inside(range: IndexRange, index: number): boolean {
-	return range.start <= index && index <= range.end;
-}
-
-/** The first tool exchange that `range` would cut in two, if any. */
-export function separatedExchange(exchanges: readonly ToolExchange[], range: IndexRange): ToolExchange | undefined {
-	return exchanges.find((exchange) => inside(range, exchange.call) !== inside(range, exchange.result));
-}
-
-/** Analyses `branch` (root to leaf). With `alsoUnfolded`, the result is as if that fold had been taken back. */
-export function analyzeBranch(branch: readonly SessionEntry[], alsoUnfolded?: string): BranchFolds {
-	const first = newestCompactionEnd(branch);
-	const messages = branch.map((entry, index) => (index < first ? [] : sessionEntryToContextMessages(entry)));
-	const tokens = messages.map(sumTokens);
-	const exchanges = collectExchanges(messages);
-	const folds = resolveFolds(branch, first, exchanges, alsoUnfolded);
-	const steps = collectSteps(branch, first, messages, tokens);
-	const foldable = steps.slice(0, -1).filter((step) => !folds.some((fold) => contains(fold, step)));
-	return { branch, first, folds, steps, foldable, tokens, exchanges };
-}
-
-/** The folds in force on `branch`, sorted by where they start. */
-export function activeFolds(branch: readonly SessionEntry[]): ActiveFold[] {
-	return analyzeBranch(branch).folds;
-}
-
-/** The steps the model may fold on `branch`, oldest first. */
-export function foldableSteps(branch: readonly SessionEntry[]): Step[] {
-	return analyzeBranch(branch).foldable;
-}
-
-/** Where the next fold has to begin: the oldest foldable step, or the fold right before it, which may be extended. */
-export interface FoldStart {
-	step: Step;
-	precedingFold: ActiveFold | undefined;
-}
-
-export function nextFoldStart(view: BranchFolds): FoldStart | undefined {
-	const step = view.foldable[0];
-	if (step === undefined) return undefined;
-	const preceding = view.folds.filter((fold) => fold.end < step.start).at(-1);
-	return { step, precedingFold: preceding };
-}
-
-/** Prefix sums of token estimates over a branch, so that pricing any range costs constant time. */
-export interface TokenLedger {
-	/** `raw[i]`: estimated tokens of the entries before index `i`, as written. */
-	raw: number[];
-	/**
-	 * `context[i]`: estimated tokens the entries before index `i` contribute to the model's context with the
-	 * folds in force. Inside a fold only kept user messages count, and the fold's summary message is counted
-	 * at the fold's last entry.
-	 */
-	context: number[];
-}
-
-function prefixSums(values: readonly number[]): number[] {
-	const sums = [0];
-	let total = 0;
-	for (const value of values) {
-		total += value;
-		sums.push(total);
+	private open(step: Step, at: number): void {
+		this.openSteps.splice(at, 0, step);
+		this.openIds.add(step.id);
+		if (step.hidden) return;
+		this.mass += step.tokens;
+		this.visibleOpen++;
 	}
-	return sums;
-}
 
-export function tokenLedger(view: BranchFolds): TokenLedger {
-	const contributions = view.tokens.slice();
-	for (const fold of view.folds) {
-		for (const [offset, entry] of view.branch.slice(fold.start, fold.end + 1).entries()) {
-			if (!isUserEntry(entry)) contributions[fold.start + offset] = 0;
+	private closeRange(range: IndexRange): void {
+		const from = lowerBound(this.openSteps, range.start);
+		let to = from;
+		while (to < this.openSteps.length && (this.openSteps[to]?.end ?? Number.POSITIVE_INFINITY) <= range.end) to++;
+		for (const step of this.openSteps.splice(from, to - from)) {
+			this.openIds.delete(step.id);
+			if (step.hidden) continue;
+			this.mass -= step.tokens;
+			this.visibleOpen--;
 		}
-		const summaryTokens = estimateTokens(foldMessage(fold.id, fold.record, fold.endTimestamp));
-		contributions[fold.end] = (contributions[fold.end] ?? 0) + summaryTokens;
 	}
-	return { raw: prefixSums(view.tokens), context: prefixSums(contributions) };
+
+	/** Whether `index` starts a unit that may begin a fold: an unfolded finished step or a fold in force. */
+	private unitStartsAt(index: number): boolean {
+		const step = this.stepAtStart.get(index);
+		if (step && this.openIds.has(step.id)) return true;
+		return this.inForce[lowerBound(this.inForce, index)]?.start === index;
+	}
+
+	private unitEndsAt(index: number): boolean {
+		const step = this.stepAtEnd.get(index);
+		if (step && this.openIds.has(step.id)) return true;
+		return this.inForce[lowerBound(this.inForce, index + 1) - 1]?.end === index;
+	}
+
+	/**
+	 * Applies a saved fold only if it would have been legal when it was recorded: a non-blank summary, a range
+	 * of whole finished steps and folds before the record (so never the step that was newest then), and no
+	 * tool call cut off from its result. Anything else in a hand-edited file is ignored.
+	 */
+	private replayFold(entry: SessionEntry, index: number, record: FoldRecord): void {
+		const start = this.positions.get(record.firstEntryId);
+		const end = this.positions.get(record.lastEntryId);
+		if (record.summary.trim() === "" || start === undefined || end === undefined) return;
+		if (start < this.boundary || start > end || end >= index) return;
+		if (!this.unitStartsAt(start) || !this.unitEndsAt(end)) return;
+		if (this.crossings.has(start) || this.crossings.has(end + 1)) return;
+		const endEntry = this.entries[end];
+		if (endEntry === undefined) return;
+		const from = lowerBound(this.inForce, start);
+		let to = from;
+		while (to < this.inForce.length && (this.inForce[to]?.end ?? Number.POSITIVE_INFINITY) <= end) to++;
+		const covered = this.inForce.slice(from, to);
+		const fold: ActiveFold = {
+			id: entry.id,
+			record,
+			start,
+			end,
+			endTimestamp: endEntry.timestamp,
+			summaryTokens: this.summaryTokens(entry.id, record, endEntry.timestamp),
+			covered,
+		};
+		this.closeRange(fold);
+		this.inForce.splice(from, to - from, fold);
+		this.mark = 0;
+		this.foldEvents.push({ index, folds: this.inForce.slice() });
+	}
+
+	private replayUnfold(index: number, foldId: string): void {
+		const position = this.inForce.findIndex((fold) => fold.id === foldId);
+		const fold = this.inForce[position];
+		if (fold === undefined) return;
+		this.inForce.splice(position, 1, ...fold.covered);
+		const restored = this.allSteps.slice(
+			lowerBound(this.allSteps, fold.start),
+			lowerBound(this.allSteps, fold.end + 1),
+		);
+		let at = lowerBound(this.openSteps, fold.start);
+		for (const step of restored) {
+			if (fold.covered.some((inner) => contains(inner, step))) continue;
+			this.open(step, at);
+			at++;
+		}
+		this.mark = this.mass;
+		this.foldEvents.push({ index, folds: this.inForce.slice() });
+	}
+
+	private summaryTokens(foldId: string, record: FoldRecord, endTimestamp: string): number {
+		const key = `fold\u0000${foldId}`;
+		const cached = this.estimateCache.get(key);
+		if (cached !== undefined) return cached;
+		this.stats.estimates++;
+		const tokens = estimateTokens(foldMessage(foldId, record, endTimestamp));
+		this.estimateCache.set(key, tokens);
+		return tokens;
+	}
 }
 
-/** Estimated tokens of the entries in the inclusive index range, as written. */
-export function rawTokens(ledger: TokenLedger, start: number, end: number): number {
-	return (ledger.raw[end + 1] ?? 0) - (ledger.raw[start] ?? 0);
+/** A fresh analysis of `branch`, for one-off callers. */
+export function analyzeFolds(branch: readonly SessionEntry[]): FoldAnalysis {
+	return new FoldAnalysis().update(branch);
 }
 
-/** Estimated tokens the context holds from index `start` to the end of the branch. */
-export function contextTokensFrom(ledger: TokenLedger, start: number): number {
-	return (ledger.context.at(-1) ?? 0) - (ledger.context[start] ?? 0);
+/** Either a branch (root to leaf) or an analysis of one; every query accepts both. */
+export type FoldInput = readonly SessionEntry[] | FoldAnalysis;
+
+export function toAnalysis(input: FoldInput): FoldAnalysis {
+	return input instanceof FoldAnalysis ? input : analyzeFolds(input);
+}
+
+/** The folds in force, sorted by where they start. */
+export function activeFolds(input: FoldInput): readonly ActiveFold[] {
+	return toAnalysis(input).folds;
+}
+
+/** The steps the model may fold, oldest first. */
+export function foldableSteps(input: FoldInput): Step[] {
+	return toAnalysis(input).foldable;
 }

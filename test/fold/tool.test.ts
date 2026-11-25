@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	type ContextFoldHost,
 	createContextFoldToolDefinition,
+	FoldAnalysis,
 	type FoldEntryAppend,
 	foldReplacements,
 } from "../../src/fold/index.ts";
@@ -13,16 +14,17 @@ interface TestHost extends ContextFoldHost {
 
 /** A host over an in-memory log that serializes appends like the session runtime does. */
 function createHost(log: Log, write: () => Promise<void> = async () => {}): TestHost {
+	const analysis = new FoldAnalysis();
 	let queue: Promise<unknown> = Promise.resolve();
 	let next = 1;
 	const host: TestHost = {
 		decisions: 0,
-		branch: () => branchOf(log),
+		analysis: () => analysis.update(branchOf(log)),
 		contextFill: () => ({ tokens: 1234, contextWindow: 200_000 }),
-		appendAtomically<T extends FoldEntryAppend>(decide: (branch: ReturnType<typeof branchOf>) => T) {
+		appendAtomically<T extends FoldEntryAppend>(decide: (current: FoldAnalysis) => T) {
 			const run = queue.then(async () => {
 				host.decisions++;
-				const appended = decide(branchOf(log));
+				const appended = decide(analysis.update(branchOf(log)));
 				await write();
 				const entryId = addCustom(log, `e${next++}`, appended.customType, appended.data);
 				return { entryId, appended };
@@ -41,7 +43,7 @@ function scenario(): Log {
 	addMessage(log, "u1", user("find the bug"));
 	addStep(log, "a1", `${BIG} needle`);
 	addStep(log, "a2", BIG);
-	addStep(log, "a3", "small");
+	addStep(log, "a3", "x".repeat(2000));
 	addStep(log, "now", "in flight");
 	return log;
 }

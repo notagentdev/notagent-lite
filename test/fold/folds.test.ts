@@ -116,8 +116,15 @@ describe("folds in force", () => {
 	it("resolves a recorded fold to its branch indices", () => {
 		const log = logWithSteps(3);
 		addFold(log, "f1", record("a1", "r-a2"));
-		expect(activeFolds(branchOf(log))).toEqual([
-			{ id: "f1", record: record("a1", "r-a2"), start: 1, end: 4, endTimestamp: "2026-01-01T00:00:04.000Z" },
+		expect(activeFolds(branchOf(log))).toMatchObject([
+			{
+				id: "f1",
+				record: record("a1", "r-a2"),
+				start: 1,
+				end: 4,
+				endTimestamp: "2026-01-01T00:00:04.000Z",
+				covered: [],
+			},
 		]);
 	});
 
@@ -183,10 +190,27 @@ describe("folds in force", () => {
 		expect(activeFolds(branchOf(log)).map((fold) => fold.id)).toEqual(["f1"]);
 	});
 
-	it("honours an unfold wherever it stands in the suffix", () => {
+	it("ignores an unfold recorded before the fold it names", () => {
 		const log = logWithSteps(3);
 		addUnfold(log, "x1", "f1");
 		addFold(log, "f1", record("a1", "r-a1"));
+		expect(activeFolds(branchOf(log)).map((fold) => fold.id)).toEqual(["f1"]);
+	});
+
+	it("ignores saved folds over the newest step or with blank summaries", () => {
+		const log = logWithSteps(3);
+		addFold(log, "f1", { ...record("a1", "r-a1"), summary: " \n " });
+		addFold(log, "f2", record("a3", "r-a3"));
+		addFold(log, "f3", record("a1", "r-a3"));
+		expect(activeFolds(branchOf(log))).toEqual([]);
+		expect(project(log).filter((message) => message.role === "custom")).toEqual([]);
+	});
+
+	it("ignores a saved fold whose range does not start and end on whole steps", () => {
+		const log = logWithSteps(4);
+		addFold(log, "f1", record("r-a1", "r-a2"));
+		addFold(log, "f2", record("u1", "r-a2"));
+		addFold(log, "f3", record("a1", "a2"));
 		expect(activeFolds(branchOf(log))).toEqual([]);
 	});
 
