@@ -7,11 +7,17 @@
 	"bin": {
 		"bpi": "dist/cli.js"
 	},
-	"files": ["dist", "README.md", "LICENSE"],
+	"files": [
+		"dist",
+		"README.md",
+		"LICENSE"
+	],
 	"engines": {
 		"node": ">=22.19.0"
 	},
-	"workspaces": ["packages/*"],
+	"workspaces": [
+		"packages/*"
+	],
 	"scripts": {
 		"dev": "node src/cli.ts",
 		"build": "npm run build --workspace @better-pi/tui && tsc -p tsconfig.build.json",
