@@ -144,7 +144,8 @@ export class Generation {
 			if (this.acceptActions) this.events.emit({ type: "queue_changed", change });
 		});
 		this.inventory = new ToolCatalog(this.extensions, session.getCwd(), dependencies.shell, {
-			active: options.activeTools ?? this.settings.getDefaultTools(),
+			active: options.activeTools,
+			defaultTools: (defaults) => this.settings.getDefaultTools(defaults),
 			tools: options.customTools,
 			builtInOptions: options.toolOptions,
 			wrapTool: (tool) => this.toolWork.wrap(tool),

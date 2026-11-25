@@ -54,6 +54,19 @@ it("merges BOM and commented files recursively and keeps runtime overrides above
 	expect(manager.getProjectSettings().defaultProvider).toBe("project");
 });
 
+it("resolves a defaultTools list of only modifiers against the caller's default tools", () => {
+	const modifiers = SettingsManager.inMemory({ defaultTools: ["+codemode", "-edit"] });
+	expect(modifiers.getDefaultTools()).toEqual(["read", "bash", "write", "codemode"]);
+	expect(modifiers.getDefaultTools(["read", "powershell", "edit", "context_fold"])).toEqual([
+		"read",
+		"powershell",
+		"context_fold",
+		"codemode",
+	]);
+	const plain = SettingsManager.inMemory({ defaultTools: ["read", "+grep"] });
+	expect(plain.getDefaultTools(["bash", "context_fold"])).toEqual(["read", "grep"]);
+});
+
 it("retains independent concurrent top-level and nested changes from two instances", async () => {
 	await writeFile(
 		global,

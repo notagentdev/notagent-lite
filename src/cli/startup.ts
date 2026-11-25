@@ -369,10 +369,11 @@ export async function selectedTools(args: Args, dependencies: SessionDependencie
 				definition.defaultActive !== false && [undefined, "direct", "model-only"].includes(definition.exposure),
 		)
 		.map(({ definition }) => definition.name);
+	const builtInDefaults = [...getDefaultToolNames(dependencies.shell), "context_fold"];
 	const defaults = [
 		...(args.noTools || args.noBuiltinTools
 			? []
-			: (dependencies.settings.getDefaultTools() ?? [...getDefaultToolNames(dependencies.shell), "context_fold"])),
+			: (dependencies.settings.getDefaultTools(builtInDefaults) ?? builtInDefaults)),
 		...(args.noTools ? [] : extensionDefaults),
 	];
 	const available = [...new Set([...builtIns, "context_fold", ...extensions.map(({ definition }) => definition.name)])];

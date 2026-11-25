@@ -78,6 +78,8 @@ export class ToolCatalog {
 		backend: ShellRunner,
 		options: {
 			active?: string[];
+			/** The `defaultTools` setting resolved against the default tools; undefined keeps them. */
+			defaultTools?: (defaults: readonly string[]) => string[] | undefined;
 			tools?: readonly ToolDefinition[];
 			fold: ToolDefinition;
 			folding: boolean;
@@ -95,7 +97,8 @@ export class ToolCatalog {
 		this.fold = builtIn(options.fold);
 		this.folding = options.folding;
 		this.custom = (options.tools ?? []).map(builtIn);
-		this.requested = new Set(options.active ?? [...getDefaultToolNames(backend), options.fold.name]);
+		const defaults = [...getDefaultToolNames(backend), options.fold.name];
+		this.requested = new Set(options.active ?? options.defaultTools?.(defaults) ?? defaults);
 		this.refresh();
 		this.initialActive = this.requestedTools;
 	}

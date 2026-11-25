@@ -570,8 +570,11 @@ export interface SettingsManager {
 
 	getEnabledModels(): string[] | undefined;
 
-	/** The resolved `defaultTools` selection, or undefined when no settings layer sets it. */
-	getDefaultTools(): string[] | undefined;
+	/**
+	 * The resolved `defaultTools` selection, or undefined when no settings layer sets it. A list of only
+	 * `+name`/`-name` entries modifies `defaults`: the session's own default tools, or pi's four when omitted.
+	 */
+	getDefaultTools(defaults?: readonly string[]): string[] | undefined;
 
 	setEnabledModels(patterns: string[] | undefined): void;
 

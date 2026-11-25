@@ -50,9 +50,10 @@ function isToolModifier(entry: unknown): boolean {
 	return typeof entry === "string" && (entry.startsWith("+") || entry.startsWith("-"));
 }
 
-function resolveTools(entries: string[], base?: string[]): string[] {
+/** Plain names replace `defaults`; then `+name` adds and `-name` removes a tool, in list order. */
+function resolveTools(entries: string[], defaults: readonly string[]): string[] {
 	const plain = entries.filter((entry) => !isToolModifier(entry));
-	const tools = new Set(base ?? (plain.length || !entries.length ? plain : DEFAULT_TOOL_NAMES));
+	const tools = new Set(plain.length || !entries.length ? plain : defaults);
 	for (const entry of entries) {
 		const name = entry.slice(1);
 		if (entry.startsWith("+") && name) tools.add(name);
@@ -626,10 +627,10 @@ export class SettingsManager implements SettingsManagerContract {
 		return typeof lines === "number" && Number.isFinite(lines) ? Math.max(1, Math.min(100, Math.floor(lines))) : "auto";
 	}
 
-	getDefaultTools(): string[] | undefined {
+	getDefaultTools(defaults: readonly string[] = DEFAULT_TOOL_NAMES): string[] | undefined {
 		const tools = this.settings.defaultTools;
 		if (tools === undefined) return undefined;
-		return resolveTools(Array.isArray(tools) ? tools.filter((tool) => typeof tool === "string") : []);
+		return resolveTools(Array.isArray(tools) ? tools.filter((tool) => typeof tool === "string") : [], defaults);
 	}
 
 	getTreeFilterMode(): NonNullable<Settings["treeFilterMode"]> {
