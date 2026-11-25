@@ -9,6 +9,7 @@ import { resetCapabilitiesCache, setCapabilities } from "../src/terminal-image.t
 import type { Component, TUI } from "../src/tui.ts";
 import { TuiMainScreen } from "../src/tui-main-screen.ts";
 import { defaultMarkdownTheme } from "./test-themes.ts";
+import { visibleWidth } from "../src/utils.ts";
 import { VirtualTerminal } from "./virtual-terminal.ts";
 
 // Force full color in CI so ANSI assertions are deterministic
@@ -2099,4 +2100,12 @@ bar`,
 			assert.strictEqual(partial.render(80).length, complete.render(80).length);
 		});
 	});
+});
+
+
+it("fits padded Markdown and wide graphemes into a one-column viewport", () => {
+	const markdown = new Markdown("x界y", 3, 1, defaultMarkdownTheme);
+	const rows = markdown.render(1);
+	assert.ok(rows.every((line) => visibleWidth(line) === 1));
+	assert.deepEqual(rows.map((line) => line.trim()), ["", "x", "�", "y", ""]);
 });

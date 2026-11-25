@@ -19,6 +19,7 @@ import {
 } from "./layout.ts";
 import { getLayoutNode } from "./layout-node.ts";
 import type { Terminal } from "./terminal.ts";
+import { replayTerminalLines, writeTerminalChunks } from "./terminal-output.ts";
 import {
 	deleteAllKittyImages,
 	deleteAllKittyPlacements,
@@ -420,16 +421,13 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			const documentLines = this.resolveFakeCursors(this.render(width)).map((line) =>
 				line.replace(OSC133_ZONE_PREFIX, ""),
 			);
-			this.lastDocument = this.applyLineResets(documentLines.map((line) => line.replaceAll(CURSOR_MARKER, ""))).map(
-				(line) => (isImageLine(line) || visibleWidth(line) <= width ? line : sliceByColumn(line, 0, width, true)),
-			);
-			let buffer = `${BEGIN_SYNCHRONIZED_OUTPUT}${EXIT_ALT_SCREEN}${DISABLE_AUTOWRAP}`;
-			for (let row = 0; row < this.lastDocument.length; row++) {
-				if (row > 0) buffer += "\r\n";
-				buffer += `\r\x1b[2K${this.lastDocument[row] ?? ""}`;
-			}
-			buffer += `\x1b[0m${ENABLE_AUTOWRAP}\r\n\x1b[?25h${END_SYNCHRONIZED_OUTPUT}`;
-			this.terminal.write(buffer);
+			const replay = this.applyLineResets(documentLines.map((line) => line.replaceAll(CURSOR_MARKER, "")), width);
+			this.lastDocument = replay;
+			writeTerminalChunks(this.terminal, (function* () {
+				yield `${BEGIN_SYNCHRONIZED_OUTPUT}${EXIT_ALT_SCREEN}${DISABLE_AUTOWRAP}`;
+				yield* replayTerminalLines(replay);
+				yield `\x1b[0m${ENABLE_AUTOWRAP}\r\n\x1b[?25h${END_SYNCHRONIZED_OUTPUT}`;
+			})());
 		}
 		if (this.savedCapabilities) {
 			setCapabilities(this.savedCapabilities);
@@ -1724,10 +1722,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		screen = this.compositeFlashes(screen, width, height);
 
 		const cursorPos = this.extractCursorPosition(screen, height);
-		screen = this.applyLineResets(screen).map((line) => {
-			if (isImageLine(line) || visibleWidth(line) <= width) return line;
-			return sliceByColumn(line, 0, width, true);
-		});
+		screen = this.applyLineResets(screen, width);
 
 		const fullRedraw =
 			this.previousScreen.length === 0 || this.previousScreenWidth !== width || this.previousScreenHeight !== height;
@@ -1755,21 +1750,21 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 				? this.prepareKittyScreen(screen)
 				: { lines: screen, evictedImageDeletion: "" };
 
-		let buffer = BEGIN_SYNCHRONIZED_OUTPUT;
+		const output = [BEGIN_SYNCHRONIZED_OUTPUT];
 		if (fullRedraw) {
 			this.fullRedrawCount += 1;
 			if (this.imageProtocol === "kitty" && hadUploadedKittyImages) {
 				// Kitty frees image data without placements on ED 2, which would break placement-only reuse.
 				// Every row is cleared with EL 2 below, so keep the uploads and skip the screen clear.
-				buffer += deleteAllKittyPlacements();
+				output.push(deleteAllKittyPlacements());
 			} else {
-				buffer += `${this.deleteKittyImages()}\x1b[2J`;
+				output.push(`${this.deleteKittyImages()}\x1b[2J`);
 			}
 		} else if (imagesNeedRedraw) {
-			if (this.imageProtocol === "iterm2") buffer += "\x1b[2J";
-			else if (this.imageProtocol === "kitty") buffer += deleteAllKittyPlacements();
+			if (this.imageProtocol === "iterm2") output.push("\x1b[2J");
+			else if (this.imageProtocol === "kitty") output.push(deleteAllKittyPlacements());
 		}
-		buffer += preparedKittyScreen.evictedImageDeletion;
+		output.push(preparedKittyScreen.evictedImageDeletion);
 
 		// Some terminals store Kitty images in the cells they cover (WezTerm, xterm.js's image addon in Orca),
 		// so clearing or writing a covered row erases that part of the image. Draw placements after every clear
@@ -1779,33 +1774,33 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		if (drawKittyImagesLast) {
 			for (let row = 0; row < height; row++) {
 				if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
-				buffer += `\x1b[${row + 1};1H\x1b[2K`;
+				output.push(`\x1b[${row + 1};1H\x1b[2K`);
 			}
 			for (let row = 0; row < height; row++) {
 				if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
 				if (isImageLine(preparedKittyScreen.lines[row] ?? "")) continue;
-				buffer += `\x1b[${row + 1};1H${preparedKittyScreen.lines[row] ?? ""}`;
+				output.push(`\x1b[${row + 1};1H`, preparedKittyScreen.lines[row] ?? "");
 			}
 			for (let row = 0; row < height; row++) {
 				if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
 				if (!isImageLine(preparedKittyScreen.lines[row] ?? "")) continue;
-				buffer += `\x1b[${row + 1};1H${preparedKittyScreen.lines[row] ?? ""}`;
+				output.push(`\x1b[${row + 1};1H`, preparedKittyScreen.lines[row] ?? "");
 			}
 		} else {
 			for (let row = 0; row < height; row++) {
 				if (!fullRedraw && !imagesNeedRedraw && screen[row] === this.previousScreen[row]) continue;
-				buffer += `\x1b[${row + 1};1H\x1b[2K${preparedKittyScreen.lines[row] ?? ""}`;
+				output.push(`\x1b[${row + 1};1H\x1b[2K`, preparedKittyScreen.lines[row] ?? "");
 			}
 		}
 
 		if (cursorPos) {
-			buffer += `\x1b[${cursorPos.row + 1};${Math.min(width, cursorPos.col) + 1}H`;
-			buffer += this.getShowHardwareCursor() ? "\x1b[?25h" : "\x1b[?25l";
+			output.push(`\x1b[${cursorPos.row + 1};${Math.min(width - 1, cursorPos.col) + 1}H`);
+			output.push(this.getShowHardwareCursor() ? "\x1b[?25h" : "\x1b[?25l");
 		} else {
-			buffer += "\x1b[?25l";
+			output.push("\x1b[?25l");
 		}
-		buffer += END_SYNCHRONIZED_OUTPUT;
-		this.terminal.write(buffer);
+		output.push(END_SYNCHRONIZED_OUTPUT);
+		writeTerminalChunks(this.terminal, output);
 
 		this.previousScreen = screen;
 		this.previousScreenWidth = width;

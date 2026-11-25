@@ -4119,25 +4119,35 @@ describe("Editor component", () => {
 			assert.strictEqual(submitted, pasteC + pasteB);
 		});
 
-		// Regression test for #11923
-		it("renumbers short paste markers without a size suffix", () => {
+		it("preserves typed and pasted marker literals even when their ids are active", () => {
 			const editor = new Editor(createTestTUI(), defaultEditorTheme);
-			let submitted = "";
-			editor.onSubmit = (t) => {
-				submitted = t;
-			};
+			const first = "A".repeat(1001) + "[paste #2]";
+			const second = "B".repeat(1001);
+			editor.handleInput(`\x1b[200~${first}\x1b[201~`);
+			editor.handleInput(`\x1b[200~${second}\x1b[201~`);
+			const literal = "[paste #1][paste #2 1001 chars]";
+			for (const ch of literal) editor.handleInput(ch);
 
-			const pasteA = bigPaste("alpha");
-			const pasteB = bigPaste("beta");
-			editor.handleInput(`\x1b[200~${pasteA}\x1b[201~`); // #1 = A
-			editor.handleInput(`\x1b[200~${pasteB}\x1b[201~`); // #2 = B
-			editor.handleInput("\x15"); // Ctrl+U clears the line, registry stays
-			for (const ch of "[paste #1][paste #2]") editor.handleInput(ch);
-			editor.handleInput("\x1b[D"); // left over marker #2
-			editor.handleInput("\x7f"); // delete marker #1, renumber #2 -> #1
-			assert.strictEqual(editor.getText(), "[paste #1]");
+			assert.equal(editor.getExpandedText(), first + second + literal);
+			editor.handleInput("\x7f");
+			assert.equal(editor.getExpandedText(), first + second + literal.slice(0, -1));
+			let submitted = "";
+			editor.onSubmit = (value) => { submitted = value; };
 			editor.handleInput("\r");
-			assert.strictEqual(submitted, pasteB);
+			assert.equal(submitted, first + second + literal.slice(0, -1));
+		});
+
+		it("moves paste spans across line splits and restores their identity on undo", () => {
+			const editor = new Editor(createTestTUI(), defaultEditorTheme);
+			const paste = "p".repeat(1001);
+			editor.handleInput(`\x1b[200~${paste}\x1b[201~`);
+			editor.handleInput("\x1b[D");
+			editor.insertTextAtCursor("[paste #1 1001 chars]\n");
+			assert.equal(editor.getExpandedText(), "[paste #1 1001 chars]\n" + paste);
+			editor.handleInput("\x7f");
+			assert.equal(editor.getExpandedText(), "[paste #1 1001 chars]" + paste);
+			editor.handleInput("\x1f");
+			assert.equal(editor.getExpandedText(), "[paste #1 1001 chars]\n" + paste);
 		});
 
 		it("undo after setText restores paste markers and registry", () => {
@@ -4513,4 +4523,38 @@ describe("Editor component", () => {
 			assert.strictEqual(submitted, pastedText);
 		});
 	});
+});
+
+
+it("fits the editor and end caret at one column, including unfit graphemes", () => {
+	const editor = new Editor(createTestTUI(), defaultEditorTheme, { paddingX: 3 });
+	editor.focused = true;
+	for (const text of ["x", "界", "x界z", "👩‍💻"]) {
+		editor.setText(text);
+		const rows = editor.render(1);
+		assert.ok(rows.every((line) => visibleWidth(line) === 1), rows.join("\n"));
+		assert.equal(editor.getText(), text);
+	}
+});
+
+it("evicts old undo groups when either the entry or byte budget is reached", () => {
+	const editor = new Editor(createTestTUI(), defaultEditorTheme);
+	for (let i = 0; i < 120; i++) editor.insertTextAtCursor("a");
+	for (let i = 0; i < 120; i++) editor.handleInput("\x1f");
+	assert.equal(editor.getText(), "a".repeat(20));
+
+	editor.setText("");
+	const paste = "a".repeat(1024 * 1024);
+	editor.handleInput(`\x1b[200~${paste}\x1b[201~`);
+	for (let i = 0; i < 6; i++) editor.insertTextAtCursor("b");
+	for (let i = 0; i < 6; i++) editor.handleInput("\x1f");
+	assert.equal(editor.getExpandedText(), paste + "bbb");
+});
+
+it("drops oversized direct bracketed paste input and handles the following key", () => {
+	const editor = new Editor(createTestTUI(), defaultEditorTheme);
+	editor.handleInput("\x1b[200~" + "x".repeat(8 * 1024 * 1024));
+	editor.handleInput("x\x1b[20");
+	editor.handleInput("1~a");
+	assert.equal(editor.getText(), "a");
 });

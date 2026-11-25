@@ -398,10 +398,22 @@ describe("StdinBuffer", () => {
 			assert.deepStrictEqual(emittedSequences, ["\x1b", "\x1b[27;1:3u"]);
 		});
 
-		it("should still emit ESC+ESC as a single sequence when not followed by a new escape", () => {
-			// \x1b\x1b alone (no following CSI) stays as-is — e.g. ctrl+alt+[
+		it("reassembles the Kitty Escape release at every chunk boundary", () => {
+			const sequence = "\x1b\x1b[27;1:3u";
+			for (let split = 1; split < sequence.length; split++) {
+				buffer.clear();
+				emittedSequences.length = 0;
+				processInput(sequence.slice(0, split));
+				processInput(sequence.slice(split));
+				assert.deepEqual(emittedSequences, ["\x1b", "\x1b[27;1:3u"], `split at ${split}`);
+			}
+		});
+
+		it("emits an ambiguous ESC pair as a legacy key after the Escape timeout", async () => {
 			processInput("\x1b\x1b");
-			assert.deepStrictEqual(emittedSequences, ["\x1b\x1b"]);
+			assert.deepEqual(emittedSequences, []);
+			await wait(25);
+			assert.deepEqual(emittedSequences, ["\x1b\x1b"]);
 		});
 
 		it("should handle plain characters mixed with Kitty sequences", () => {
@@ -667,4 +679,48 @@ describe("StdinBuffer", () => {
 			assert.deepStrictEqual(emittedSequences, []);
 		});
 	});
+});
+
+
+it("decodes fragmented UTF-8 Buffers across each byte boundary", () => {
+	const buffer = new StdinBuffer();
+	const data: string[] = [];
+	buffer.on("data", (sequence) => data.push(sequence));
+	const bytes = Buffer.from("é界🙂");
+	for (let split = 1; split < bytes.length; split++) {
+		buffer.clear();
+		data.length = 0;
+		buffer.process(bytes.subarray(0, split));
+		buffer.process(bytes.subarray(split));
+		assert.deepEqual(data, ["é", "界", "🙂"]);
+	}
+	buffer.destroy();
+});
+
+it("discards an oversized paste through its split delimiter and resumes keyboard input", () => {
+	const buffer = new StdinBuffer();
+	const input: string[] = [];
+	const pastes: string[] = [];
+	buffer.on("data", (sequence) => input.push(sequence));
+	buffer.on("paste", (paste) => pastes.push(paste));
+	buffer.process("\x1b[200~" + "界".repeat(3 * 1024 * 1024));
+	buffer.process("\x1b[20");
+	buffer.process("1~z\x1b[200~good\x1b[201~");
+	assert.deepEqual(input, ["z"]);
+	assert.deepEqual(pastes, ["good"]);
+	buffer.destroy();
+});
+
+it("discards oversized terminal replies and preserves input following BEL, split ST, or cancellation", () => {
+	for (const [start, tail] of [["\x1b]11;", ["\x07z"]], ["\x1bP>|", ["\x1b", "\\z"]], ["\x1b_Gi=12;", ["\x18z"]]] as const) {
+		const buffer = new StdinBuffer();
+		const input: string[] = [];
+		buffer.on("data", (sequence) => input.push(sequence));
+		buffer.process(start);
+		buffer.process("a".repeat(5000));
+		assert.ok(buffer.getBuffer().length < 4096);
+		for (const part of tail) buffer.process(part);
+		assert.deepEqual(input, ["z"]);
+		buffer.destroy();
+	}
 });

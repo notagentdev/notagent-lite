@@ -1,8 +1,9 @@
 import assert from "node:assert";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import type { Terminal as XtermTerminalType } from "@xterm/headless";
 import { Image } from "../src/components/image.ts";
 import { Input } from "../src/components/input.ts";
@@ -155,7 +156,15 @@ describe("TUI debug logging", () => {
 				tui.start();
 				await terminal.waitForRender();
 
-				assert.match(readFileSync(join(logDir, "pi-tui-debug.log"), "utf-8"), /fullRender: first render/);
+				const log = join(logDir, "pi-tui-debug.log");
+				const deadline = Date.now() + 1000;
+				let contents = "";
+				while (Date.now() < deadline) {
+					if (existsSync(log)) contents = readFileSync(log, "utf8");
+					if (contents.includes("fullRender: first render")) break;
+					await delay(5);
+				}
+				assert.match(contents, /fullRender: first render/);
 				tui.stop();
 			});
 		} finally {
@@ -262,89 +271,80 @@ describe("TUI OSC 133 markers", () => {
 });
 
 /** Set each environment variable to `value`, returning a function that restores the previous state. */
-function overrideEnv(names: readonly string[], value: string): () => void {
-	const previousValues = names.map((name) => [name, process.env[name]] as const);
-	for (const name of names) {
-		process.env[name] = value;
-	}
-	return () => {
-		for (const [name, previousValue] of previousValues) {
-			if (previousValue === undefined) delete process.env[name];
-			else process.env[name] = previousValue;
-		}
-	};
-}
-
-describe("TUI crash dump without configured log directory", () => {
-	it("writes the crash dump to the OS temp directory instead of a home-directory default", async () => {
-		// The TUI falls back to os.tmpdir() when no log directory is configured, so
-		// isolate the test by pointing the temp directory at a fresh directory rather
-		// than sharing the real one with concurrent test runs. os.tmpdir() reads
-		// TMPDIR on POSIX and TEMP/TMP on Windows, so override all three.
-		const crashDir = mkdtempSync(join(tmpdir(), "pi-tui-crash-"));
-		const crashLogPath = join(crashDir, "pi-tui-crash.log");
-		const restoreTmpdirEnv = overrideEnv(["TMPDIR", "TEMP", "TMP"], crashDir);
+describe("TUI regular screen row accounting", () => {
+	it("clips initial, changed and forced rows without shifting their neighbors and clamps the cursor", async () => {
+		const terminal = new LoggingVirtualTerminal(5, 4);
+		const tui = new TuiMainScreen(terminal, true);
+		const component = new TestComponent();
+		component.lines = [`123456${CURSOR_MARKER}`, "b"];
+		tui.addChild(component);
+		tui.start();
 		try {
-			const terminal = new VirtualTerminal(40, 10);
-			const tui: TUI = new TuiMainScreen(terminal);
-			const component = new TestComponent();
-			tui.addChild(component);
-			component.lines = ["ok"];
-			tui.start();
 			await terminal.waitForRender();
-
-			// Width overflow is detected in the differential render path
-			component.lines = ["ok", "x".repeat(60)];
-			assert.throws(
-				() => tui.renderNow(),
-				(error: unknown) => {
-					assert.ok(error instanceof Error);
-					assert.ok(error.message.includes(crashLogPath), `error message should reference ${crashLogPath}`);
-					return true;
-				},
-			);
-			assert.match(readFileSync(crashLogPath, "utf-8"), /Terminal width: 40/);
+			assert.deepEqual(terminal.getViewport(), ["12345", "b", "", ""]);
+			assert.match(terminal.getWrites(), /\x1b\[5G/);
+			assert.doesNotMatch(terminal.getWrites(), /\x1b\[[6-9]G/);
+			component.lines = ["short", "界界界"];
+			tui.renderNow();
+			assert.deepEqual(await terminal.flushAndGetViewport(), ["short", "界界", "", ""]);
+			component.lines = ["abcdef", "b"];
+			tui.renderNow(true);
+			assert.deepEqual(await terminal.flushAndGetViewport(), ["abcde", "b", "", ""]);
 		} finally {
-			restoreTmpdirEnv();
-			rmSync(crashDir, { recursive: true, force: true });
+			tui.stop();
 		}
 	});
 
-	// #10585: a full or unwritable temp dir must not replace the width error.
-	it("reports the width error when the crash dump cannot be written", async () => {
-		const crashDir = mkdtempSync(join(tmpdir(), "pi-tui-crash-"));
-		// A regular file where the log directory should be makes the dump fail to write.
-		const logDirectory = join(crashDir, "not-a-directory");
-		writeFileSync(logDirectory, "");
+	it("repositions between dirty runs and appends and clears rows without rewriting the middle", async () => {
+		const terminal = new LoggingVirtualTerminal(20, 6);
+		const tui = new TuiMainScreen(terminal);
+		const component = new TestComponent();
+		component.lines = ["old head", "keep first", "keep second", "old tail", ""];
+		tui.addChild(component);
+		tui.start();
 		try {
-			const terminal = new VirtualTerminal(40, 10);
-			let terminalStops = 0;
-			const stopTerminal = terminal.stop.bind(terminal);
-			terminal.stop = () => {
-				terminalStops++;
-				stopTerminal();
-			};
-			const tui: TUI = new TuiMainScreen(terminal, false, logDirectory);
-			const component = new TestComponent();
-			tui.addChild(component);
-			component.lines = ["ok"];
-			tui.start();
 			await terminal.waitForRender();
-
-			component.lines = ["ok", "x".repeat(60)];
-			assert.throws(
-				() => tui.renderNow(),
-				(error: unknown) => {
-					assert.ok(error instanceof Error);
-					assert.match(error.message, /exceeds terminal width/);
-					assert.match(error.message, /Could not write debug log to /);
-					return true;
-				},
-			);
-			// The terminal leaves raw mode before the error propagates.
-			assert.equal(terminalStops, 1);
+			terminal.clearWrites();
+			component.lines = ["new head", "keep first", "keep second", "new tail", "", "appended"];
+			tui.renderNow();
+			assert.deepEqual(await terminal.flushAndGetViewport(), component.lines);
+			assert.doesNotMatch(terminal.getWrites(), /keep first|keep second/);
+			component.lines = component.lines.slice(0, 4);
+			tui.renderNow();
+			assert.deepEqual(await terminal.flushAndGetViewport(), [...component.lines, "", ""]);
 		} finally {
-			rmSync(crashDir, { recursive: true, force: true });
+			tui.stop();
+		}
+	});
+
+	it("preserves the shell's pre-existing scrollback during height and width changes", async () => {
+		const terminal = new LoggingVirtualTerminal(5, 4);
+		terminal.write("prior\r\nshell\r\nfill1\r\nfill2\r\nfill3\r\n");
+		await terminal.flush();
+		assert.deepEqual(terminal.getScrollBuffer().slice(0, 2), ["prior", "shell"]);
+		assert.ok(!terminal.getViewport().some((line) => line === "prior" || line === "shell"));
+		const tui = new TuiMainScreen(terminal);
+		const component = new TestComponent();
+		component.lines = ["app-0", "app-1", "app-2", "app-3", "app-4"];
+		tui.addChild(component);
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			terminal.clearWrites();
+			for (const [width, height] of [[5, 5], [7, 5], [7, 6], [7, 4], [5, 4]]) {
+				terminal.resize(width, height);
+				tui.renderNow();
+				await terminal.flush();
+				assert.deepEqual(terminal.getScrollBuffer().slice(0, 2), ["prior", "shell"]);
+				assert.deepEqual(terminal.getViewport().slice(-Math.min(height, component.lines.length)),
+					component.lines.slice(-height));
+			}
+			assert.doesNotMatch(terminal.getWrites(), /\x1b\[3J/);
+			component.lines = [...component.lines, "app-5"];
+			tui.renderNow();
+			assert.deepEqual(await terminal.flushAndGetViewport(), ["app-2", "app-3", "app-4", "app-5"]);
+		} finally {
+			tui.stop();
 		}
 	});
 });

@@ -11,6 +11,7 @@ import {
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 } from "../tui.ts";
+import { BRACKETED_PASTE_START, PasteBuffer } from "../paste-buffer.ts";
 import { UndoStack } from "../undo-stack.ts";
 import {
 	autocompleteBoundaryRegex,
@@ -28,76 +29,17 @@ import { SelectList, type SelectListLayoutOptions, type SelectListTheme } from "
 const graphemeSegmenter = getGraphemeSegmenter();
 const wordSegmenter = getWordSegmenter();
 
-/** Regex matching paste markers like `[paste #1 +123 lines]` or `[paste #2 1234 chars]`. */
-const PASTE_MARKER_REGEX = /\[paste #(\d+)( (\+\d+ lines|\d+ chars))?\]/g;
-
-/** Non-global version for single-segment testing. */
-const PASTE_MARKER_SINGLE = /^\[paste #(\d+)( (\+\d+ lines|\d+ chars))?\]$/;
-
-/** Check if a segment is a paste marker (i.e. was merged by segmentWithMarkers). */
-function isPasteMarker(segment: string): boolean {
-	return segment.length >= 10 && PASTE_MARKER_SINGLE.test(segment);
+interface PasteSpan {
+	line: number;
+	start: number;
+	end: number;
+	id: number;
+	label: string;
+	content: string;
 }
 
-/**
- * A segmenter that wraps Intl.Segmenter and merges graphemes that fall
- * within paste markers into single atomic segments.  This makes cursor
- * movement, deletion, word-wrap, etc. treat paste markers as single units.
- *
- * Only markers whose numeric ID exists in `validIds` are merged.
- */
-function segmentWithMarkers(
-	text: string,
-	baseSegmenter: Intl.Segmenter,
-	validIds: Set<number>,
-): Iterable<Intl.SegmentData> {
-	// Fast path: no paste markers in the text or no valid IDs.
-	if (validIds.size === 0 || !text.includes("[paste #")) {
-		return baseSegmenter.segment(text);
-	}
-
-	// Find all marker spans with valid IDs.
-	const markers: Array<{ start: number; end: number }> = [];
-	for (const m of text.matchAll(PASTE_MARKER_REGEX)) {
-		const id = Number.parseInt(m[1]!, 10);
-		if (!validIds.has(id)) continue;
-		markers.push({ start: m.index, end: m.index + m[0].length });
-	}
-	if (markers.length === 0) {
-		return baseSegmenter.segment(text);
-	}
-
-	// Build merged segment list.
-	const baseSegments = baseSegmenter.segment(text);
-	const result: Intl.SegmentData[] = [];
-	let markerIdx = 0;
-
-	for (const seg of baseSegments) {
-		// Skip past markers that are entirely before this segment.
-		while (markerIdx < markers.length && markers[markerIdx]!.end <= seg.index) {
-			markerIdx++;
-		}
-
-		const marker = markerIdx < markers.length ? markers[markerIdx]! : null;
-
-		if (marker && seg.index >= marker.start && seg.index < marker.end) {
-			// This segment falls inside a marker.
-			// If this is the first segment of the marker, emit a merged segment.
-			if (seg.index === marker.start) {
-				const markerText = text.slice(marker.start, marker.end);
-				result.push({
-					segment: markerText,
-					index: marker.start,
-					input: text,
-				});
-			}
-			// Otherwise skip (already merged into the first segment).
-		} else {
-			result.push(seg);
-		}
-	}
-
-	return result;
+function pasteLabel(paste: Pick<PasteSpan, "id" | "label">): string {
+	return `[paste #${paste.id} ${paste.label}]`;
 }
 
 /**
@@ -147,7 +89,7 @@ export function wordWrapLine(line: string, maxWidth: number, preSegmented?: Intl
 		const grapheme = seg.segment;
 		const gWidth = visibleWidth(grapheme);
 		const charIndex = seg.index;
-		const isWs = !isPasteMarker(grapheme) && isWhitespaceChar(grapheme);
+		const isWs = !seg.isWordLike && isWhitespaceChar(grapheme);
 
 		// Overflow check before advancing.
 		if (currentWidth + gWidth > maxWidth) {
@@ -176,7 +118,13 @@ export function wordWrapLine(line: string, maxWidth: number, preSegmented?: Intl
 
 			// The segment remains logically atomic for cursor
 			// movement / editing — the split is purely visual for word-wrap layout.
-			const subChunks = wordWrapLine(grapheme, maxWidth);
+			const graphemes = [...graphemeSegmenter.segment(grapheme)];
+			if (graphemes.length === 1) {
+				// Keep source offsets for editing. Rendering substitutes one cell for this grapheme.
+				currentWidth = maxWidth;
+				continue;
+			}
+			const subChunks = wordWrapLine(grapheme, maxWidth, graphemes);
 			for (let j = 0; j < subChunks.length - 1; j++) {
 				const sc = subChunks[j]!;
 				chunks.push({ text: sc.text, startIndex: charIndex + sc.startIndex, endIndex: charIndex + sc.endIndex });
@@ -196,12 +144,12 @@ export function wordWrapLine(line: string, maxWidth: number, preSegmented?: Intl
 		// or at a boundary where either side is CJK (CJK allows breaking
 		// between any adjacent characters).
 		const next = segments[i + 1];
-		if (isWs && next && (isPasteMarker(next.segment) || !isWhitespaceChar(next.segment))) {
+		if (isWs && next && (next.isWordLike || !isWhitespaceChar(next.segment))) {
 			wrapOppIndex = next.index;
 			wrapOppWidth = currentWidth;
-		} else if (!isWs && next && !isWhitespaceChar(next.segment)) {
-			const isCjk = !isPasteMarker(grapheme) && cjkBreakRegex.test(grapheme);
-			const nextIsCjk = !isPasteMarker(next.segment) && cjkBreakRegex.test(next.segment);
+		} else if (!isWs && next && (next.isWordLike || !isWhitespaceChar(next.segment))) {
+			const isCjk = !seg.isWordLike && cjkBreakRegex.test(grapheme);
+			const nextIsCjk = !next.isWordLike && cjkBreakRegex.test(next.segment);
 			if (isCjk || nextIsCjk) {
 				wrapOppIndex = next.index;
 				wrapOppWidth = currentWidth;
@@ -218,15 +166,9 @@ export function wordWrapLine(line: string, maxWidth: number, preSegmented?: Intl
 // Kitty CSI-u sequences for printable keys, including optional shifted/base codepoints.
 interface EditorState {
 	lines: string[];
+	pastes: PasteSpan[];
 	cursorLine: number;
 	cursorCol: number;
-}
-
-/** Undo snapshot: editor text state plus the paste registry. */
-interface EditorSnapshot {
-	state: EditorState;
-	pastes: Map<number, string>;
-	pasteCounter: number;
 }
 
 interface LayoutLine {
@@ -297,6 +239,7 @@ function createScrollBorder(direction: "↑" | "↓", hiddenLineCount: number, w
 export class Editor implements Component, Focusable {
 	private state: EditorState = {
 		lines: [""],
+		pastes: [],
 		cursorLine: 0,
 		cursorCol: 0,
 	};
@@ -340,12 +283,10 @@ export class Editor implements Component, Focusable {
 	private autocompleteRequestId: number = 0;
 
 	// Paste tracking for large pastes
-	private pastes: Map<number, string> = new Map();
 	private pasteCounter: number = 0;
 
 	// Bracketed paste mode buffering
-	private pasteBuffer: string = "";
-	private isInPaste: boolean = false;
+	private paste: PasteBuffer | undefined;
 
 	// Prompt history for up/down navigation
 	private history: string[] = [];
@@ -370,7 +311,10 @@ export class Editor implements Component, Focusable {
 	private snappedFromCursorCol: number | null = null;
 
 	// Undo support
-	private undoStack = new UndoStack<EditorSnapshot>();
+	private undoStack = new UndoStack<{ state: EditorState; pasteCounter: number }>(({ state }) => {
+		const lines = state.lines.reduce((size, line) => size + 24 + line.length * 2, 0);
+		return state.pastes.reduce((size, paste) => size + 96 + (paste.label.length + paste.content.length) * 2, lines + 64);
+	});
 
 	public onSubmit?: (text: string) => void;
 	public onChange?: (text: string) => void;
@@ -386,14 +330,94 @@ export class Editor implements Component, Focusable {
 		this.autocompleteMaxVisible = Number.isFinite(maxVisible) ? Math.max(3, Math.min(20, Math.floor(maxVisible))) : 5;
 	}
 
-	/** Set of currently valid paste IDs, for marker-aware segmentation. */
-	private validPasteIds(): Set<number> {
-		return new Set(this.pastes.keys());
+	private *segment(
+		text: string, mode: "word" | "grapheme", line: number, offset = 0,
+	): Iterable<Intl.SegmentData> {
+		const segmenter = mode === "word" ? wordSegmenter : graphemeSegmenter;
+		let from = 0;
+		for (const paste of this.state.pastes) {
+			if (paste.line < line) continue;
+			if (paste.line > line) break;
+			const start = paste.start - offset;
+			const end = paste.end - offset;
+			if (start < 0 || end > text.length) continue;
+			for (const segment of segmenter.segment(text.slice(from, start))) {
+				yield { ...segment, index: from + segment.index, input: text };
+			}
+			yield { segment: text.slice(start, end), index: start, input: text, isWordLike: true };
+			from = end;
+		}
+		if (from === 0) {
+			yield* segmenter.segment(text);
+		} else {
+			for (const segment of segmenter.segment(text.slice(from))) {
+				yield { ...segment, index: from + segment.index, input: text };
+			}
+		}
 	}
 
-	/** Segment text with paste-marker awareness, only merging markers with valid IDs. */
-	private segment(text: string, mode: "word" | "grapheme"): Iterable<Intl.SegmentData> {
-		return segmentWithMarkers(text, mode === "word" ? wordSegmenter : graphemeSegmenter, this.validPasteIds());
+	private replaceRange(startLine: number, start: number, endLine: number, end: number, text = "",
+		paste?: Pick<PasteSpan, "id" | "label" | "content">): void {
+		const first = this.state.lines[startLine] ?? "";
+		const last = this.state.lines[endLine] ?? "";
+		const inserted = text.split("\n");
+		const lineDelta = inserted.length - 1 - (endLine - startLine);
+		const lastLine = startLine + inserted.length - 1;
+		const lastColumn = (inserted[inserted.length - 1]?.length ?? 0) + (inserted.length === 1 ? start : 0);
+		const spans: PasteSpan[] = [];
+		for (const span of this.state.pastes) {
+			if (span.line < startLine || (span.line === startLine && span.end <= start)) spans.push(span);
+			else if (span.line > endLine) spans.push({ ...span, line: span.line + lineDelta });
+			else if (span.line === endLine && span.start >= end) {
+				const shift = lastColumn - end;
+				spans.push({ ...span, line: lastLine, start: span.start + shift, end: span.end + shift });
+			}
+		}
+		if (paste) {
+			const index = spans.findIndex((span) => span.line > startLine || (span.line === startLine && span.start >= start));
+			spans.splice(index === -1 ? spans.length : index, 0, { ...paste, line: startLine, start, end: start + text.length });
+		}
+		this.state.pastes = spans;
+		const replacement = first.slice(0, start) + text + last.slice(end);
+		if (inserted.length === 1 && startLine === endLine) {
+			this.state.lines[startLine] = replacement;
+		} else {
+			this.state.lines = this.state.lines.slice(0, startLine).concat(replacement.split("\n"), this.state.lines.slice(endLine + 1));
+		}
+	}
+
+	private applyCompletionResult(
+		result: { lines: string[]; cursorLine: number; cursorCol: number },
+		prefix: string,
+	): void {
+		const cursorLine = this.state.cursorLine;
+		const cursorCol = this.state.cursorCol;
+		// Providers return plain strings. Only carry spans in unchanged prefix and suffix text.
+		const rowDelta = result.lines.length - this.state.lines.length;
+		const suffixRow = cursorLine + rowDelta;
+		this.state.pastes = this.state.pastes.flatMap((span) => {
+			const before = this.state.lines[span.line] ?? "";
+			const after = result.lines[span.line] ?? "";
+			if (span.line < cursorLine) return span.line < result.cursorLine && before === after ? [span] : [];
+			if (span.line > cursorLine) {
+				const line = span.line + rowDelta;
+				return line > result.cursorLine && before === result.lines[line] ? [{ ...span, line }] : [];
+			}
+			if (span.end <= cursorCol - prefix.length && cursorLine <= result.cursorLine &&
+				before.slice(0, span.end) === after.slice(0, span.end)) return [span];
+
+			const suffix = result.lines[suffixRow] ?? "";
+			const shift = suffix.length - before.length;
+			if (span.start >= cursorCol && suffixRow >= result.cursorLine &&
+				(suffixRow !== result.cursorLine || span.start + shift >= result.cursorCol) &&
+				before.slice(span.start) === suffix.slice(span.start + shift)) {
+				return [{ ...span, line: suffixRow, start: span.start + shift, end: span.end + shift }];
+			}
+			return [];
+		});
+		this.state.lines = result.lines;
+		this.state.cursorLine = result.cursorLine;
+		this.setCursorCol(result.cursorCol);
 	}
 
 	getPaddingX(): number {
@@ -499,7 +523,8 @@ export class Editor implements Component, Focusable {
 	/** Internal setText that doesn't reset history state - used by navigateHistory */
 	private setTextInternal(text: string, cursorPlacement: "start" | "end" = "end"): void {
 		const lines = text.split("\n");
-		this.state.lines = lines.length === 0 ? [""] : lines;
+		this.state.lines = lines;
+		this.state.pastes = [];
 		this.state.cursorLine = cursorPlacement === "start" ? 0 : this.state.lines.length - 1;
 		this.setCursorCol(cursorPlacement === "start" ? 0 : this.state.lines[this.state.cursorLine]?.length || 0);
 		// Reset scroll - render() will adjust to show cursor
@@ -576,14 +601,20 @@ export class Editor implements Component, Focusable {
 		const emitCursorMarker = this.focused;
 
 		for (const layoutLine of visibleLines) {
-			let displayText = layoutLine.text;
-			let lineVisibleWidth = visibleWidth(layoutLine.text);
+			const unfit = visibleWidth(layoutLine.text) > layoutWidth;
+			let displayText = unfit ? "�" : layoutLine.text;
+			let lineVisibleWidth = visibleWidth(displayText);
 			let cursorInPadding = false;
 
 			// Add cursor if this line has it
 			if (layoutLine.hasCursor && layoutLine.cursorPos !== undefined) {
-				const before = displayText.slice(0, layoutLine.cursorPos);
-				const after = displayText.slice(layoutLine.cursorPos);
+				let cursorPos = unfit && layoutLine.cursorPos > 0 ? displayText.length : layoutLine.cursorPos;
+				if (cursorPos === displayText.length && lineVisibleWidth >= contentWidth && paddingX === 0) {
+					// At one column the end caret has to use the occupied cell.
+					cursorPos = [...graphemeSegmenter.segment(displayText)].at(-1)?.index ?? 0;
+				}
+				const before = displayText.slice(0, cursorPos);
+				const after = displayText.slice(cursorPos);
 
 				// Hardware cursor marker (zero-width, emitted before fake cursor for IME positioning)
 				const marker = emitCursorMarker ? CURSOR_MARKER : "";
@@ -591,8 +622,8 @@ export class Editor implements Component, Focusable {
 				if (after.length > 0) {
 					// Cursor is on a character (grapheme) - replace it with highlighted version
 					// Get the first grapheme from 'after'
-					const afterGraphemes = [...this.segment(after, "grapheme")];
-					const firstGrapheme = afterGraphemes[0]?.segment || "";
+					const firstGrapheme = this.segment(after, "grapheme", this.state.cursorLine, this.state.cursorCol)
+						[Symbol.iterator]().next().value?.segment ?? "";
 					const restAfter = after.slice(firstGrapheme.length);
 					const cursor = renderFakeCursor(firstGrapheme);
 					displayText = before + marker + cursor + restAfter;
@@ -677,7 +708,7 @@ export class Editor implements Component, Focusable {
 		let visibleColumn = 0;
 		let targetIndex = chunk.length;
 		let lastGraphemeIndex = 0;
-		for (const grapheme of this.segment(chunk, "grapheme")) {
+		for (const grapheme of this.segment(chunk, "grapheme", visualLine.logicalLine, visualLine.startCol)) {
 			const nextColumn = visibleColumn + visibleWidth(grapheme.segment);
 			lastGraphemeIndex = grapheme.index;
 			if (targetColumn < nextColumn) {
@@ -723,28 +754,19 @@ export class Editor implements Component, Focusable {
 			this.jumpMode = null;
 		}
 
-		// Handle bracketed paste mode
-		if (data.includes("\x1b[200~")) {
-			this.isInPaste = true;
-			this.pasteBuffer = "";
-			data = data.replace("\x1b[200~", "");
+		if (!this.paste) {
+			const start = data.indexOf(BRACKETED_PASTE_START);
+			if (start !== -1) {
+				this.paste = new PasteBuffer();
+				data = data.slice(0, start) + data.slice(start + BRACKETED_PASTE_START.length);
+			}
 		}
-
-		if (this.isInPaste) {
-			this.pasteBuffer += data;
-			const endIndex = this.pasteBuffer.indexOf("\x1b[201~");
-			if (endIndex !== -1) {
-				const pasteContent = this.pasteBuffer.substring(0, endIndex);
-				if (pasteContent.length > 0) {
-					this.handlePaste(pasteContent);
-				}
-				this.isInPaste = false;
-				const remaining = this.pasteBuffer.substring(endIndex + 6);
-				this.pasteBuffer = "";
-				if (remaining.length > 0) {
-					this.handleInput(remaining);
-				}
-				return;
+		if (this.paste) {
+			const result = this.paste.push(data);
+			if (result) {
+				this.paste = undefined;
+				if (result.content) this.handlePaste(result.content);
+				if (result.remaining) this.handleInput(result.remaining);
 			}
 			return;
 		}
@@ -783,15 +805,13 @@ export class Editor implements Component, Focusable {
 					this.pushUndoSnapshot();
 					this.lastAction = null;
 					const result = this.autocompleteProvider.applyCompletion(
-						this.state.lines,
+						this.state.lines.slice(),
 						this.state.cursorLine,
 						this.state.cursorCol,
 						selected,
 						this.autocompletePrefix,
 					);
-					this.state.lines = result.lines;
-					this.state.cursorLine = result.cursorLine;
-					this.setCursorCol(result.cursorCol);
+					this.applyCompletionResult(result, this.autocompletePrefix);
 					this.cancelAutocomplete();
 					if (this.onChange) this.onChange(this.getText());
 				}
@@ -810,15 +830,13 @@ export class Editor implements Component, Focusable {
 					this.pushUndoSnapshot();
 					this.lastAction = null;
 					const result = this.autocompleteProvider.applyCompletion(
-						this.state.lines,
+						this.state.lines.slice(),
 						this.state.cursorLine,
 						this.state.cursorCol,
 						selected,
 						this.autocompletePrefix,
 					);
-					this.state.lines = result.lines;
-					this.state.cursorLine = result.cursorLine;
-					this.setCursorCol(result.cursorCol);
+					this.applyCompletionResult(result, this.autocompletePrefix);
 
 					if (submitsCommand) {
 						this.cancelAutocomplete();
@@ -1047,7 +1065,7 @@ export class Editor implements Component, Focusable {
 				}
 			} else {
 				// Line needs wrapping - use word-aware wrapping
-				const chunks = wordWrapLine(line, contentWidth, [...this.segment(line, "grapheme")]);
+				const chunks = wordWrapLine(line, contentWidth, [...this.segment(line, "grapheme", i)]);
 
 				for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) {
 					const chunk = chunks[chunkIndex];
@@ -1104,21 +1122,17 @@ export class Editor implements Component, Focusable {
 		return this.state.lines.join("\n");
 	}
 
-	private expandPasteMarkers(text: string): string {
-		let result = text;
-		for (const [pasteId, pasteContent] of this.pastes) {
-			const markerRegex = new RegExp(`\\[paste #${pasteId}( (\\+\\d+ lines|\\d+ chars))?\\]`, "g");
-			result = result.replace(markerRegex, () => pasteContent);
-		}
-		return result;
-	}
-
-	/**
-	 * Get text with paste markers expanded to their actual content.
-	 * Use this when you need the full content (e.g., for external editor).
-	 */
 	getExpandedText(): string {
-		return this.expandPasteMarkers(this.state.lines.join("\n"));
+		let index = 0;
+		return this.state.lines.map((line, row) => {
+			const parts: string[] = [];
+			let start = 0;
+			for (let span = this.state.pastes[index]; span?.line === row; span = this.state.pastes[++index]) {
+				parts.push(line.slice(start, span.start), span.content);
+				start = span.end;
+			}
+			return parts.length ? parts.join("") + line.slice(start) : line;
+		}).join("\n");
 	}
 
 	getLines(): string[] {
@@ -1135,10 +1149,9 @@ export class Editor implements Component, Focusable {
 		this.exitHistoryBrowsing();
 		const normalized = this.normalizeText(text);
 		// Push undo snapshot if content differs (makes programmatic changes undoable)
-		if (this.getText() !== normalized) {
+		if (this.state.pastes.length > 0 || this.getText() !== normalized) {
 			this.pushUndoSnapshot();
 		}
-		this.pastes.clear();
 		this.pasteCounter = 0;
 		this.setTextInternal(normalized);
 	}
@@ -1171,47 +1184,15 @@ export class Editor implements Component, Focusable {
 	 * Does not push undo snapshots or trigger autocomplete - caller is responsible.
 	 * Normalizes line endings and calls onChange once at the end.
 	 */
-	private insertTextAtCursorInternal(text: string): void {
+	private insertTextAtCursorInternal(text: string, paste?: Pick<PasteSpan, "id" | "label" | "content">): void {
 		if (!text) return;
-
-		// Normalize line endings and tabs
 		const normalized = this.normalizeText(text);
-		const insertedLines = normalized.split("\n");
-
-		const currentLine = this.state.lines[this.state.cursorLine] || "";
-		const beforeCursor = currentLine.slice(0, this.state.cursorCol);
-		const afterCursor = currentLine.slice(this.state.cursorCol);
-
-		if (insertedLines.length === 1) {
-			// Single line - insert at cursor position
-			this.state.lines[this.state.cursorLine] = beforeCursor + normalized + afterCursor;
-			this.setCursorCol(this.state.cursorCol + normalized.length);
-		} else {
-			// Multi-line insertion
-			this.state.lines = [
-				// All lines before current line
-				...this.state.lines.slice(0, this.state.cursorLine),
-
-				// The first inserted line merged with text before cursor
-				beforeCursor + insertedLines[0],
-
-				// All middle inserted lines
-				...insertedLines.slice(1, -1),
-
-				// The last inserted line with text after cursor
-				insertedLines[insertedLines.length - 1] + afterCursor,
-
-				// All lines after current line
-				...this.state.lines.slice(this.state.cursorLine + 1),
-			];
-
-			this.state.cursorLine += insertedLines.length - 1;
-			this.setCursorCol((insertedLines[insertedLines.length - 1] || "").length);
-		}
-
-		if (this.onChange) {
-			this.onChange(this.getText());
-		}
+		const inserted = normalized.split("\n");
+		const { cursorLine, cursorCol } = this.state;
+		this.replaceRange(cursorLine, cursorCol, cursorLine, cursorCol, normalized, paste);
+		this.state.cursorLine += inserted.length - 1;
+		this.setCursorCol(inserted.length === 1 ? cursorCol + normalized.length : (inserted.at(-1)?.length ?? 0));
+		if (this.onChange) this.onChange(this.getText());
 	}
 
 	// All the editor methods from before...
@@ -1230,12 +1211,8 @@ export class Editor implements Component, Focusable {
 			this.lastAction = "type-word";
 		}
 
-		const line = this.state.lines[this.state.cursorLine] || "";
-
-		const before = line.slice(0, this.state.cursorCol);
-		const after = line.slice(this.state.cursorCol);
-
-		this.state.lines[this.state.cursorLine] = before + char + after;
+		const { cursorLine, cursorCol } = this.state;
+		this.replaceRange(cursorLine, cursorCol, cursorLine, cursorCol, char);
 		this.setCursorCol(this.state.cursorCol + char.length);
 
 		if (this.onChange) {
@@ -1318,27 +1295,14 @@ export class Editor implements Component, Focusable {
 		// Check if this is a large paste (> 10 lines or > 1000 characters)
 		const totalChars = filteredText.length;
 		if (pastedLines.length > 10 || totalChars > 1000) {
-			// Store the paste and insert a marker
-			this.pasteCounter++;
-			const pasteId = this.pasteCounter;
-			this.pastes.set(pasteId, filteredText);
-
-			// Insert marker like "[paste #1 +123 lines]" or "[paste #1 1234 chars]"
-			const marker =
-				pastedLines.length > 10
-					? `[paste #${pasteId} +${pastedLines.length} lines]`
-					: `[paste #${pasteId} ${totalChars} chars]`;
-			this.insertTextAtCursorInternal(marker);
+			const paste = {
+				id: ++this.pasteCounter,
+				label: pastedLines.length > 10 ? `+${pastedLines.length} lines` : `${totalChars} chars`,
+				content: filteredText,
+			};
+			this.insertTextAtCursorInternal(pasteLabel(paste), paste);
 			return;
 		}
-
-		if (pastedLines.length === 1) {
-			// Single line - insert atomically (do not trigger autocomplete during paste)
-			this.insertTextAtCursorInternal(filteredText);
-			return;
-		}
-
-		// Multi-line paste - use direct state manipulation
 		this.insertTextAtCursorInternal(filteredText);
 	}
 
@@ -1349,22 +1313,63 @@ export class Editor implements Component, Focusable {
 
 		this.pushUndoSnapshot();
 
-		const currentLine = this.state.lines[this.state.cursorLine] || "";
+		this.insertTextAtCursorInternal("\n");
+	}
 
-		const before = currentLine.slice(0, this.state.cursorCol);
-		const after = currentLine.slice(this.state.cursorCol);
+	private deleteNewline(line: number): void {
+		const col = this.state.lines[line]?.length ?? 0;
+		this.replaceRange(line, col, line + 1, 0);
+		this.state.cursorLine = line;
+		this.setCursorCol(col);
+	}
 
-		// Split current line
-		this.state.lines[this.state.cursorLine] = before;
-		this.state.lines.splice(this.state.cursorLine + 1, 0, after);
-
-		// Move cursor to start of new line
-		this.state.cursorLine++;
-		this.setCursorCol(0);
-
-		if (this.onChange) {
-			this.onChange(this.getText());
+	private renumberPastesAfter(id: number): void {
+		this.pasteCounter--;
+		let row = -1;
+		let shift = 0;
+		for (const span of this.state.pastes) {
+			if (span.line !== row) {
+				row = span.line;
+				shift = 0;
+			}
+			span.start += shift;
+			span.end += shift;
+			if (span.id <= id) continue;
+			const line = this.state.lines[row] ?? "";
+			span.id--;
+			const label = pasteLabel(span);
+			const delta = label.length - (span.end - span.start);
+			this.state.lines[row] = line.slice(0, span.start) + label + line.slice(span.end);
+			if (this.state.cursorLine === row && this.state.cursorCol >= span.end) this.setCursorCol(this.state.cursorCol + delta);
+			span.end += delta;
+			shift += delta;
 		}
+	}
+
+	private expandRange(line: number, start: number, end: number): string {
+		const text = this.state.lines[line] ?? "";
+		let expanded = "";
+		for (const span of this.state.pastes) {
+			if (span.line !== line || span.start < start || span.end > end) continue;
+			expanded += text.slice(start, span.start) + span.content;
+			start = span.end;
+		}
+		return expanded + text.slice(start, end);
+	}
+
+	private wordNavigationOptions(offset: number) {
+		const atomic = new Set<string>();
+		return {
+			segment: (text: string) => {
+				for (const span of this.state.pastes) {
+					if (span.line === this.state.cursorLine && span.start >= offset && span.end <= offset + text.length) {
+						atomic.add(text.slice(span.start - offset, span.end - offset));
+					}
+				}
+				return this.segment(text, "word", this.state.cursorLine, offset);
+			},
+			isAtomicSegment: (segment: string) => atomic.has(segment),
+		};
 	}
 
 	private shouldSubmitOnBackslashEnter(data: string, kb: ReturnType<typeof getKeybindings>): boolean {
@@ -1380,10 +1385,9 @@ export class Editor implements Component, Focusable {
 
 	private submitValue(): void {
 		this.cancelAutocomplete();
-		const result = this.expandPasteMarkers(this.state.lines.join("\n")).trim();
+		const result = this.getExpandedText().trim();
 
-		this.state = { lines: [""], cursorLine: 0, cursorCol: 0 };
-		this.pastes.clear();
+		this.state = { lines: [""], pastes: [], cursorLine: 0, cursorCol: 0 };
 		this.pasteCounter = 0;
 		this.exitHistoryBrowsing();
 		this.scrollOffset = 0;
@@ -1401,60 +1405,17 @@ export class Editor implements Component, Focusable {
 		if (this.state.cursorCol > 0) {
 			this.pushUndoSnapshot();
 
-			// Delete grapheme before cursor (handles emojis, combining characters, etc.)
-			let line = this.state.lines[this.state.cursorLine] || "";
-			const beforeCursor = line.slice(0, this.state.cursorCol);
-
-			// Find the last grapheme in the text before cursor
-			const graphemes = [...this.segment(beforeCursor, "grapheme")];
-			const lastGrapheme = graphemes[graphemes.length - 1];
-			const graphemeLength = lastGrapheme ? lastGrapheme.segment.length : 1;
-			const isPastedSegmented = PASTE_MARKER_SINGLE.exec(lastGrapheme.segment);
-
-			if (isPastedSegmented) {
-				// This contains the id part e.g 4 from [paste #4 +123 lines]
-				const targetId = Number(isPastedSegmented[1]);
-				this.pastes.delete(targetId);
-				this.pasteCounter--;
-
-				// Shift registry entries down in ascending id order, independent
-				// of marker order in the text ([paste #3] becomes [paste #2] when
-				// [paste #1] is removed).
-				const higherIds = [...this.pastes.keys()].filter((id) => id > targetId).sort((a, b) => a - b);
-				for (const id of higherIds) {
-					this.pastes.set(id - 1, this.pastes.get(id)!);
-					this.pastes.delete(id);
-				}
-
-				// Renumber markers with ids greater than the removed one.
-				this.state.lines = this.state.lines.map((line) =>
-					line.replace(PASTE_MARKER_REGEX, (fullMatch, idGroup, suffixGroup) => {
-						const x = Number(idGroup);
-						if (x <= targetId) return fullMatch;
-						return `[paste #${x - 1}${suffixGroup ?? ""}]`;
-					}),
-				);
-			}
-
-			line = this.state.lines[this.state.cursorLine] || "";
-
-			const before = line.slice(0, this.state.cursorCol - graphemeLength);
-			const after = line.slice(this.state.cursorCol);
-
-			this.state.lines[this.state.cursorLine] = before + after;
-			this.setCursorCol(this.state.cursorCol - graphemeLength);
+			const { cursorLine, cursorCol } = this.state;
+			const before = (this.state.lines[cursorLine] ?? "").slice(0, cursorCol);
+			const last = [...this.segment(before, "grapheme", cursorLine)].at(-1);
+			const start = last?.index ?? cursorCol - 1;
+			const paste = this.state.pastes.find((span) => span.line === cursorLine && span.end === cursorCol);
+			this.replaceRange(cursorLine, start, cursorLine, cursorCol);
+			this.setCursorCol(start);
+			if (paste) this.renumberPastesAfter(paste.id);
 		} else if (this.state.cursorLine > 0) {
 			this.pushUndoSnapshot();
-
-			// Merge with previous line
-			const currentLine = this.state.lines[this.state.cursorLine] || "";
-			const previousLine = this.state.lines[this.state.cursorLine - 1] || "";
-
-			this.state.lines[this.state.cursorLine - 1] = previousLine + currentLine;
-			this.state.lines.splice(this.state.cursorLine, 1);
-
-			this.state.cursorLine--;
-			this.setCursorCol(previousLine.length);
+			this.deleteNewline(this.state.cursorLine - 1);
 		}
 
 		if (this.onChange) {
@@ -1484,7 +1445,8 @@ export class Editor implements Component, Focusable {
 	 * Use this for all non-vertical cursor movements to reset sticky column behavior.
 	 */
 	private setCursorCol(col: number): void {
-		this.state.cursorCol = col;
+		const span = this.state.pastes.find((paste) => paste.line === this.state.cursorLine && paste.start < col && col < paste.end);
+		this.state.cursorCol = span?.start ?? col;
 		this.preferredVisualCol = null;
 		this.snappedFromCursorCol = null;
 	}
@@ -1535,7 +1497,7 @@ export class Editor implements Component, Focusable {
 		// Snap cursor to atomic segment boundary (e.g. paste markers)
 		// so the cursor never lands in the middle of a multi-grapheme unit.
 		// Single-grapheme segments don't need snapping.
-		const segments = [...this.segment(logicalLine, "grapheme")];
+		const segments = [...this.segment(logicalLine, "grapheme", this.state.cursorLine)];
 		for (const seg of segments) {
 			if (seg.index > this.state.cursorCol) break;
 			if (seg.segment.length <= 1) continue;
@@ -1648,12 +1610,12 @@ export class Editor implements Component, Focusable {
 			this.pushUndoSnapshot();
 
 			// Calculate text to be deleted and save to kill ring (backward deletion = prepend)
-			const deletedText = currentLine.slice(0, this.state.cursorCol);
+			const deletedText = this.expandRange(this.state.cursorLine, 0, this.state.cursorCol);
 			this.killRing.push(deletedText, { prepend: true, accumulate: this.lastAction === "kill" });
 			this.lastAction = "kill";
 
 			// Delete from start of line up to cursor
-			this.state.lines[this.state.cursorLine] = currentLine.slice(this.state.cursorCol);
+			this.replaceRange(this.state.cursorLine, 0, this.state.cursorLine, this.state.cursorCol);
 			this.setCursorCol(0);
 		} else if (this.state.cursorLine > 0) {
 			this.pushUndoSnapshot();
@@ -1662,11 +1624,7 @@ export class Editor implements Component, Focusable {
 			this.killRing.push("\n", { prepend: true, accumulate: this.lastAction === "kill" });
 			this.lastAction = "kill";
 
-			const previousLine = this.state.lines[this.state.cursorLine - 1] || "";
-			this.state.lines[this.state.cursorLine - 1] = previousLine + currentLine;
-			this.state.lines.splice(this.state.cursorLine, 1);
-			this.state.cursorLine--;
-			this.setCursorCol(previousLine.length);
+			this.deleteNewline(this.state.cursorLine - 1);
 		}
 
 		if (this.onChange) {
@@ -1683,12 +1641,12 @@ export class Editor implements Component, Focusable {
 			this.pushUndoSnapshot();
 
 			// Calculate text to be deleted and save to kill ring (forward deletion = append)
-			const deletedText = currentLine.slice(this.state.cursorCol);
+			const deletedText = this.expandRange(this.state.cursorLine, this.state.cursorCol, currentLine.length);
 			this.killRing.push(deletedText, { prepend: false, accumulate: this.lastAction === "kill" });
 			this.lastAction = "kill";
 
 			// Delete from cursor to end of line
-			this.state.lines[this.state.cursorLine] = currentLine.slice(0, this.state.cursorCol);
+			this.replaceRange(this.state.cursorLine, this.state.cursorCol, this.state.cursorLine, currentLine.length);
 		} else if (this.state.cursorLine < this.state.lines.length - 1) {
 			this.pushUndoSnapshot();
 
@@ -1696,9 +1654,7 @@ export class Editor implements Component, Focusable {
 			this.killRing.push("\n", { prepend: false, accumulate: this.lastAction === "kill" });
 			this.lastAction = "kill";
 
-			const nextLine = this.state.lines[this.state.cursorLine + 1] || "";
-			this.state.lines[this.state.cursorLine] = currentLine + nextLine;
-			this.state.lines.splice(this.state.cursorLine + 1, 1);
+			this.deleteNewline(this.state.cursorLine);
 		}
 
 		if (this.onChange) {
@@ -1720,11 +1676,7 @@ export class Editor implements Component, Focusable {
 				this.killRing.push("\n", { prepend: true, accumulate: this.lastAction === "kill" });
 				this.lastAction = "kill";
 
-				const previousLine = this.state.lines[this.state.cursorLine - 1] || "";
-				this.state.lines[this.state.cursorLine - 1] = previousLine + currentLine;
-				this.state.lines.splice(this.state.cursorLine, 1);
-				this.state.cursorLine--;
-				this.setCursorCol(previousLine.length);
+				this.deleteNewline(this.state.cursorLine - 1);
 			}
 		} else {
 			this.pushUndoSnapshot();
@@ -1737,12 +1689,11 @@ export class Editor implements Component, Focusable {
 			const deleteFrom = this.state.cursorCol;
 			this.setCursorCol(oldCursorCol);
 
-			const deletedText = currentLine.slice(deleteFrom, this.state.cursorCol);
+			const deletedText = this.expandRange(this.state.cursorLine, deleteFrom, this.state.cursorCol);
 			this.killRing.push(deletedText, { prepend: true, accumulate: wasKill });
 			this.lastAction = "kill";
 
-			this.state.lines[this.state.cursorLine] =
-				currentLine.slice(0, deleteFrom) + currentLine.slice(this.state.cursorCol);
+			this.replaceRange(this.state.cursorLine, deleteFrom, this.state.cursorLine, this.state.cursorCol);
 			this.setCursorCol(deleteFrom);
 		}
 
@@ -1765,9 +1716,7 @@ export class Editor implements Component, Focusable {
 				this.killRing.push("\n", { prepend: false, accumulate: this.lastAction === "kill" });
 				this.lastAction = "kill";
 
-				const nextLine = this.state.lines[this.state.cursorLine + 1] || "";
-				this.state.lines[this.state.cursorLine] = currentLine + nextLine;
-				this.state.lines.splice(this.state.cursorLine + 1, 1);
+				this.deleteNewline(this.state.cursorLine);
 			}
 		} else {
 			this.pushUndoSnapshot();
@@ -1780,12 +1729,11 @@ export class Editor implements Component, Focusable {
 			const deleteTo = this.state.cursorCol;
 			this.setCursorCol(oldCursorCol);
 
-			const deletedText = currentLine.slice(this.state.cursorCol, deleteTo);
+			const deletedText = this.expandRange(this.state.cursorLine, this.state.cursorCol, deleteTo);
 			this.killRing.push(deletedText, { prepend: false, accumulate: wasKill });
 			this.lastAction = "kill";
 
-			this.state.lines[this.state.cursorLine] =
-				currentLine.slice(0, this.state.cursorCol) + currentLine.slice(deleteTo);
+			this.replaceRange(this.state.cursorLine, this.state.cursorCol, this.state.cursorLine, deleteTo);
 		}
 
 		if (this.onChange) {
@@ -1806,20 +1754,17 @@ export class Editor implements Component, Focusable {
 			const afterCursor = currentLine.slice(this.state.cursorCol);
 
 			// Find the first grapheme at cursor
-			const graphemes = [...this.segment(afterCursor, "grapheme")];
+			const graphemes = [...this.segment(afterCursor, "grapheme", this.state.cursorLine, this.state.cursorCol)];
 			const firstGrapheme = graphemes[0];
 			const graphemeLength = firstGrapheme ? firstGrapheme.segment.length : 1;
 
-			const before = currentLine.slice(0, this.state.cursorCol);
-			const after = currentLine.slice(this.state.cursorCol + graphemeLength);
-			this.state.lines[this.state.cursorLine] = before + after;
+			const { cursorLine, cursorCol } = this.state;
+			this.replaceRange(cursorLine, cursorCol, cursorLine, cursorCol + graphemeLength);
 		} else if (this.state.cursorLine < this.state.lines.length - 1) {
 			this.pushUndoSnapshot();
 
 			// At end of line - merge with next line
-			const nextLine = this.state.lines[this.state.cursorLine + 1] || "";
-			this.state.lines[this.state.cursorLine] = currentLine + nextLine;
-			this.state.lines.splice(this.state.cursorLine + 1, 1);
+			this.deleteNewline(this.state.cursorLine);
 		}
 
 		if (this.onChange) {
@@ -1863,7 +1808,7 @@ export class Editor implements Component, Focusable {
 				visualLines.push({ logicalLine: i, startCol: 0, length: line.length });
 			} else {
 				// Line needs wrapping - use word-aware wrapping
-				const chunks = wordWrapLine(line, width, [...this.segment(line, "grapheme")]);
+				const chunks = wordWrapLine(line, width, [...this.segment(line, "grapheme", i)]);
 				for (const chunk of chunks) {
 					visualLines.push({
 						logicalLine: i,
@@ -1928,7 +1873,7 @@ export class Editor implements Component, Focusable {
 				// Moving right - move by one grapheme (handles emojis, combining characters, etc.)
 				if (this.state.cursorCol < currentLine.length) {
 					const afterCursor = currentLine.slice(this.state.cursorCol);
-					const graphemes = [...this.segment(afterCursor, "grapheme")];
+					const graphemes = [...this.segment(afterCursor, "grapheme", this.state.cursorLine, this.state.cursorCol)];
 					const firstGrapheme = graphemes[0];
 					this.setCursorCol(this.state.cursorCol + (firstGrapheme ? firstGrapheme.segment.length : 1));
 				} else if (this.state.cursorLine < this.state.lines.length - 1) {
@@ -1946,7 +1891,7 @@ export class Editor implements Component, Focusable {
 				// Moving left - move by one grapheme (handles emojis, combining characters, etc.)
 				if (this.state.cursorCol > 0) {
 					const beforeCursor = currentLine.slice(0, this.state.cursorCol);
-					const graphemes = [...this.segment(beforeCursor, "grapheme")];
+					const graphemes = [...this.segment(beforeCursor, "grapheme", this.state.cursorLine)];
 					const lastGrapheme = graphemes[graphemes.length - 1];
 					this.setCursorCol(this.state.cursorCol - (lastGrapheme ? lastGrapheme.segment.length : 1));
 				} else if (this.state.cursorLine > 0) {
@@ -2003,8 +1948,7 @@ export class Editor implements Component, Focusable {
 
 		this.setCursorCol(
 			findWordBackward(currentLine, this.state.cursorCol, {
-				segment: (text) => this.segment(text, "word"),
-				isAtomicSegment: isPasteMarker,
+				...this.wordNavigationOptions(0),
 			}),
 		);
 	}
@@ -2051,95 +1995,32 @@ export class Editor implements Component, Focusable {
 	 */
 	private insertYankedText(text: string): void {
 		this.exitHistoryBrowsing();
-		const lines = text.split("\n");
-
-		if (lines.length === 1) {
-			// Single line - insert at cursor
-			const currentLine = this.state.lines[this.state.cursorLine] || "";
-			const before = currentLine.slice(0, this.state.cursorCol);
-			const after = currentLine.slice(this.state.cursorCol);
-			this.state.lines[this.state.cursorLine] = before + text + after;
-			this.setCursorCol(this.state.cursorCol + text.length);
-		} else {
-			// Multi-line insert
-			const currentLine = this.state.lines[this.state.cursorLine] || "";
-			const before = currentLine.slice(0, this.state.cursorCol);
-			const after = currentLine.slice(this.state.cursorCol);
-
-			// First line merges with text before cursor
-			this.state.lines[this.state.cursorLine] = before + (lines[0] || "");
-
-			// Insert middle lines
-			for (let i = 1; i < lines.length - 1; i++) {
-				this.state.lines.splice(this.state.cursorLine + i, 0, lines[i] || "");
-			}
-
-			// Last line merges with text after cursor
-			const lastLineIndex = this.state.cursorLine + lines.length - 1;
-			this.state.lines.splice(lastLineIndex, 0, (lines[lines.length - 1] || "") + after);
-
-			// Update cursor position
-			this.state.cursorLine = lastLineIndex;
-			this.setCursorCol((lines[lines.length - 1] || "").length);
-		}
-
-		if (this.onChange) {
-			this.onChange(this.getText());
-		}
+		this.insertTextAtCursorInternal(text);
 	}
 
-	/**
-	 * Delete the previously yanked text (used by yank-pop).
-	 * The yanked text is derived from killRing[end] since it hasn't been rotated yet.
-	 */
 	private deleteYankedText(): void {
 		const yankedText = this.killRing.peek();
 		if (!yankedText) return;
-
-		const yankLines = yankedText.split("\n");
-
-		if (yankLines.length === 1) {
-			// Single line - delete backward from cursor
-			const currentLine = this.state.lines[this.state.cursorLine] || "";
-			const deleteLen = yankedText.length;
-			const before = currentLine.slice(0, this.state.cursorCol - deleteLen);
-			const after = currentLine.slice(this.state.cursorCol);
-			this.state.lines[this.state.cursorLine] = before + after;
-			this.setCursorCol(this.state.cursorCol - deleteLen);
-		} else {
-			// Multi-line delete - cursor is at end of last yanked line
-			const startLine = this.state.cursorLine - (yankLines.length - 1);
-			const startCol = (this.state.lines[startLine] || "").length - (yankLines[0] || "").length;
-
-			// Get text after cursor on current line
-			const afterCursor = (this.state.lines[this.state.cursorLine] || "").slice(this.state.cursorCol);
-
-			// Get text before yank start position
-			const beforeYank = (this.state.lines[startLine] || "").slice(0, startCol);
-
-			// Remove all lines from startLine to cursorLine and replace with merged line
-			this.state.lines.splice(startLine, yankLines.length, beforeYank + afterCursor);
-
-			// Update cursor
-			this.state.cursorLine = startLine;
-			this.setCursorCol(startCol);
-		}
-
-		if (this.onChange) {
-			this.onChange(this.getText());
-		}
+		const lines = yankedText.split("\n");
+		const { cursorLine, cursorCol } = this.state;
+		const startLine = cursorLine + 1 - lines.length;
+		const firstLength = lines[0]?.length ?? 0;
+		const start = (startLine === cursorLine ? cursorCol : (this.state.lines[startLine]?.length ?? 0)) - firstLength;
+		this.replaceRange(startLine, start, cursorLine, cursorCol);
+		this.state.cursorLine = startLine;
+		this.setCursorCol(start);
+		if (this.onChange) this.onChange(this.getText());
 	}
 
 	private pushUndoSnapshot(): void {
-		this.undoStack.push({ state: this.state, pastes: this.pastes, pasteCounter: this.pasteCounter });
+		this.undoStack.push({ state: this.state, pasteCounter: this.pasteCounter });
 	}
 
 	private undo(): void {
 		this.exitHistoryBrowsing();
 		const snapshot = this.undoStack.pop();
 		if (!snapshot) return;
-		Object.assign(this.state, snapshot.state);
-		this.pastes = snapshot.pastes;
+		this.state = snapshot.state;
 		this.pasteCounter = snapshot.pasteCounter;
 		this.lastAction = null;
 		this.preferredVisualCol = null;
@@ -2197,8 +2078,7 @@ export class Editor implements Component, Focusable {
 
 		this.setCursorCol(
 			findWordForward(currentLine, this.state.cursorCol, {
-				segment: (text) => this.segment(text, "word"),
-				isAtomicSegment: isPasteMarker,
+				...this.wordNavigationOptions(this.state.cursorCol),
 			}),
 		);
 	}
@@ -2266,15 +2146,13 @@ export class Editor implements Component, Focusable {
 			this.pushUndoSnapshot();
 			this.lastAction = null;
 			const result = this.autocompleteProvider.applyCompletion(
-				this.state.lines,
+				this.state.lines.slice(),
 				this.state.cursorLine,
 				this.state.cursorCol,
 				selected,
 				this.autocompletePrefix,
 			);
-			this.state.lines = result.lines;
-			this.state.cursorLine = result.cursorLine;
-			this.setCursorCol(result.cursorCol);
+			this.applyCompletionResult(result, this.autocompletePrefix);
 			this.cancelAutocomplete();
 			this.onChange?.(this.getText());
 		};
@@ -2417,15 +2295,13 @@ export class Editor implements Component, Focusable {
 			this.pushUndoSnapshot();
 			this.lastAction = null;
 			const result = this.autocompleteProvider.applyCompletion(
-				this.state.lines,
+				this.state.lines.slice(),
 				this.state.cursorLine,
 				this.state.cursorCol,
 				item,
 				suggestions.prefix,
 			);
-			this.state.lines = result.lines;
-			this.state.cursorLine = result.cursorLine;
-			this.setCursorCol(result.cursorCol);
+			this.applyCompletionResult(result, suggestions.prefix);
 			if (this.onChange) this.onChange(this.getText());
 			this.tui.requestRender();
 			return;

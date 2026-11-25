@@ -1,25 +1,41 @@
-/**
- * Generic undo stack with clone-on-push semantics.
- *
- * Stores deep clones of state snapshots. Popped snapshots are returned
- * directly (no re-cloning) since they are already detached.
- */
+const MAX_UNDO_ENTRIES = 100;
+const MAX_UNDO_BYTES = 8 * 1024 * 1024;
+
+/** Stores detached snapshots within an entry and retained-byte budget. */
 export class UndoStack<S> {
-	private stack: S[] = [];
+	private stack: { state: S; bytes: number }[] = [];
+	private bytes = 0;
+	private readonly retainedBytes: (state: S) => number;
 
-	/** Push a deep clone of the given state onto the stack. */
+	constructor(retainedBytes: (state: S) => number) {
+		this.retainedBytes = retainedBytes;
+	}
+
 	push(state: S): void {
-		this.stack.push(structuredClone(state));
+		const bytes = this.retainedBytes(state);
+		if (bytes > MAX_UNDO_BYTES) {
+			// An older snapshot would undo across this unrecorded edit.
+			this.clear();
+			return;
+		}
+		while (this.stack.length >= MAX_UNDO_ENTRIES || this.bytes + bytes > MAX_UNDO_BYTES) {
+			const oldest = this.stack.shift();
+			if (oldest) this.bytes -= oldest.bytes;
+		}
+		this.stack.push({ state: structuredClone(state), bytes });
+		this.bytes += bytes;
 	}
 
-	/** Pop and return the most recent snapshot, or undefined if empty. */
 	pop(): S | undefined {
-		return this.stack.pop();
+		const entry = this.stack.pop();
+		if (!entry) return undefined;
+		this.bytes -= entry.bytes;
+		return entry.state;
 	}
 
-	/** Remove all snapshots. */
 	clear(): void {
 		this.stack.length = 0;
+		this.bytes = 0;
 	}
 
 	get length(): number {

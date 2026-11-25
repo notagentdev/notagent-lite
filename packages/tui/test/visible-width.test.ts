@@ -24,3 +24,10 @@ describe("visibleWidth", () => {
 		assert.strictEqual(visibleWidth("a\x1b"), 1);
 	});
 });
+
+
+it("ends CSI at its final byte without consuming later text", () => {
+	assert.equal(visibleWidth("\x1b[?25lHello"), 5);
+	assert.equal(visibleWidth("\x1b[1 qGo"), 2);
+	assert.equal(visibleWidth("\x1b[>4;2mwide界"), 6);
+});

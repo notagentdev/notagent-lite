@@ -9,6 +9,7 @@ import {
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 } from "../tui.ts";
+import { BRACKETED_PASTE_START, PasteBuffer } from "../paste-buffer.ts";
 import { UndoStack } from "../undo-stack.ts";
 import { getGraphemeSegmenter, isWhitespaceChar, sliceByColumn, truncateToWidth, visibleWidth } from "../utils.ts";
 import { findWordBackward, findWordForward } from "../word-navigation.ts";
@@ -43,15 +44,14 @@ export class Input implements Component, Focusable {
 	focused: boolean = false;
 
 	// Bracketed paste mode buffering
-	private pasteBuffer: string = "";
-	private isInPaste: boolean = false;
+	private paste: PasteBuffer | undefined;
 
 	// Kill ring for Emacs-style kill/yank operations
 	private killRing = new KillRing();
 	private lastAction: "kill" | "yank" | "type-word" | null = null;
 
 	// Undo support
-	private undoStack = new UndoStack<InputState>();
+	private undoStack = new UndoStack<InputState>((state) => 32 + state.value.length * 2);
 
 	constructor(options: InputOptions = {}) {
 		this.prompt = options.prompt ?? "> ";
@@ -69,39 +69,19 @@ export class Input implements Component, Focusable {
 	}
 
 	handleInput(data: string): void {
-		// Handle bracketed paste mode
-		// Start of paste: \x1b[200~
-		// End of paste: \x1b[201~
-
-		// Check if we're starting a bracketed paste
-		if (data.includes("\x1b[200~")) {
-			this.isInPaste = true;
-			this.pasteBuffer = "";
-			data = data.replace("\x1b[200~", "");
+		if (!this.paste) {
+			const start = data.indexOf(BRACKETED_PASTE_START);
+			if (start !== -1) {
+				this.paste = new PasteBuffer();
+				data = data.slice(0, start) + data.slice(start + BRACKETED_PASTE_START.length);
+			}
 		}
-
-		// If we're in a paste, buffer the data
-		if (this.isInPaste) {
-			// Check if this chunk contains the end marker
-			this.pasteBuffer += data;
-
-			const endIndex = this.pasteBuffer.indexOf("\x1b[201~");
-			if (endIndex !== -1) {
-				// Extract the pasted content
-				const pasteContent = this.pasteBuffer.substring(0, endIndex);
-
-				// Process the complete paste
-				this.handlePaste(pasteContent);
-
-				// Reset paste state
-				this.isInPaste = false;
-
-				// Handle any remaining input after the paste marker
-				const remaining = this.pasteBuffer.substring(endIndex + 6); // 6 = length of \x1b[201~
-				this.pasteBuffer = "";
-				if (remaining) {
-					this.handleInput(remaining);
-				}
+		if (this.paste) {
+			const result = this.paste.push(data);
+			if (result) {
+				this.paste = undefined;
+				if (result.content) this.handlePaste(result.content);
+				if (result.remaining) this.handleInput(result.remaining);
 			}
 			return;
 		}

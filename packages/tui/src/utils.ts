@@ -589,14 +589,13 @@ function ansiCodeLength(str: string, pos: number): number {
 
 	const next = str[pos + 1];
 
-	// CSI sequence: ESC [ ... m/G/K/H/J
+	// CSI consists of parameter bytes, intermediate bytes, then exactly one final byte.
 	if (next === "[") {
-		for (let j = pos + 2; j < str.length; j++) {
-			const c = str.charCodeAt(j);
-			// m, G, K, H, J
-			if (c === 0x6d || c === 0x47 || c === 0x4b || c === 0x48 || c === 0x4a) return j + 1 - pos;
-		}
-		return 0;
+		let end = pos + 2;
+		while (str.charCodeAt(end) >= 0x30 && str.charCodeAt(end) <= 0x3f) end++;
+		while (str.charCodeAt(end) >= 0x20 && str.charCodeAt(end) <= 0x2f) end++;
+		const final = str.charCodeAt(end);
+		return final >= 0x40 && final <= 0x7e ? end + 1 - pos : 0;
 	}
 
 	// OSC sequence: ESC ] ... BEL or ESC ] ... ST (ESC \)
@@ -1035,7 +1034,7 @@ export function flattenLines(lines: readonly string[]): void {
 }
 
 export function wrapTextWithAnsi(text: string, width: number): string[] {
-	if (!text) {
+	if (!text || width < 1) {
 		return [""];
 	}
 
@@ -1208,11 +1207,9 @@ function breakLongWord(word: string, width: number, tracker: AnsiCodeTracker): s
 			continue;
 		}
 
-		const grapheme = seg.value;
-		// Skip empty graphemes to avoid issues with string-width calculation
-		if (!grapheme) continue;
-
-		const graphemeWidth = visibleWidth(grapheme);
+		const widthOfGrapheme = visibleWidth(seg.value);
+		const grapheme = widthOfGrapheme > width ? "�" : seg.value;
+		const graphemeWidth = widthOfGrapheme > width ? 1 : widthOfGrapheme;
 
 		if (currentWidth + graphemeWidth > width) {
 			// Add specific reset for underline only (preserves background)

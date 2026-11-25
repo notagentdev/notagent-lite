@@ -258,7 +258,7 @@ interface Component {
 
 | Method | Description |
 |--------|-------------|
-| `render(width)` | Returns an array of strings, one per line. Each line **must not exceed `width`** or the TUI will error. Use `truncateToWidth()` or manual wrapping to ensure this. The result is read-only: components, including `Container`, `Box`, `Text`, and `Markdown`, return the same cached array while nothing changed. Copy it before modifying it, for example `[...super.render(width)]`. |
+| `render(width)` | Returns an array of strings, one per line. Keep each text line within `width` using `truncateToWidth()` or manual wrapping. Both renderers clip overwide text at grapheme boundaries. The result is read-only: components, including `Container`, `Box`, `Text`, and `Markdown`, return the same cached array while nothing changed. Copy it before modifying it, for example `[...super.render(width)]`. |
 | `handleInput?(data)` | Called when the component has focus and receives keyboard input. The `data` string contains raw terminal input (may include ANSI escape sequences). |
 | `handleMouse?(event)` | Called by `TuiAltScreen` for normalized pointer input targeted at the component. |
 | `capturesViewportInput?` | If true while the component has focus, `TuiAltScreen` passes its viewport scrolling and prompt-jump keys (`tui.altScreen.*` except search) to it instead of scrolling the viewport, as it does for a focused overlay. Set by `SelectList`, `SettingsList`, and `Editor` while autocomplete is open, so PageUp/PageDown move the selection. Only the focused component is checked: a wrapper that forwards input to a list must expose the list's value itself. Use `getSelectPageIndex(keybindings, data, selectedIndex, itemCount, pageSize)` to compute the new selection. |
@@ -755,6 +755,10 @@ if (matchesKey(data, Key.enter)) {
 Both renderers wrap updates in **synchronized output** (`\x1b[?2026h` ... `\x1b[?2026l`) for atomic, flicker-free rendering.
 
 ## Terminal Interface
+
+With `ProcessTerminal`, call `await terminal.drainOutput()` after `tui.stop()` when a child process or the shell must take ownership of the terminal immediately. Default fullscreen stop streams a replay of the document. Pass `{ preserveScreen: true }` to skip replay and restore the previous main screen.
+
+Regular-mode resize repaints the visible document and preserves existing scrollback. Older rows remain as the terminal recorded them. Use fullscreen for application-managed edits and navigation in historical output.
 
 The TUI works with any object implementing the `Terminal` interface:
 

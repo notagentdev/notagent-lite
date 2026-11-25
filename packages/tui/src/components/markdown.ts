@@ -377,7 +377,8 @@ export class Markdown implements Component {
 		}
 
 		// Calculate available width for content (subtract horizontal padding)
-		const contentWidth = Math.max(1, width - this.paddingX * 2);
+		const paddingX = Math.min(this.paddingX, Math.max(0, Math.floor((width - 1) / 2)));
+		const contentWidth = Math.max(1, width - paddingX * 2);
 		const text = this.options.transform?.(this.text, contentWidth) ?? this.text;
 
 		// Don't render anything if there's no actual text
@@ -455,8 +456,8 @@ export class Markdown implements Component {
 		contentWidth: number,
 	): void {
 		this.blockHighlightedCode = block.highlightedCode;
-		const leftMargin = " ".repeat(this.paddingX);
-		const rightMargin = " ".repeat(this.paddingX);
+		const leftMargin = " ".repeat(Math.max(0, Math.floor((width - contentWidth) / 2)));
+		const rightMargin = " ".repeat(Math.max(0, Math.floor((width - contentWidth) / 2)));
 		const bgFn = this.defaultTextStyle?.bgColor;
 		const lines: string[] = [];
 		// Image lines skip wrapping, so split them here: hard breaks after an image must stay separate rows.

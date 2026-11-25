@@ -1125,6 +1125,8 @@ export abstract class TuiBase extends Container implements TUI {
 
 	stop(options: TuiStopOptions = {}): void {
 		this.stopped = true;
+		this.renderRequested = false;
+		this.forceRender = false;
 		process.off("exit", this.exitRestoreHandler);
 		this.cancelRenderTimer();
 		if (this.terminalColorSchemeNotificationsEnabled) {
@@ -1141,17 +1143,16 @@ export abstract class TuiBase extends Container implements TUI {
 	}
 
 	renderNow(force = false): void {
-		if (force) this.resetRenderState();
+		this.forceRender ||= force;
 		this.contentChanged = true;
-		this.renderRequested = false;
+		this.renderRequested = true;
 		this.cancelRenderTimer();
-		this.lastRenderAt = performance.now();
-		this.doRender();
+		this.emitPendingFrame();
 	}
 
 	requestRender(force = false): void {
 		if (force) {
-			this.resetRenderState();
+			this.forceRender = true;
 			this.requestImmediateRender();
 			return;
 		}
@@ -1178,9 +1179,7 @@ export abstract class TuiBase extends Container implements TUI {
 			// A previously queued scheduleRender() can create a timer before this
 			// callback runs. User input must preempt that throttled frame.
 			this.cancelRenderTimer();
-			this.renderRequested = false;
-			this.lastRenderAt = performance.now();
-			this.doRender();
+			this.emitPendingFrame();
 		});
 	}
 
@@ -1201,13 +1200,33 @@ export abstract class TuiBase extends Container implements TUI {
 			if (this.stopped || !this.renderRequested) {
 				return;
 			}
-			this.renderRequested = false;
-			this.lastRenderAt = performance.now();
-			this.doRender();
-			if (this.renderRequested) {
+			this.emitPendingFrame();
+			if (this.renderRequested && !this.waitingForOutput) {
 				this.scheduleRender();
 			}
 		}, delay);
+	}
+
+	private forceRender = false;
+	private waitingForOutput = false;
+	private resumeRender = (): void => {
+		this.waitingForOutput = false;
+		this.emitPendingFrame();
+	};
+
+	private emitPendingFrame(): void {
+		if (this.stopped || !this.renderRequested || this.waitingForOutput) return;
+		if (this.terminal.onOutputReady?.(this.resumeRender)) {
+			this.waitingForOutput = true;
+			return;
+		}
+		this.renderRequested = false;
+		this.lastRenderAt = performance.now();
+		if (this.forceRender) {
+			this.forceRender = false;
+			this.resetRenderState();
+		}
+		this.doRender();
 	}
 
 	private handleTerminalInput(data: string): void {
@@ -1580,13 +1599,15 @@ export abstract class TuiBase extends Container implements TUI {
 		return result;
 	}
 
-	protected applyLineResets(lines: string[]): string[] {
+	protected applyLineResets(lines: string[], width?: number): string[] {
 		const reset = SEGMENT_RESET;
 		for (let i = 0; i < lines.length; i++) {
 			const line = lines[i];
 			if (!isImageLine(line)) {
 				// Cursor markers are internal render metadata and must never reach terminal output.
-				lines[i] = normalizeTerminalOutput(line.replaceAll(CURSOR_MARKER, "")) + reset;
+				const text = normalizeTerminalOutput(line.replaceAll(CURSOR_MARKER, ""));
+				const fitted = width !== undefined && visibleWidth(text) > width ? sliceByColumn(text, 0, width, true) : text;
+				lines[i] = fitted + reset;
 			}
 		}
 		return lines;

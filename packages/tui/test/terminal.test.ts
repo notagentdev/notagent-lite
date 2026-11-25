@@ -7,6 +7,8 @@ import {
 	ProcessTerminal,
 	resolveEscapeTimeoutMs,
 } from "../src/terminal.ts";
+import { TuiAltScreen } from "../src/tui-alt-screen.ts";
+import { TuiMainScreen } from "../src/tui-main-screen.ts";
 
 describe("resolveEscapeTimeoutMs", () => {
 	it("uses PI_TUI_ESC_TIMEOUT when configured", () => {
@@ -240,6 +242,24 @@ describe("ProcessTerminal Kitty keyboard protocol negotiation", () => {
 		}
 	});
 
+	it("drops an oversized split negotiation reply before forwarding the next key", () => {
+		mock.timers.enable({ apis: ["setTimeout"] });
+		const harness = setupNegotiation();
+		try {
+			harness.send("\x1b[?7");
+			mock.timers.tick(50);
+			harness.send("1".repeat(4096));
+			harness.send("u");
+			assert.equal(harness.getInput(), undefined);
+			assert.equal(harness.terminal.kittyProtocolActive, false);
+			harness.send("z");
+			assert.equal(harness.getInput(), "z");
+		} finally {
+			harness.cleanup();
+			mock.timers.reset();
+		}
+	});
+
 	// #10607
 	describe("program status (OSC 7501)", () => {
 		const working = "\x1b]7501;state=working:app=pi\x1b\\";
@@ -462,4 +482,96 @@ describe("ProcessTerminal dimensions", () => {
 			}
 		}
 	});
+});
+
+
+it("gates rendering on stdout drain, coalesces frames and keeps control writes ordered", (context) => {
+	const writes: string[] = [];
+	let blocked = false;
+	context.mock.method(process.stdout, "write", (data: string) => {
+		writes.push(data);
+		return !blocked;
+	});
+	const terminal = new ProcessTerminal();
+	const tui = new TuiMainScreen(terminal);
+	// Avoid touching stdin or registering process-level handlers in this transport test.
+	let text = "first";
+	let renders = 0;
+	tui.addChild({
+		render: () => {
+			renders++;
+			return [text];
+		},
+		invalidate() {},
+	});
+	try {
+		blocked = true;
+		tui.renderNow();
+		assert.equal(renders, 1);
+		assert.equal(writes.length, 1);
+		terminal.setTitle("ordered first");
+		text = "middle";
+		tui.renderNow(true);
+		text = "latest";
+		tui.renderNow();
+		terminal.setTitle("ordered second");
+		assert.equal(renders, 1);
+		assert.equal(writes.length, 1);
+
+		blocked = false;
+		process.stdout.emit("drain");
+		assert.equal(renders, 2);
+		const output = writes.join("");
+		assert.doesNotMatch(output, /middle/);
+		assert.match(output, /first.*ordered first.*ordered second.*latest/s);
+	} finally {
+		context.mock.restoreAll();
+	}
+});
+
+it("streams fullscreen exit replay in bounded chunks and drains before later controls", async (context) => {
+	const writes: string[] = [];
+	let blocked = false;
+	let flush: (() => void) | undefined;
+	context.mock.method(process.stdout, "write", (data: string, callback?: () => void) => {
+		if (data) writes.push(data);
+		if (callback) flush = callback;
+		return !blocked;
+	});
+	const terminal = new ProcessTerminal();
+	context.mock.method(terminal, "start", () => {});
+	context.mock.method(terminal, "stop", () => {});
+	const tui = new TuiAltScreen(terminal, false, undefined, { mouse: false });
+	const lines = Array.from({ length: 4000 }, (_, row) => `row-${row} ${"x".repeat(60)}`);
+	tui.addChild({ render: () => lines, invalidate() {} });
+	try {
+		tui.start();
+		tui.renderNow();
+		writes.length = 0;
+		blocked = true;
+		tui.stop();
+		assert.equal(writes.length, 1);
+		terminal.setTitle("after replay");
+
+		let drained = false;
+		const drain = terminal.drainOutput().then(() => { drained = true; });
+		process.stdout.emit("drain");
+		assert.equal(writes.length, 2);
+		await Promise.resolve();
+		assert.equal(drained, false);
+
+		blocked = false;
+		process.stdout.emit("drain");
+		await Promise.resolve();
+		assert.equal(drained, false);
+		assert.ok(flush);
+		flush();
+		await drain;
+		assert.ok(writes.length > 5);
+		assert.ok(writes.every((chunk) => chunk.length <= 64 * 1024));
+		const output = writes.join("");
+		assert.match(output, /\x1b\[\?1049l.*row-0 .*row-3999 .*after replay/s);
+	} finally {
+		context.mock.restoreAll();
+	}
 });
