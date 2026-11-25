@@ -6,29 +6,34 @@ import { type PlannedFold, type PlannedUnfold, type PlanResult, planFold, planUn
 import { searchFolds } from "./search.ts";
 import { type ContextFill, foldStatus } from "./status.ts";
 
+const FOLD_WHEN =
+	"Fold when a context reminder asks. On your own, fold only after a long stretch of finished tool work. " +
+	"Supply a summary, omit from and to, and skip status. Never fold after every step.";
+const FOLD_WITH_TOOLS = "You can send the fold with your next tool calls in the same reply, saving a request.";
+
 const DESCRIPTION = `Manage your own context: fold finished work into a summary, restore it, or search inside folds.
 
-Long tasks fill the context with tool output you no longer need verbatim: a search whose result you have used, a test run you have read, a dead end. Folding replaces such a stretch with a summary you write, which keeps the context small and the session going much longer. The original stays in the session; nothing is deleted.
+Long tasks fill the context with tool output you no longer need verbatim: a search whose result you have used, a test run you have read, a dead end. Folding replaces such a stretch with a summary you write, which keeps the context small and the session going much longer. The original stays in the session and can be restored.
 
 Actions:
-- status: shows how full the context is, the steps you can fold (each with an id, its size and a preview), where the next fold starts, and the folds in force.
-- fold: replaces the steps from \`from\` to \`to\` (step or fold ids from status) with \`summary\`. \`from\` must be the oldest unfolded step, or the fold right before it to extend that fold. The user's messages inside the range are kept as they are.
+- status: shows context usage, the default range, the steps available to fold, and active folds.
+- fold: with \`summary\` alone, folds from the oldest unfolded step through the newest finished step. Use an explicit \`from\` to extend the preceding fold, or an explicit \`to\` to leave recent steps out. User messages in the range are preserved.
 - unfold: restores the steps behind \`fold_id\` when you need their exact content again.
-- search: finds \`query\` inside the folded steps, so you can decide whether to unfold.
+- search: finds \`query\` inside active folds.
 
 Guidelines:
-- Folds go in order and should be few and large: each fold re-sends everything after its start without the prompt cache, so one fold over a long finished stretch is far cheaper than many small ones. Fold when a reminder asks, or when a large stretch of finished work is behind you, not after every step.
-- Write the summary for yourself later: decisions and their reasons, file paths, exact identifiers, commands and their outcome, errors and how they were resolved, what is still open. Leave out narration.
-- Do not fold work you are still in the middle of, or output you will need to quote exactly; the newest step can never be folded.`;
+- ${FOLD_WHEN} ${FOLD_WITH_TOOLS}
+- Write the summary for yourself later. Keep decisions and reasons, paths, exact identifiers, commands and outcomes, resolved errors, and open work. Leave out narration.
+- Preserve any output you still need verbatim. The step making the fold call stays in context.`;
 
-const PROMPT_SNIPPET = "Fold finished work into your own summaries to keep the context small";
-const PROMPT_GUIDELINE =
-	"When a context reminder arrives, or a long stretch of finished tool work is behind you, fold it with context_fold in one piece, starting at the oldest unfolded step, with a summary that keeps every detail you still need. Do not fold after every step: each fold costs prompt cache.";
+const PROMPT_SNIPPET =
+	"Fold when reminded or after a long finished stretch. Use a summary alone, skip status, and never fold after every step.";
+const PROMPT_GUIDELINE = `Use context_fold to manage finished work. ${FOLD_WHEN} ${FOLD_WITH_TOOLS}`;
 
 const contextFoldParameters = Type.Object({
 	action: Type.String({ enum: ["status", "fold", "unfold", "search"], description: "What to do." }),
-	from: Type.Optional(Type.String({ description: "fold: id of the oldest step or fold to include." })),
-	to: Type.Optional(Type.String({ description: "fold: id of the newest step or fold to include." })),
+	from: Type.Optional(Type.String({ description: "fold: start id. Defaults to the oldest unfolded step." })),
+	to: Type.Optional(Type.String({ description: "fold: end id. Defaults to the newest finished step." })),
 	summary: Type.Optional(
 		Type.String({ description: "fold: what replaces the range; everything later steps need from it." }),
 	),
@@ -62,13 +67,19 @@ export interface ContextFoldHost {
 
 type FoldAction =
 	| { kind: "status" }
-	| { kind: "fold"; from: string; to: string; summary: string }
+	| { kind: "fold"; from?: string; to?: string; summary: string }
 	| { kind: "unfold"; foldId: string }
 	| { kind: "search"; query: string };
 
 /** Missing and non-string values count as empty; every value is trimmed. */
 function stringParam(value: unknown): string {
 	return typeof value === "string" ? value.trim() : "";
+}
+
+/** An omitted or empty bound selects the default range. */
+function optionalBound(value: unknown): string | undefined {
+	const bound = stringParam(value);
+	return bound === "" ? undefined : bound;
 }
 
 function required(params: Record<string, unknown>, key: string): string {
@@ -86,9 +97,9 @@ function parseAction(params: Record<string, unknown>): FoldAction {
 		case "fold":
 			return {
 				kind: "fold",
-				from: required(params, "from"),
-				to: required(params, "to"),
-				summary: required(params, "summary"),
+				from: optionalBound(params.from),
+				to: optionalBound(params.to),
+				summary: stringParam(params.summary),
 			};
 		case "unfold":
 			return { kind: "unfold", foldId: required(params, "fold_id") };
@@ -108,10 +119,8 @@ function textResult(text: string): AgentToolResult<undefined> {
 	return { content: [{ type: "text", text }], details: undefined };
 }
 
-async function fold(host: ContextFoldHost, from: string, to: string, summary: string): Promise<string> {
-	const { entryId, appended } = await host.appendAtomically((analysis) =>
-		accepted(planFold(analysis, { from, to, summary })),
-	);
+async function fold(host: ContextFoldHost, action: Extract<FoldAction, { kind: "fold" }>): Promise<string> {
+	const { entryId, appended } = await host.appendAtomically((analysis) => accepted(planFold(analysis, action)));
 	const { steps, foldedTokens } = appended.data;
 	const done =
 		`Folded ${steps} step(s), about ${foldedTokens} tokens, into fold ${entryId}. ` +
@@ -144,7 +153,7 @@ async function run(host: ContextFoldHost, action: FoldAction): Promise<string> {
 		case "status":
 			return foldStatus(host.analysis(), host.contextFill());
 		case "fold":
-			return fold(host, action.from, action.to, action.summary);
+			return fold(host, action);
 		case "unfold":
 			return unfold(host, action.foldId);
 		case "search":

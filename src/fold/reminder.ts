@@ -24,15 +24,19 @@ export function reminder(input: FoldInput, contextTokens: number, contextWindow:
 	if (contextTokens < threshold) return undefined;
 	const analysis = toAnalysis(input);
 	const first = analysis.firstFoldable;
-	const last = analysis.lastFoldable;
-	if (first === undefined || last === undefined) return undefined;
+	if (first === undefined) return undefined;
 	const mass = analysis.foldableMass;
 	// Less unfolded work than at the mark means a fold answered it.
 	const reminded = mass < analysis.watermark ? 0 : analysis.watermark;
 	if (mass < reminded + threshold) return undefined;
+	// The assistant response to this request will make the current newest step foldable.
+	const newest = analysis.steps.at(-1);
+	if (newest === undefined || newest.hidden) return undefined;
+	const count = analysis.foldableCount + 1;
+	const coveredMass = mass + newest.tokens;
 	return (
-		`[Context reminder: ${analysis.foldableCount} finished step(s), about ${mass} tokens, have built up since the last fold. ` +
-		`Fold what the task no longer needs verbatim into one summary: context_fold with action "fold", from "${first.id}" ` +
-		`up to at most "${last.id}". Keep in the summary what later work still needs: paths, exact values, decisions, open problems.]`
+		`[Context reminder: ${count} finished step(s), about ${coveredMass} tokens, from "${first.id}" through "${newest.id}". ` +
+		'Call context_fold with action "fold" and a summary to fold all of them. Omit "from" and "to". ' +
+		"Keep paths, exact values, decisions and their reasons, and open problems in the summary.]"
 	);
 }

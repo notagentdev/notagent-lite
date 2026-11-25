@@ -20,6 +20,9 @@ import {
 
 const BIG = "x".repeat(4000);
 
+const RETRY = 'Use context_fold with action "fold" and this summary, omitting "from" and "to".';
+const WAIT = "Nothing can be folded yet. Continue with the task until a context reminder arrives.";
+
 /**
  * u1, then steps a1..a<n> whose results have the given lengths in characters (large by default), then a
  * small newest step `now`.
@@ -64,6 +67,14 @@ describe("planning a fold", () => {
 		});
 	});
 
+	it("defaults each omitted bound independently and keeps an explicit end", () => {
+		const log = logWithSteps(3);
+		const branch = branchOf(log);
+		expect(planFold(branch, { summary: "summary" })).toEqual(fold(log, "a1", "a3"));
+		expect(planFold(branch, { from: "a1", summary: "summary" })).toEqual(fold(log, "a1", "a3"));
+		expect(planFold(branch, { to: "a2", summary: "summary" })).toEqual(fold(log, "a1", "a2"));
+	});
+
 	it("counts the user messages inside the range in the folded tokens and in what is rewritten", () => {
 		const log = createLog();
 		addMessage(log, "u1", user("start"));
@@ -80,16 +91,17 @@ describe("planning a fold", () => {
 		expect(result.plan.rewrittenTokens).toBe(estimateTokens(user("inside")) + tail);
 	});
 
-	it("rejects a blank summary", () => {
+	it("asks for a summary when it is blank and finished work exists, and says to wait when none does", () => {
+		const empty = "summary must not be empty: it is all that remains of the folded steps.";
 		expect(errorOf(fold(logWithSteps(2), "a1", "a2", " \n "))).toBe(
-			"summary must not be empty: it is all that remains of the folded steps",
+			`${empty} Call context_fold again with action "fold" and a summary.`,
 		);
+		expect(errorOf(planFold(branchOf(logWithSteps(0)), { summary: "" }))).toBe(`${empty} ${WAIT}`);
 	});
 
 	it("rejects the newest step and unknown ids", () => {
 		const log = logWithSteps(2);
-		const unknown = (id: string) =>
-			`${id} is not a foldable step or an active fold; list them with action "status". The newest step, the one making this call, cannot be folded.`;
+		const unknown = (id: string) => `${id} is not a finished unfolded step or an active fold. ${RETRY}`;
 		expect(errorOf(fold(log, "a1", "now"))).toBe(unknown("now"));
 		expect(errorOf(fold(log, "nope", "a2"))).toBe(unknown("nope"));
 		expect(errorOf(fold(log, "r-a1", "a2"))).toBe(unknown("r-a1"));
@@ -100,41 +112,31 @@ describe("planning a fold", () => {
 		addCompaction(log, "c1", "a2", "compacted");
 		addStep(log, "a3", BIG);
 		addStep(log, "later", "in flight");
-		expect(errorOf(fold(log, "a2", "a3"))).toBe(
-			`a2 is not a foldable step or an active fold; list them with action "status". The newest step, the one making this call, cannot be folded.`,
-		);
+		expect(errorOf(fold(log, "a2", "a3"))).toBe(`a2 is not a finished unfolded step or an active fold. ${RETRY}`);
 	});
 
 	it("names the fold a stale step id now belongs to", () => {
 		const log = logWithSteps(4, [4000, 4000, 40, 40]);
 		accept(log, "f1", "a1", "a2");
-		expect(errorOf(fold(log, "a1", "a3"))).toBe(
-			"a1 is already folded into f1; name the fold instead, or unfold it first",
-		);
-		expect(errorOf(fold(log, "a3", "a2"))).toBe(
-			"a2 is already folded into f1; name the fold instead, or unfold it first",
-		);
+		expect(errorOf(fold(log, "a1", "a3"))).toBe(`a1 is already folded into f1. ${WAIT}`);
+		expect(errorOf(fold(log, "a3", "a2"))).toBe(`a2 is already folded into f1. ${WAIT}`);
 	});
 
 	it("rejects a reversed range", () => {
-		expect(errorOf(fold(logWithSteps(3), "a2", "a1"))).toBe("a2 comes after a1; give the older step as from");
+		expect(errorOf(fold(logWithSteps(3), "a2", "a1"))).toBe(`a2 comes after a1. ${RETRY}`);
 	});
 
 	it("reports that nothing is foldable when only a fold remains to name", () => {
 		const log = logWithSteps(2);
 		accept(log, "f1", "a1", "a2");
-		expect(errorOf(fold(log, "f1", "f1"))).toBe("no finished steps to fold yet");
+		expect(errorOf(fold(log, "f1", "f1"))).toBe(`no finished steps to fold yet. ${WAIT}`);
 	});
 
-	it("insists on the oldest unfolded step and offers the preceding fold for extension", () => {
+	it("insists on the oldest unfolded step and verifies the default before offering it", () => {
 		const log = logWithSteps(5);
-		expect(errorOf(fold(log, "a2", "a3"))).toBe(
-			"folds go in order: start at a1, the oldest unfolded step. A fold further back would re-send everything after it without the prompt cache.",
-		);
+		expect(errorOf(fold(log, "a2", "a3"))).toBe(`folds go in order: start at a1, the oldest unfolded step. ${RETRY}`);
 		accept(log, "f1", "a1", "a3");
-		expect(errorOf(fold(log, "a5", "a5"))).toBe(
-			"folds go in order: start at a4, the oldest unfolded step, or at fold f1 to extend it. A fold further back would re-send everything after it without the prompt cache.",
-		);
+		expect(errorOf(fold(log, "a5", "a5"))).toBe(`folds go in order: start at a4, the oldest unfolded step. ${RETRY}`);
 	});
 
 	it("rejects a range that would separate a tool call from its result", () => {
@@ -146,12 +148,10 @@ describe("planning a fold", () => {
 		addStep(log, "a2", BIG);
 		addStep(log, "a3", BIG);
 		addStep(log, "now", "in flight");
-		expect(errorOf(fold(log, "a1", "a1"))).toBe(
-			"the range separates tool call c1 from its result; include both or neither",
-		);
+		expect(errorOf(fold(log, "a1", "a1"))).toBe(`the range separates tool call c1 from its result. ${RETRY}`);
 	});
 
-	it("rejects a fold whose unfolded tail outweighs what it folds and names the step it must reach", () => {
+	it("rejects a fold whose unfolded tail outweighs what it folds and recommends the verified default", () => {
 		const log = createLog();
 		addMessage(log, "u1", user("go"));
 		addStep(log, "a1", "x".repeat(400));
@@ -171,14 +171,14 @@ describe("planning a fold", () => {
 		});
 		const tail = (a2?.tokens ?? 0) + (a3?.tokens ?? 0) + now;
 		expect(errorOf(fold(log, "a1", "a1"))).toBe(
-			`the fold saves about ${removed - summary} tokens (it removes about ${removed}, its summary adds about ${summary}) but leaves about ${tail} tokens after a1, and everything after a fold is re-sent without the prompt cache; extend it to at least a2, better to a3, the newest finished step (a fold that re-sends as much as it removes pays that back only after about twelve more requests, one up to the newest finished step after two or three)`,
+			`the fold saves about ${removed - summary} tokens (it removes about ${removed}, its summary adds about ${summary}) but leaves about ${tail} tokens after a1, and everything after a fold is re-sent without the prompt cache. ${RETRY}`,
 		);
 		expect(fold(log, "a1", "a2").ok).toBe(true);
 	});
 
-	it("names the newest finished step alone when the guard's minimum already reaches it", () => {
+	it("recommends omitting the bounds when the newest step is necessary", () => {
 		const log = logWithSteps(2, [4000, 4000]);
-		expect(errorOf(fold(log, "a1", "a1"))).toMatch(/; extend it to a2, the newest finished step$/);
+		expect(errorOf(fold(log, "a1", "a1"))).toMatch(/omitting "from" and "to"\.$/);
 		expect(fold(log, "a1", "a2").ok).toBe(true);
 	});
 
@@ -189,7 +189,7 @@ describe("planning a fold", () => {
 		addStep(log, "now", BIG);
 		const result = fold(log, "a1", "a1");
 		expect(errorOf(result)).toMatch(
-			/^the fold would not shrink the context: it removes about \d+ tokens but its summary adds about \d+; write a shorter summary or no finished step reaches far enough yet, so fold later, when more finished work is behind you$/,
+			/^the fold would not shrink the context: it removes about \d+ tokens but its summary adds about \d+; the context after a fold is re-sent without the prompt cache\. Nothing can be folded yet\. Continue with the task until a context reminder arrives\.$/,
 		);
 	});
 
@@ -259,17 +259,18 @@ describe("the cache guard", () => {
 		const a2 = branch.find((entry) => entry.id === "a2");
 		const a2Tokens = a2?.type === "message" ? estimateTokens(a2.message) : 0;
 		expect(steps[0]?.tokens).toBe(a2Tokens + estimateTokens(toolResult("call-a2", "short")));
-		expect(errorOf(fold(log, "a1", "a3"))).toBe(
-			`a1 is not a foldable step or an active fold; list them with action "status". The newest step, the one making this call, cannot be folded.`,
-		);
+		expect(errorOf(fold(log, "a1", "a3"))).toBe(`a1 is not a finished unfolded step or an active fold. ${RETRY}`);
 	});
 });
 
 describe("planning an unfold", () => {
-	it("rejects a fold that is not in force", () => {
+	it("rejects a fold that is not in force and names the folds that are", () => {
 		expect(errorOf(planUnfold(branchOf(logWithSteps(2)), "f9"))).toBe(
-			'f9 is not a fold in force; list them with action "status"',
+			"f9 is not a fold in force. No fold is in force.",
 		);
+		const log = logWithSteps(3);
+		accept(log, "f1", "a1", "a2");
+		expect(errorOf(planUnfold(branchOf(log), "f9"))).toBe("f9 is not a fold in force. The folds in force are f1.");
 	});
 
 	it("returns the record and the tokens re-sent from the fold's start", () => {

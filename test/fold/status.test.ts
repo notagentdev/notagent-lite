@@ -13,12 +13,12 @@ function scenario(): Log {
 }
 
 describe("fold status", () => {
-	it("lists the context fill, the foldable steps, the next start and how far a fold must reach", () => {
+	it("lists the context fill, the foldable steps, the default range", () => {
 		const log = scenario();
 		const branch = branchOf(log);
 		const [a1, a2, a3] = foldableSteps(branch);
-		const folded = (a1?.tokens ?? 0) + (a2?.tokens ?? 0);
-		const tail = (a3?.tokens ?? 0) + messageTokens(branch.slice(-2));
+		const folded = (a1?.tokens ?? 0) + (a2?.tokens ?? 0) + (a3?.tokens ?? 0);
+		const tail = messageTokens(branch.slice(-2));
 		expect(foldStatus(branch, { tokens: 5000, contextWindow: 200_000 })).toBe(
 			[
 				"Context: about 5000 of 200000 tokens (2%).",
@@ -27,7 +27,7 @@ describe("fold status", () => {
 				`- a2 ~${a2?.tokens} tokens: grep | step a2`,
 				`- a3 ~${a3?.tokens} tokens: grep | step a3`,
 				"The next fold starts at a1.",
-				`A fold from a1 must reach at least a2: it then removes about ${folded} tokens and leaves about ${tail} after it, which are re-sent without the prompt cache, so its summary message may take at most about ${folded - tail} tokens. Up to a3, the newest finished step, it leaves about ${messageTokens(branch.slice(-2))}; prefer that: a fold that re-sends as much as it removes pays that back only after about twelve more requests, one up to the newest finished step after two or three.`,
+				`The default fold ends at a3, the newest finished step. Omit "from" and "to". The fold removes about ${folded} tokens and leaves about ${tail} after it to re-send without the prompt cache.`,
 			].join("\n"),
 		);
 	});
@@ -53,10 +53,8 @@ describe("fold status", () => {
 		addStep(log, "a1", "small");
 		addStep(log, "now", "x".repeat(4000));
 		const branch = branchOf(log);
-		const [a1] = foldableSteps(branch);
-		const tail = messageTokens(branch.slice(-2));
 		expect(foldStatus(branch, { tokens: 1, contextWindow: 3 }).split("\n").slice(-1)).toEqual([
-			`A fold from a1 is not accepted yet: even up to a1 it would remove about ${a1?.tokens} tokens and leave about ${tail} after it, which are re-sent without the prompt cache.`,
+			"The default fold ends at a1, the newest finished step. Nothing can be folded yet. Continue with the task until a context reminder arrives.",
 		]);
 
 		const empty = createLog();

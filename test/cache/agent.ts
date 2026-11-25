@@ -1,3 +1,4 @@
+import type { SessionManager } from "../../src/session/index.ts";
 import type { JsonObject, ScriptedReply, SimulatedRequest } from "./anthropic-simulator.ts";
 
 /** Lines per investigated file; each file is about 10,000 characters, about 2,500 estimated tokens. */
@@ -39,7 +40,7 @@ function textOf(value: unknown): string {
 		.join("");
 }
 
-const REMINDER = /\[Context reminder:[^\]]*from "([^"]+)" up to at most "([^"]+)"/;
+const REMINDER = /\[Context reminder:[^\]]*from "([^"]+)" through "([^"]+)"/;
 
 /** What the scripted model sees in a request: the trailing user messages after its last answer. */
 export interface Turn {
@@ -58,12 +59,17 @@ export function turnOf({ index, body }: SimulatedRequest): Turn {
 	const messages = Array.isArray(body.messages) ? body.messages.filter(isObject) : [];
 	const lastAnswer = messages.findLastIndex((message) => message.role === "assistant");
 	const trailing = messages.slice(lastAnswer + 1).flatMap(blocksOf);
+	const answer = messages[lastAnswer];
+	const foldCall =
+		answer && blocksOf(answer).find((block) => block.type === "tool_use" && block.name === "context_fold");
 	const turn: Turn = {
 		index,
 		foldTool: Array.isArray(body.tools) && body.tools.some((tool) => isObject(tool) && tool.name === "context_fold"),
 	};
 	for (const block of trailing) {
-		if (block.type === "tool_result") turn.result = { text: textOf(block.content), isError: block.is_error === true };
+		if (block.type === "tool_result" && (!foldCall || block.tool_use_id === foldCall.id)) {
+			turn.result = { text: textOf(block.content), isError: block.is_error === true };
+		}
 		if (block.type !== "text" || typeof block.text !== "string") continue;
 		const reminder = REMINDER.exec(block.text);
 		if (reminder?.[1] && reminder[2]) turn.reminder = { from: reminder[1], to: reminder[2] };
@@ -137,7 +143,7 @@ export function unfoldCall(foldId: string): ScriptedReply {
 }
 
 /** Scenario-specific behaviour; undefined falls back to reading the next file or finishing. */
-export type Policy = (turn: Turn, state: AgentState) => ScriptedReply | undefined;
+export type Policy = (turn: Turn, state: AgentState, session: SessionManager) => ScriptedReply | undefined;
 
 /** One context_fold call: the request that made it, its input, and the result the next request carried. */
 export interface FoldCall {
@@ -169,17 +175,19 @@ export interface InvestigatorOptions {
 export function investigator(options: InvestigatorOptions) {
 	const state: AgentState = { reads: 0, foldCalls: [], readRequests: [] };
 	const ended = new Set<number>();
-	const script = (request: SimulatedRequest): ScriptedReply => {
+	const script = (request: SimulatedRequest, session: SessionManager): ScriptedReply => {
 		const turn = turnOf(request);
 		const pending = state.foldCalls.at(-1);
 		if (state.lastCall?.name === "context_fold" && pending && turn.result) pending.result = turn.result;
-		const reply = options.policy?.(turn, state) ?? defaultReply();
-		const call = reply.toolCalls?.[0];
-		if (call?.name === "read") {
+		const reply = options.policy?.(turn, state, session) ?? defaultReply();
+		const read = reply.toolCalls?.find((call) => call.name === "read");
+		const fold = reply.toolCalls?.find((call) => call.name === "context_fold");
+		const call = fold ?? read;
+		if (read) {
 			state.reads++;
 			state.readRequests.push(request.index);
 		}
-		if (call?.name === "context_fold") state.foldCalls.push({ request: request.index, input: call.input });
+		if (fold) state.foldCalls.push({ request: request.index, input: fold.input });
 		state.lastCall = call && {
 			request: request.index,
 			name: call.name,

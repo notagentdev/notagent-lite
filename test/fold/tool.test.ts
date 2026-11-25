@@ -64,18 +64,20 @@ describe("the context_fold tool", () => {
 			"Manage your own context: fold finished work into a summary, restore it, or search inside folds.",
 		);
 		expect(tool.description).toContain(
-			"- Do not fold work you are still in the middle of, or output you will need to quote exactly; the newest step can never be folded.",
+			"- Preserve any output you still need verbatim. The step making the fold call stays in context.",
 		);
-		expect(tool.promptSnippet).toBe("Fold finished work into your own summaries to keep the context small");
+		expect(tool.promptSnippet).toBe(
+			"Fold when reminded or after a long finished stretch. Use a summary alone, skip status, and never fold after every step.",
+		);
 		expect(tool.promptGuidelines).toEqual([
-			"When a context reminder arrives, or a long stretch of finished tool work is behind you, fold it with context_fold in one piece, starting at the oldest unfolded step, with a summary that keeps every detail you still need. Do not fold after every step: each fold costs prompt cache.",
+			"Use context_fold to manage finished work. Fold when a context reminder asks. On your own, fold only after a long stretch of finished tool work. Supply a summary, omit from and to, and skip status. Never fold after every step. You can send the fold with your next tool calls in the same reply, saving a request.",
 		]);
 		expect(JSON.parse(JSON.stringify(tool.parameters))).toEqual({
 			type: "object",
 			properties: {
 				action: { type: "string", enum: ["status", "fold", "unfold", "search"], description: "What to do." },
-				from: { type: "string", description: "fold: id of the oldest step or fold to include." },
-				to: { type: "string", description: "fold: id of the newest step or fold to include." },
+				from: { type: "string", description: "fold: start id. Defaults to the oldest unfolded step." },
+				to: { type: "string", description: "fold: end id. Defaults to the newest finished step." },
 				summary: { type: "string", description: "fold: what replaces the range; everything later steps need from it." },
 				fold_id: { type: "string", description: "unfold: id of the fold to restore." },
 				query: { type: "string", description: "search: text to look for inside folds, case-insensitive." },
@@ -97,18 +99,18 @@ describe("the context_fold tool", () => {
 		);
 	});
 
-	it("rejects unknown actions and missing fields in the specified order", async () => {
+	it("rejects unknown actions and missing action-specific fields", async () => {
 		const host = createHost(scenario());
 		await expect(call(host, { action: "squash" })).rejects.toThrow(
 			"unknown action `squash`; use status, fold, unfold or search",
 		);
-		await expect(call(host, { action: " fold ", to: "a2" })).rejects.toThrow("from is required for this action");
+		await expect(call(host, { action: " fold ", to: "a2" })).rejects.toThrow("summary must not be empty");
 		await expect(call(host, { action: "fold", from: "a1", to: "a2", summary: "  " })).rejects.toThrow(
-			"summary is required for this action",
+			"summary must not be empty",
 		);
 		await expect(call(host, { action: "unfold" })).rejects.toThrow("fold_id is required for this action");
 		await expect(call(host, { action: "search", query: " " })).rejects.toThrow("query is required for this action");
-		expect(host.decisions).toBe(0);
+		expect(host.decisions).toBe(2);
 	});
 
 	it("reports the status from the host's branch and context fill", async () => {
@@ -132,6 +134,15 @@ describe("the context_fold tool", () => {
 			`Folded 2 step(s), about ${tokens} tokens, into fold e1. From your next request on, the summary stands in for them; unfold e1 restores them.`,
 		);
 		expect(foldReplacements(branchOf(log)).map((replacement) => replacement.firstEntryId)).toEqual(["a1"]);
+	});
+
+	it("treats empty bounds like omitted ones and folds the default range", async () => {
+		const log = scenario();
+		const text = await call(createHost(log), { action: "fold", from: "", to: " ", summary: "found it" });
+		const entry = log.entries.at(-1);
+		const data = entry?.type === "custom" ? entry.data : undefined;
+		expect(data).toMatchObject({ firstEntryId: "a1", lastEntryId: "r-a3", summary: "found it", steps: 3 });
+		expect(text).toMatch(/^Folded 3 step\(s\)/);
 	});
 
 	it("says how much an extension re-sends without the prompt cache", async () => {
@@ -176,7 +187,7 @@ describe("the context_fold tool", () => {
 			/^folds go in order: start at a1/,
 		);
 		await expect(call(host, { action: "unfold", fold_id: "a1" })).rejects.toThrow(
-			'a1 is not a fold in force; list them with action "status"',
+			"a1 is not a fold in force. No fold is in force.",
 		);
 		expect(log.entries.length).toBe(before);
 		expect(log.leaf).toBe("r-now");
@@ -202,7 +213,9 @@ describe("the context_fold tool", () => {
 		expect(results[0]?.status).toBe("fulfilled");
 		expect(results[1]).toMatchObject({
 			status: "rejected",
-			reason: new Error("a1 is already folded into e1; name the fold instead, or unfold it first"),
+			reason: new Error(
+				'a1 is already folded into e1. Use context_fold with action "fold" and this summary, omitting "from" and "to".',
+			),
 		});
 		expect(log.entries.filter((entry) => entry.type === "custom")).toHaveLength(1);
 	});

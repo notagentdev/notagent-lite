@@ -1,12 +1,4 @@
-import {
-	type ActiveFold,
-	contains,
-	type FoldAnalysis,
-	type FoldInput,
-	type IndexRange,
-	type Step,
-	toAnalysis,
-} from "./folds.ts";
+import { contains, type FoldAnalysis, type FoldInput, type IndexRange, type Step, toAnalysis } from "./folds.ts";
 import { foldMessageTokenBound } from "./message.ts";
 import { FOLD_ENTRY_TYPE, type FoldRecord, UNFOLD_ENTRY_TYPE, type UnfoldRecord } from "./records.ts";
 
@@ -37,8 +29,8 @@ export interface PlannedUnfold {
 export type PlanResult<T> = { ok: true; plan: T } | { ok: false; error: string };
 
 export interface FoldRequest {
-	from: string;
-	to: string;
+	from?: string;
+	to?: string;
 	summary: string;
 }
 
@@ -85,11 +77,8 @@ function endBound(analysis: FoldAnalysis, id: string): Bound | undefined {
 function unknownIdError(analysis: FoldAnalysis, id: string): string {
 	const step = analysis.step(id);
 	const container = step && analysis.foldContaining(step);
-	if (container) return `${id} is already folded into ${container.id}; name the fold instead, or unfold it first`;
-	return (
-		`${id} is not a foldable step or an active fold; list them with action "status". ` +
-		"The newest step, the one making this call, cannot be folded."
-	);
+	if (container) return `${id} is already folded into ${container.id}`;
+	return `${id} is not a finished unfolded step or an active fold`;
 }
 
 /** The fold record for a range of whole units, with the descriptive counts the specification asks for. */
@@ -118,106 +107,55 @@ export function paysOff(balance: FoldBalance): boolean {
 	return saved > 0 && balance.tailTokens <= saved;
 }
 
-/**
- * The oldest unit (foldable step or fold) starting at or after `searchFrom` that a fold from `foldStart` must
- * reach to pay off, given the size of its summary message, or undefined when no finished unit is far enough.
- */
-export function guardedEnd(
-	analysis: FoldAnalysis,
-	foldStart: number,
-	searchFrom: number,
-	summaryTokens: (range: IndexRange) => number,
-): Step | ActiveFold | undefined {
-	return analysis.unitsFrom(searchFrom).find((unit) => {
-		const range = { start: foldStart, end: unit.end };
-		return paysOff(foldBalance(analysis, range, summaryTokens(range)));
-	});
-}
+export const WAIT_FOR_REMINDER = "Nothing can be folded yet. Continue with the task until a context reminder arrives.";
 
-/**
- * Why a fold should reach the newest finished step rather than the guard's minimum: on Anthropic's prices a
- * re-sent token is written to the cache at 1.25 and a saved one would have been read at 0.1, so a fold that
- * re-sends as much as it removes pays back only after about twelve later requests (measured in
- * test/cache/chr.test.ts and docs/cache-hit-rate.md); one up to the newest finished step re-sends almost nothing
- * and is paid back once the fold call's own request is, two or three requests later.
- */
-export const PAYBACK_NOTE =
-	"a fold that re-sends as much as it removes pays that back only after about twelve more requests, " +
-	"one up to the newest finished step after two or three";
-
-/** Where a refused fold should reach: the guard's minimum, and the newest finished step if that is further. */
-function reachAdvice(reach: Step | ActiveFold, newest: Step | undefined): string {
-	if (newest === undefined || newest.end <= reach.end) return `extend it to ${reach.id}, the newest finished step`;
-	return `extend it to at least ${reach.id}, better to ${newest.id}, the newest finished step (${PAYBACK_NOTE})`;
-}
-
-function guardError(
-	to: string,
-	balance: FoldBalance,
-	reach: Step | ActiveFold | undefined,
-	newest: Step | undefined,
-): string {
+function guardError(to: string, balance: FoldBalance): string {
 	const { removedTokens, summaryTokens, tailTokens } = balance;
 	const saved = removedTokens - summaryTokens;
-	const later = reach
-		? reachAdvice(reach, newest)
-		: "no finished step reaches far enough yet, so fold later, when more finished work is behind you";
 	if (saved <= 0) {
 		return (
 			`the fold would not shrink the context: it removes about ${removedTokens} tokens but its summary adds about ` +
-			`${summaryTokens}; write a shorter summary or ${later}`
+			`${summaryTokens}; the context after a fold is re-sent without the prompt cache`
 		);
 	}
 	return (
 		`the fold saves about ${saved} tokens (it removes about ${removedTokens}, its summary adds about ${summaryTokens}) ` +
-		`but leaves about ${tailTokens} tokens after ${to}, and everything after a fold is re-sent without the prompt ` +
-		`cache; ${later}`
+		`but leaves about ${tailTokens} tokens after ${to}, and everything after a fold is re-sent without the prompt cache`
 	);
 }
 
-/**
- * Checks a fold request and returns the record to append, or the exact error text for the model. Order:
- * oldest unfolded step first (or the fold right before it, to extend it), whole steps and whole folds only,
- * no separated tool exchange, and the fold must pay off for the next request (see {@link paysOff}).
- */
-export function planFold(input: FoldInput, request: FoldRequest): PlanResult<PlannedFold> {
-	const summary = request.summary.trim();
-	if (summary === "") return failure("summary must not be empty: it is all that remains of the folded steps");
-	const { from, to } = request;
-	const analysis = toAnalysis(input);
-	const first = startBound(analysis, from);
-	if (first === undefined) return failure(unknownIdError(analysis, from));
-	const last = endBound(analysis, to);
-	if (last === undefined) return failure(unknownIdError(analysis, to));
-	const range: IndexRange = { start: first.index, end: last.index };
-	if (range.start > range.end) return failure(`${from} comes after ${to}; give the older step as from`);
+/** The default's end includes the reminder delivered immediately after that step, if present. */
+export function defaultEnd(step: Step): Bound {
+	const reminder = step.trailingReminder;
+	return reminder ? { index: reminder.index, entryId: reminder.id } : { index: step.end, entryId: step.lastEntryId };
+}
 
+function checkFold(analysis: FoldAnalysis, { from, to, summary }: FoldRequest): PlanResult<PlannedFold> {
 	const oldest = analysis.firstFoldable;
-	if (oldest === undefined) return failure("no finished steps to fold yet");
+	const newest = analysis.lastFoldable;
+	if (oldest === undefined || newest === undefined) return failure("no finished steps to fold yet");
+
+	const startId = from ?? oldest.id;
+	const endId = to ?? newest.id;
+	const first = startBound(analysis, startId);
+	if (first === undefined) return failure(unknownIdError(analysis, startId));
+	const last = to === undefined ? defaultEnd(newest) : endBound(analysis, endId);
+	if (last === undefined) return failure(unknownIdError(analysis, endId));
+	const range: IndexRange = { start: first.index, end: last.index };
+	if (range.start > range.end) return failure(`${startId} comes after ${endId}`);
+
 	const preceding = analysis.foldBefore(oldest.start);
 	const extended = preceding?.start === range.start ? preceding : undefined;
 	if (range.start !== oldest.start && extended === undefined) {
-		const extend = preceding ? `, or at fold ${preceding.id} to extend it` : "";
-		return failure(
-			`folds go in order: start at ${oldest.id}, the oldest unfolded step${extend}. ` +
-				"A fold further back would re-send everything after it without the prompt cache.",
-		);
+		return failure(`folds go in order: start at ${oldest.id}, the oldest unfolded step`);
 	}
-	// Steps keep calls with their results, but an unusual history can interleave them differently, and a
-	// provider rejects a request with an orphaned half.
+	// An unusual history can interleave a tool result with another step, which makes that cut unsafe.
 	const separated = analysis.crossingAt(range.start) ?? analysis.crossingAt(range.end + 1);
-	if (separated !== undefined) {
-		return failure(`the range separates tool call ${separated} from its result; include both or neither`);
-	}
+	if (separated !== undefined) return failure(`the range separates tool call ${separated} from its result`);
 
 	const record = recordFor(analysis, range, [first.entryId, last.entryId], summary);
 	const balance = foldBalance(analysis, range, foldMessageTokenBound(record));
-	if (!paysOff(balance)) {
-		const summaryFor = (candidate: IndexRange) =>
-			foldMessageTokenBound(recordFor(analysis, candidate, [first.entryId, last.entryId], summary));
-		const reach = guardedEnd(analysis, range.start, range.end + 1, summaryFor);
-		return failure(guardError(to, balance, reach, analysis.lastFoldable));
-	}
+	if (!paysOff(balance)) return failure(guardError(endId, balance));
 	return {
 		ok: true,
 		plan: {
@@ -229,11 +167,34 @@ export function planFold(input: FoldInput, request: FoldRequest): PlanResult<Pla
 	};
 }
 
+/** Validate the requested range and only suggest a retry if the same summary passes with the defaults. */
+export function planFold(input: FoldInput, { from, to, summary }: FoldRequest): PlanResult<PlannedFold> {
+	const analysis = toAnalysis(input);
+	const trimmed = summary.trim();
+	if (trimmed === "") {
+		const advice = analysis.firstFoldable
+			? 'Call context_fold again with action "fold" and a summary.'
+			: WAIT_FOR_REMINDER;
+		return failure(`summary must not be empty: it is all that remains of the folded steps. ${advice}`);
+	}
+	const result = checkFold(analysis, { from, to, summary: trimmed });
+	if (result.ok) return result;
+	const retry = (from !== undefined || to !== undefined) && checkFold(analysis, { summary: trimmed }).ok;
+	const advice = retry
+		? 'Use context_fold with action "fold" and this summary, omitting "from" and "to".'
+		: WAIT_FOR_REMINDER;
+	return failure(`${result.error}. ${advice}`);
+}
+
 /** Checks an unfold request: the fold must be in force. */
 export function planUnfold(input: FoldInput, foldId: string): PlanResult<PlannedUnfold> {
 	const analysis = toAnalysis(input);
 	const fold = analysis.fold(foldId);
-	if (fold === undefined) return failure(`${foldId} is not a fold in force; list them with action "status"`);
+	if (fold === undefined) {
+		const ids = analysis.folds.map((candidate) => candidate.id);
+		const inForce = ids.length > 0 ? `The folds in force are ${ids.join(", ")}.` : "No fold is in force.";
+		return failure(`${foldId} is not a fold in force. ${inForce}`);
+	}
 	const restored = [...analysis.folds.filter((candidate) => candidate !== fold), ...fold.covered];
 	const last = analysis.branch.length - 1;
 	const rewrittenTokens = analysis.contextUpTo(last, restored) - analysis.contextUpTo(fold.start - 1, restored);

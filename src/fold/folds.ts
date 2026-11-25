@@ -32,6 +32,8 @@ export interface Step extends IndexRange {
 	id: string;
 	/** The id of the step's last entry: its last tool result, or the assistant entry itself. */
 	lastEntryId: string;
+	/** A reminder delivered immediately after this step, included only by a default end. */
+	trailingReminder?: { index: number; id: string };
 	/** Estimated tokens the step contributes to the context, after context edits. */
 	tokens: number;
 	preview: string;
@@ -260,13 +262,6 @@ export class FoldAnalysis {
 		return candidate && candidate.end < index ? candidate : undefined;
 	}
 
-	/** Foldable steps and folds in force that start at or after `index`, sorted by start. */
-	unitsFrom(index: number): (Step | ActiveFold)[] {
-		const steps = this.openSteps.slice(lowerBound(this.openSteps, index)).filter((step) => !step.hidden);
-		const folds = this.inForce.slice(lowerBound(this.inForce, index));
-		return [...steps, ...folds].sort((a, b) => a.start - b.start);
-	}
-
 	/** The id of a tool call whose call and result lie on different sides of the cut before `index`. */
 	crossingAt(index: number): string | undefined {
 		return this.crossings.get(index);
@@ -369,7 +364,14 @@ export class FoldAnalysis {
 		if (record) this.replayFold(entry, index, record);
 		const target = readUnfoldTarget(entry);
 		if (target !== undefined) this.replayUnfold(index, target);
-		if (entry.type === "custom_message" && entry.customType === FOLD_REMINDER_TYPE) this.mark = this.mass;
+		if (entry.type === "custom_message" && entry.customType === FOLD_REMINDER_TYPE) {
+			this.mark = this.mass;
+			const newest = this.allSteps.at(-1);
+			if (newest?.end === index - 1) {
+				newest.trailingReminder = { index, id: entry.id };
+				this.stepAtEnd.set(index, newest);
+			}
+		}
 	}
 
 	private trackSteps(entry: SessionEntry, index: number, messages: readonly AgentMessage[], tokens: number): void {
@@ -394,6 +396,8 @@ export class FoldAnalysis {
 		} else if (role === "toolResult") {
 			if (newest && this.newestOpen) {
 				this.stepAtEnd.delete(newest.end);
+				if (newest.trailingReminder) this.stepAtEnd.delete(newest.trailingReminder.index);
+				newest.trailingReminder = undefined;
 				newest.end = index;
 				newest.lastEntryId = entry.id;
 				newest.tokens += tokens;

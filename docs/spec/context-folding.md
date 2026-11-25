@@ -50,12 +50,20 @@ context_fold is only available in the main session
 unknown action `{other}`; use status, fold, unfold or search
 ```
 
+**better-pi difference.** For `fold`, a nonblank `summary` is sufficient. Omitted `from` and `to`
+resolve to the oldest unfolded and newest finished steps. Explicit IDs retain their range checks.
+The default covers the most finished work and leaves the smallest tail to rewrite.
+
 The default system prompt includes these verbatim lines in the tool list and guidelines, respectively. A custom replacement prompt bypasses this assembly. [`core/tools/context_fold.rs:151–159`; `core/agent_session.rs:1443–1459`; `core/system_prompt.rs:84–133,164–187`]
 
 ```text
 - context_fold: Fold finished work into your own summaries to keep the context small
 - When a context reminder arrives, or a long stretch of finished tool work is behind you, fold it with context_fold in one piece, starting at the oldest unfolded step, with a summary that keeps every detail you still need. Do not fold after every step: each fold costs prompt cache.
 ```
+
+**better-pi difference.** The description and default prompt ask the model to fold when reminded or
+after a long finished stretch, using a summary alone. Avoid folding after every step and skip the
+`status` round trip. A fold can share a reply with other tool calls to save a request.
 
 ## Entries and projection
 
@@ -97,6 +105,10 @@ the range cuts through fold {foldId}; include all of it or none of it
 the range contains nothing to fold
 ```
 
+**better-pi difference.** The oldest-first and cache saving checks apply to both explicit and default
+ranges. A refusal offers the summary-only call only when the same summary passes those checks with
+default bounds. Otherwise it asks the model to continue until a reminder.
+
 ## Results and search
 
 `status` emits these newline-separated templates in the displayed order, with the applicable alternatives. The token estimate sums the live messages. The window comes from the current model catalog entry, falling back to the session model snapshot. A window of zero means unknown. Percent is integer floor of saturating `tokens * 100 / window`. Step and fold headers include their count. Omit the fold section if empty and use only the first summary line in each fold row. [`core/agent_session.rs:408–410,4027–4071,5172–5184`]
@@ -112,6 +124,9 @@ The next fold starts at {stepId}, or at fold {foldId} to extend it.
 Folds in force ({count}):
 - {foldId} {steps} step(s), ~{foldedTokens} tokens folded: {firstLine}
 ```
+
+**better-pi difference.** Status gives the default start and newest finished endpoint. The minimum
+endpoint allowed by the cache guard is a poor target because it can leave a large tail to rewrite.
 
 `fold` appends its record and marks context dirty. `unfold` requires a currently active fold, appends the tombstone and marks context dirty. The context change lands on the next provider request. Search walks active saved ranges in start order, then raw entries and their converted messages. Recursively collect string values separated by newlines, except fields named `id`, `timestamp`, or `toolCallId`. Match nonoverlapping substrings of the trimmed, lowercased query against lowercased text. Return at most 20 occurrences, including multiple hits in an entry. The source takes roughly 80 UTF-8 bytes either side of the match, clamps to character boundaries, and collapses whitespace. Unicode lowercasing can change byte offsets; better-pi must map match offsets back to the original text before clipping snippets. [`core/agent_session.rs:418–419,4073–4119`; `core/context_fold.rs:459–542`]
 
@@ -135,6 +150,13 @@ Exact reminder. [`core/agent_session.rs:4011–4013`]
 ```text
 [Context reminder: {count} finished step(s), about {mass} tokens, have built up since the last fold. Fold what the task no longer needs verbatim into one summary: context_fold with action "fold", from "{first}" up to at most "{last}". Keep in the summary what later work still needs: paths, exact values, decisions, open problems.]
 ```
+
+**better-pi difference.** The reminder reports the count and estimated mass of the steps the next
+summary-only fold will cover. It includes the step that is newest when the reminder is written, which
+is finished by the time the model responds. A default fold also covers an adjacent reminder after the
+endpoint so its text leaves the prompt with the work it describes. The hidden journal entry and the
+growth watermark stay independent of that additional step. If a context edit hides the newest step,
+the reminder waits until it can name a visible endpoint.
 
 A fold takes effect before the fullness check and needs no separate summarization request. Compaction preparation summarizes the same fold-enabled/disabled conversation projection, while selecting retained user input from raw entries. Successful compaction writes the ordinary checkpoint and rebuilds context. Older fold records stay on disk and cease applying beyond that checkpoint. Branching to before a fold, unfold, or checkpoint changes which operations are ancestors and replays the corresponding state. Resume rebuilds from entries and the current folding setting; disabling folding reveals history within the compaction window. [`core/agent_session.rs:3810–3852,4213–4267`; `core/compaction/compaction.rs:630–699`; `core/context_fold.rs:107–135`; `core/session_manager.rs:693–729,1936–1978,2064–2072`; `core/agent_session.rs:5018–5051`; `core/sdk.rs:67–72`; `crates/notagent/tests/context_fold_resume.rs:62–86`]
 

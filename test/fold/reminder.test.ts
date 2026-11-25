@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { foldableSteps, planFold, reminder } from "../../src/fold/index.ts";
 import {
 	addCompaction,
+	addContextEdit,
 	addFold,
 	addMessage,
 	addReminder,
@@ -40,11 +41,28 @@ function remind(log: Log, id: string): void {
 describe("fold reminders", () => {
 	it("names the foldable steps, their mass and the range to fold", () => {
 		const log = logWithSteps(3);
-		const steps = foldableSteps(branchOf(log));
+		const text = due(log);
+		remind(log, "n1");
+		addStep(log, "a4", "fold call");
+		const branch = branchOf(log);
+		const steps = foldableSteps(branch);
 		const mass = steps.reduce((total, step) => total + step.tokens, 0);
-		expect(due(log)).toBe(
-			`[Context reminder: 2 finished step(s), about ${mass} tokens, have built up since the last fold. Fold what the task no longer needs verbatim into one summary: context_fold with action "fold", from "a1" up to at most "a2". Keep in the summary what later work still needs: paths, exact values, decisions, open problems.]`,
+		expect(text).toBe(
+			`[Context reminder: 3 finished step(s), about ${mass} tokens, from "a1" through "a3". Call context_fold with action "fold" and a summary to fold all of them. Omit "from" and "to". Keep paths, exact values, decisions and their reasons, and open problems in the summary.]`,
 		);
+		const planned = planFold(branch, { summary: "s" });
+		if (!planned.ok) throw new Error(planned.error);
+		expect(planned.plan.data).toMatchObject({ firstEntryId: "a1", lastEntryId: "n1", steps: 3 });
+		addFold(log, "f1", planned.plan.data);
+		expect(foldableSteps(branchOf(log))).toEqual([]);
+	});
+
+	it("waits for a visible newest step before naming the range", () => {
+		const log = logWithSteps(3);
+		addContextEdit(log, "hide", "a3", null);
+		expect(due(log)).toBeUndefined();
+		addStep(log, "a4", "visible work");
+		expect(due(log)).toContain('from "a1" through "a4"');
 	});
 
 	it("stays quiet while the context is smaller than the threshold", () => {

@@ -1,3 +1,5 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, getCurrentTools, type Message } from "@earendil-works/pi-ai";
 import { builtinModels, getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import { expect, it, vi } from "vitest";
@@ -94,6 +96,37 @@ it("calls the real context_fold tool, keeps the provider prefix byte for byte an
 	await runtime.newSession();
 	await runtime.switchSession(path);
 	expect(runtime.getContextUsage()?.tokens).toBe(usage);
+});
+
+it("applies a fold batched with a read and sends both paired results in the next request", async () => {
+	const retired = "earlier evidence ".repeat(240);
+	const { runtime, faux, cwd, payloads, session } = await fixture([fauxAssistantMessage(retired)], { payload: true });
+	await writeFile(join(cwd, "next.txt"), "fresh evidence");
+	await runtime.prompt("Investigate the first result");
+	const fold = fauxToolCall("context_fold", { action: "fold", summary: "Retained findings" }, { id: "toolu_fold" });
+	const read = fauxToolCall("read", { path: "next.txt" }, { id: "toolu_read" });
+	faux.appendResponses([fauxAssistantMessage([fold, read]), fauxAssistantMessage("Finished")]);
+	await runtime.prompt("Continue the investigation");
+
+	expect(payloads).toHaveLength(3);
+	const after = required(payloads[2]);
+	expect(after.map(text).join("\n")).toContain("Retained findings");
+	expect(after.map(text)).not.toContain(retired);
+	const batch = after.findIndex((message) => message.role === "assistant");
+	expect(after[batch]).toMatchObject({ role: "assistant", content: [fold, read] });
+	expect(after.slice(batch + 1)).toEqual([
+		expect.objectContaining({ role: "toolResult", toolCallId: fold.id, isError: false }),
+		expect.objectContaining({ role: "toolResult", toolCallId: read.id, isError: false }),
+	]);
+	expect(text(required(after.at(-1)))).toContain("fresh evidence");
+	expect(
+		session.getEntries().filter((entry) => entry.type === "custom" && entry.customType === FOLD_ENTRY_TYPE),
+	).toHaveLength(1);
+	const wire = await anthropicPayload(after);
+	for (const call of [fold, read]) {
+		expect(wire.blocks.some((block) => block.includes(`"id":"${call.id}"`))).toBe(true);
+		expect(wire.blocks.some((block) => block.includes(`"tool_use_id":"${call.id}"`))).toBe(true);
+	}
 });
 
 it("returns the context_fold tail guard as a tool error without appending fold metadata", async () => {

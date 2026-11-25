@@ -4,7 +4,7 @@
  * billed by Anthropic's documented cache rules. See docs/cache-hit-rate.md for the method and its limits.
  */
 import { afterAll, describe, expect, it } from "vitest";
-import { FOLD_ENTRY_TYPE } from "../../src/fold/index.ts";
+import { FOLD_ENTRY_TYPE, foldableSteps, planFold } from "../../src/fold/index.ts";
 import type { SessionManager } from "../../src/session/index.ts";
 import {
 	type FoldCall,
@@ -14,6 +14,7 @@ import {
 	investigator,
 	type Policy,
 	parseStatus,
+	readCall,
 	reportedRewrite,
 	type Status,
 	statusCall,
@@ -72,7 +73,7 @@ interface RunOptions {
 async function investigate(options: RunOptions): Promise<Run> {
 	const agent = investigator({ files: options.files, turnEnds: options.turnEnds, policy: options.policy });
 	const { runtime, session, simulator } = await simulatedSession({
-		script: agent.script,
+		script: (request) => agent.script(request, session),
 		folding: options.folding,
 		files: investigationFiles(options.files),
 	});
@@ -146,15 +147,23 @@ function paybackReads(run: Run, plain: Run, foldRequest: number): number | undef
 const rows: string[] = [];
 afterAll(() => {
 	if (rows.length === 0) return;
-	const header = "scenario | requests | cache read | cache write | uncached | hit rate | cost (input-token eq.) | vs A";
+	const header =
+		"scenario | requests | cache read | cache write | uncached | hit rate | cost (input-token eq.) | cost change";
 	console.log(
 		["SIMULATED prompt-cache bill", header, "--- | ---: | ---: | ---: | ---: | ---: | ---: | ---:", ...rows].join("\n"),
 	);
 });
 
-/** Folds when a reminder asks, from and to exactly what it names. */
-const foldOnReminder: Policy = (turn) =>
-	turn.reminder && turn.foldTool ? foldCall(turn.reminder.from, turn.reminder.to) : undefined;
+/** Replays the old explicit reminder policy for B, C and E. */
+const legacyFoldOnReminder: Policy = (turn, state, session) => {
+	if (!turn.reminder || !turn.foldTool) return undefined;
+	const end = foldableSteps(session.getBranch()).at(-1);
+	return end ? foldCall(turn.reminder.from, end.id) : undefined;
+};
+
+function defaultFold(summary: string) {
+	return { name: "context_fold", input: { action: "fold", summary } };
+}
 
 function expectFrameReadOnEveryRequest(run: Run) {
 	// The system prompt and the tool declarations are read from cache on every request after the first.
@@ -217,7 +226,7 @@ describe("SIMULATED Anthropic prompt cache: context folding", () => {
 		"B: one fold at the reminder reads the session start from cache, recovers at once and costs less than A",
 		async () => {
 			const [run, plain] = await Promise.all([
-				investigate({ files: 34, folding: true, policy: foldOnReminder }),
+				investigate({ files: 34, folding: true, policy: legacyFoldOnReminder }),
 				baseline("34", { files: 34 }),
 			]);
 			const folds = acceptedFolds(run);
@@ -226,6 +235,9 @@ describe("SIMULATED Anthropic prompt cache: context folding", () => {
 			if (!fold) throw new Error("no fold");
 			expectFrameReadOnEveryRequest(run);
 			expectPrefixReadAfterFold(fold.post, fold.foldId, true);
+			const [readId] = request(run, fold.call.request - 1).toolUseIds;
+			const rewritten = fold.post.blocks.slice(summaryIndex(fold.post, fold.foldId));
+			expect(rewritten.some(({ block }) => block.type === "tool_result" && block.tool_use_id === readId)).toBe(true);
 			// Steady state again on the very next request: only the post-fold request misses.
 			expect(rewrites(run)).toEqual([fold.post.index]);
 			expect(run.totals.cost).toBeLessThan(plain.totals.cost);
@@ -251,7 +263,7 @@ describe("SIMULATED Anthropic prompt cache: context folding", () => {
 		"C: consecutive folds each read everything up to the previous summary and together cost less than A",
 		async () => {
 			const [run, plain] = await Promise.all([
-				investigate({ files: 80, folding: true, policy: foldOnReminder }),
+				investigate({ files: 80, folding: true, policy: legacyFoldOnReminder }),
 				baseline("80", { files: 80 }),
 			]);
 			const folds = acceptedFolds(run);
@@ -317,7 +329,7 @@ describe("SIMULATED Anthropic prompt cache: context folding", () => {
 		let first: string | undefined;
 		let extended: string | undefined;
 		let foldedAt = 0;
-		const policy: Policy = (turn, state) => {
+		const policy: Policy = (turn, state, session) => {
 			if (state.lastCall?.action === "fold" && turn.result && !turn.result.isError) {
 				const id = foldedId(turn.result.text);
 				if (first === undefined) first = id;
@@ -332,7 +344,7 @@ describe("SIMULATED Anthropic prompt cache: context folding", () => {
 			}
 			if (first && !extended && afterRead && state.reads === foldedAt + 6) return statusCall();
 			if (extended && afterRead && state.reads === foldedAt + unfoldAfter) return unfoldCall(extended);
-			return first ? undefined : foldOnReminder(turn, state);
+			return first ? undefined : legacyFoldOnReminder(turn, state, session);
 		};
 		const run = await investigate({ files, folding: true, policy });
 		const extension = acceptedFolds(run).find((fold) => fold.foldId === extended);
@@ -389,6 +401,99 @@ describe("SIMULATED Anthropic prompt cache: context folding", () => {
 			console.log(`SIMULATED E warm: unfold ${JSON.stringify(unfold)}`);
 			rows.push(formatRow("A (40 reads, no folding)", plain.totals));
 			rows.push(formatRow("E (40 reads, fold, extend, unfold 1 min later)", run.totals, plain.totals));
+		},
+		TIMEOUT,
+	);
+
+	let reminderRun: Promise<Run> | undefined;
+	function foldAtReminder(combined: boolean): Promise<Run> {
+		return investigate({
+			files: 34,
+			folding: true,
+			policy: (turn, state) => {
+				if (!turn.reminder || !turn.foldTool) return undefined;
+				const fold = defaultFold(summaryOf(turn.reminder.from, turn.reminder.to));
+				if (!combined) return { toolCalls: [fold] };
+				const read = readCall(state.reads);
+				return { ...read, toolCalls: [fold, ...(read.toolCalls ?? [])] };
+			},
+		});
+	}
+
+	it(
+		"G1: a summary-only fold at the reminder succeeds and rewrites only the summary and fold step",
+		async () => {
+			reminderRun ??= foldAtReminder(false);
+			const [run, plain] = await Promise.all([reminderRun, baseline("34", { files: 34 })]);
+			expect(run.foldCalls).toHaveLength(1);
+			const [fold] = acceptedFolds(run);
+			if (!fold) throw new Error("no accepted fold");
+			expect(fold.call.input).toEqual({ action: "fold", summary: expect.any(String) });
+			expectPrefixReadAfterFold(fold.post, fold.foldId, true);
+			const rewritten = fold.post.blocks.slice(summaryIndex(fold.post, fold.foldId));
+			const [callId] = request(run, fold.call.request).toolUseIds;
+			expect(rewritten.map(({ block }) => block.type)).toEqual(["text", "tool_use", "tool_result"]);
+			expect(rewritten[1]?.block).toMatchObject({ id: callId, name: "context_fold" });
+			expect(rewritten[2]?.block).toMatchObject({ tool_use_id: callId });
+			expect(run.totals.requests).toBe(plain.totals.requests + 1);
+			expect(run.totals.cost).toBeLessThan(plain.totals.cost);
+			console.log(`SIMULATED G1: post-fold write ${fold.post.usage.cache_creation_input_tokens} tokens`);
+			rows.push(formatRow("G1 (34 reads, 1 default fold at reminder)", run.totals, plain.totals));
+		},
+		TIMEOUT,
+	);
+
+	it(
+		"G2: five early summary-only folds pass or fail the unchanged guard and each costs a request",
+		async () => {
+			const attemptAt = [0, 0, 1, 2, 3];
+			const [run, plain] = await Promise.all([
+				investigate({
+					files: 12,
+					folding: true,
+					policy: (turn, state) => {
+						if (state.reads !== attemptAt[0]) return undefined;
+						attemptAt.shift();
+						return { toolCalls: [defaultFold("Read the modules in order. Each record checked so far is ok.")] };
+					},
+				}),
+				baseline("12", { files: 12 }),
+			]);
+			expect(run.foldCalls.map((call) => call.result?.isError)).toEqual([true, true, false, false, false]);
+			expect(run.foldCalls[0]?.result?.text).toMatch(/no finished steps to fold yet.*until a context reminder arrives/);
+			expect(run.foldCalls[1]?.result?.text).toMatch(/would not shrink the context.*until a context reminder arrives/);
+			expect(acceptedFolds(run)).toHaveLength(3);
+			expect(run.totals.requests).toBe(plain.totals.requests + 5);
+			rows.push(formatRow("G2 (12 reads, 5 early default fold attempts)", run.totals, plain.totals));
+		},
+		TIMEOUT,
+	);
+
+	it(
+		"G3: a fold sent with the next read takes effect and adds no request",
+		async () => {
+			reminderRun ??= foldAtReminder(false);
+			const [run, separate, plain] = await Promise.all([
+				foldAtReminder(true),
+				reminderRun,
+				baseline("34", { files: 34 }),
+			]);
+			expect(run.foldCalls).toHaveLength(1);
+			const [fold] = acceptedFolds(run);
+			if (!fold) throw new Error("no accepted fold");
+			expect(run.readRequests).toContain(fold.call.request);
+			expect(run.totals.requests).toBe(plain.totals.requests);
+			expect(run.totals.requests).toBe(separate.totals.requests - 1);
+			const [foldId, readId] = request(run, fold.call.request).toolUseIds;
+			expect(fold.post.blocks.slice(summaryIndex(fold.post, fold.foldId) + 1).map(({ block }) => block)).toEqual([
+				expect.objectContaining({ type: "text" }),
+				expect.objectContaining({ type: "tool_use", id: foldId, name: "context_fold" }),
+				expect.objectContaining({ type: "tool_use", id: readId, name: "read" }),
+				expect.objectContaining({ type: "tool_result", tool_use_id: foldId }),
+				expect.objectContaining({ type: "tool_result", tool_use_id: readId }),
+			]);
+			expect(run.totals.cost).toBeLessThan(separate.totals.cost);
+			rows.push(formatRow("G3 (34 reads, default fold batched with read; vs G1)", run.totals, separate.totals));
 		},
 		TIMEOUT,
 	);
@@ -482,6 +587,13 @@ describe("SIMULATED Anthropic prompt cache: context folding", () => {
 				]);
 				const refused = guarded.foldCalls.filter((call) => call.input.action === "fold");
 				expect(refused).toHaveLength(attemptAt.length);
+				expect(guarded.totals.requests - plain.totals.requests).toBe(3 * refused.length);
+				const refusalRequests = refused.map((call) => costOf(request(guarded, call.request + 1)));
+				console.log(
+					`SIMULATED F1: ${refused.length} attempts, ${guarded.totals.requests - plain.totals.requests} additional requests; ` +
+						`mean extra input cost per attempt ${((guarded.totals.cost - plain.totals.cost) / refused.length).toFixed(1)}; ` +
+						`post-refusal request costs ${JSON.stringify(refusalRequests.map((cost) => Math.round(cost)))}`,
+				);
 				for (const call of refused) {
 					expect(call.result?.isError).toBe(true);
 					expect(call.result?.text).toMatch(/is re-sent without the prompt cache/);
@@ -506,7 +618,7 @@ describe("SIMULATED Anthropic prompt cache: context folding", () => {
 		);
 
 		it(
-			"refuses a fold out of order and a short fold with a large tail; the newest-step fold the refusal recommends pays, the minimum one barely",
+			"refuses a fold out of order and a short fold with a large tail; the default the refusal recommends pays, the old minimum barely",
 			async () => {
 				/** What the model does after the refusal: fold where the refusal says, at its minimum, or force the refused fold. */
 				type Reaction = "newest" | "minimum" | "forced";
@@ -514,7 +626,7 @@ describe("SIMULATED Anthropic prompt cache: context folding", () => {
 					let status: Status | undefined;
 					let target: string | undefined;
 					let done = false;
-					const policy: Policy = (turn, state) => {
+					const policy: Policy = (turn, state, session) => {
 						if (done) return undefined;
 						const [oldest, second, third] = status?.steps ?? [];
 						if (turn.reminder && turn.foldTool && !status) return statusCall();
@@ -532,10 +644,15 @@ describe("SIMULATED Anthropic prompt cache: context folding", () => {
 							return foldCall(oldest.id, third.id);
 						}
 						if (state.lastCall?.action === "fold" && turn.result?.isError) {
-							const advice = /extend it to at least (\S+), better to (\S+), the newest finished step/.exec(
-								turn.result.text,
-							);
-							target = reaction === "newest" ? advice?.[2] : advice?.[1];
+							const branch = session.getBranch();
+							const candidates = foldableSteps(branch);
+							const call = state.foldCalls.at(-1);
+							const summary = String(call?.input.summary);
+							// Reproduce the old minimum as a counterfactual, without taking it from current guidance.
+							target =
+								reaction === "newest"
+									? candidates.at(-1)?.id
+									: candidates.find(({ id }) => planFold(branch, { from: oldest?.id, to: id, summary }).ok)?.id;
 							return { text: "The fold was refused; continuing." };
 						}
 						if (turn.prompt === "continue" && oldest && second) {
@@ -563,7 +680,7 @@ describe("SIMULATED Anthropic prompt cache: context folding", () => {
 				]);
 				const [outOfOrder, short] = newest.foldCalls.filter((call) => call.input.action === "fold");
 				expect(outOfOrder?.result?.text).toMatch(/^folds go in order: start at /);
-				expect(short?.result?.text).toMatch(/leaves about \d+ tokens after .* extend it to at least \S+, better to /);
+				expect(short?.result?.text).toMatch(/leaves about \d+ tokens after .* omitting "from" and "to"/);
 				const paybacks: Record<string, number | undefined> = {};
 				for (const [name, run] of Object.entries({ newest, minimum })) {
 					const folds = acceptedFolds(run);

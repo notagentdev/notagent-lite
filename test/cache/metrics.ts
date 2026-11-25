@@ -78,7 +78,8 @@ export function blocksThrough(request: BilledRequest, toolUseId: string): number
 }
 
 export function formatRow(name: string, run: Totals, baseline?: Totals): string {
-	const saving = baseline ? `${(((baseline.cost - run.cost) / baseline.cost) * 100).toFixed(1)} %` : "–";
+	const change = baseline ? ((run.cost - baseline.cost) / baseline.cost) * 100 : undefined;
+	const delta = change === undefined ? "–" : `${change > 0 ? "+" : ""}${change.toFixed(1)} %`;
 	return [
 		name,
 		run.requests,
@@ -87,6 +88,6 @@ export function formatRow(name: string, run: Totals, baseline?: Totals): string 
 		run.input,
 		`${(run.hitRate * 100).toFixed(1)} %`,
 		Math.round(run.cost),
-		saving,
+		delta,
 	].join(" | ");
 }
