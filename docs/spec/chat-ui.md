@@ -1054,7 +1054,7 @@ Assembly:
 * If `left + 2 + right ≤ contentWidth`: `left + spaces + right`, right-aligned to the content
   width. Else the right part is truncated (no ellipsis) to `contentWidth − left − 2`, or dropped.
 * Colouring: `fg(dim, left)` and separately `fg(dim, padding + right)`.
-* **Quirk to reproduce exactly:** because `fg` closes with `ESC[39m` and does not re-open, any text
+* **Source product quirk:** because `fg` closes with `ESC[39m` and does not re-open, any text
   in the left part that follows an inner coloured segment (mode label, warning-coloured MCP or
   context) is drawn in the **default foreground**, not dim. [observed] `  manual 0.0%/0 … unknown`
   renders `manual` dim+bold and ` 0.0%/0` in the default foreground.
@@ -1070,6 +1070,26 @@ With notagent's default mode label:
 ```
   manual ↑12k ↓1.4k R45k CHR92.1% $0.042 6.1%/200k  claude-sonnet-4-5 • medium
 ```
+
+### 7.3 notagent-lite difference
+
+notagent-lite applies a foreground to each segment independently. Separators and padding use
+their own foreground after every segment, including after a warning or error. Width, alignment
+and truncation still use visible columns. A clipped segment retains its foreground.
+
+| Segment | Theme colour |
+|---|---|
+| Model ID | `text` in bold |
+| Provider prefix and `no-model` hint | `dim` |
+| Thinking level | Editor border token for that level (`thinkingOff`, `thinkingMinimal`, `thinkingLow`, `thinkingMedium`, `thinkingHigh`, `thinkingXhigh`, `thinkingMax`). The `thinking off` label is bold for legibility. |
+| Working directory | `border` (blue in both built-in themes) |
+| Git branch | `muted` |
+| Session name | `success` |
+| Token counters and cost | `muted` |
+| Cache hit rate | `success` at 90% and above, `warning` from 70% to below 90%, `error` below 70% |
+| Context fill | `error` above 90%, `warning` above 70% through 90%, `muted` through 70% or while shown as `?` |
+| Running-shell count | `borderAccent` (cyan in dark, teal in light) |
+| Separators, branch parentheses, padding and truncation dots | `dim` |
 
 ---
 

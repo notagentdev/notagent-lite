@@ -1,3 +1,4 @@
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { type Component, truncateToWidth, visibleWidth } from "@notagent-lite/tui";
 import type { Theme } from "../../config/index.ts";
 import { formatTokenCount } from "../text/format.ts";
@@ -32,7 +33,7 @@ export interface FooterState {
 	readonly contextPercent: number | undefined;
 	readonly contextWindow: number;
 	readonly model?: { readonly id: string; readonly provider: string; readonly reasoning: boolean };
-	readonly thinkingLevel: string;
+	readonly thinkingLevel: ThinkingLevel;
 	/** Providers with available models; the provider name is shown when there is more than one. */
 	readonly providerCount: number;
 	/** Running background shells. */
@@ -69,12 +70,11 @@ export class Footer implements Component {
 	render(width: number): string[] {
 		const padding = Math.min(PADDING, Math.floor(width / 2));
 		const contentWidth = Math.max(0, width - padding * 2);
-		const indent = blankRow(padding);
+		const indent = this.theme.fg("dim", blankRow(padding));
 		const rows = [indent + this.statsRow(contentWidth)];
 		const location = this.locationText();
 		if (location !== "") {
-			const dimmed = this.theme.fg("dim", location);
-			rows.push(indent + truncateToWidth(dimmed, contentWidth, this.theme.fg("dim", "...")));
+			rows.push(indent + truncateToWidth(location, contentWidth, this.theme.fg("dim", "...")));
 		}
 		return rows;
 	}
@@ -85,66 +85,81 @@ export class Footer implements Component {
 
 	private statsRow(contentWidth: number): string {
 		const { theme } = this;
-		let left = this.leftParts().join(" ");
-		if (visibleWidth(left) > contentWidth) left = truncateToWidth(left, contentWidth, "...");
-		const leftWidth = visibleWidth(left);
-		const right = this.rightText(leftWidth, contentWidth);
-		let remainder = "";
-		if (leftWidth + MIN_GAP + visibleWidth(right) <= contentWidth) {
-			remainder = blankRow(contentWidth - leftWidth - visibleWidth(right)) + right;
-		} else if (contentWidth - leftWidth - MIN_GAP > 0) {
-			const cut = truncateToWidth(right, contentWidth - leftWidth - MIN_GAP, "");
-			remainder = blankRow(contentWidth - leftWidth - visibleWidth(cut)) + cut;
+		let left = this.leftParts().join(theme.fg("dim", " "));
+		let leftWidth = visibleWidth(left);
+		if (leftWidth > contentWidth) {
+			left = truncateToWidth(left, contentWidth, theme.fg("dim", "..."));
+			leftWidth = visibleWidth(left);
 		}
-		// Each part is dimmed on its own: a coloured context figure closes with ESC[39m, which would end an outer
-		// dim early. What follows such a figure inside the left part is in the default colour, as in notagent.
-		return theme.fg("dim", left) + (remainder === "" ? "" : theme.fg("dim", remainder));
+		const available = contentWidth - leftWidth - MIN_GAP;
+		if (available < 0) return left;
+		const right = this.rightText(leftWidth, contentWidth);
+		const rightWidth = visibleWidth(right);
+		if (available === 0 && rightWidth > 0) return left;
+		const cut = rightWidth <= available ? right : truncateToWidth(right, available, "");
+		const cutWidth = cut === right ? rightWidth : visibleWidth(cut);
+		return left + theme.fg("dim", blankRow(contentWidth - leftWidth - cutWidth)) + cut;
 	}
 
 	private leftParts(): string[] {
 		const { theme, state } = this;
 		const { usage } = state;
 		const parts: string[] = [];
-		if (usage.input !== 0) parts.push(`↑${formatTokenCount(usage.input)}`);
-		if (usage.output !== 0) parts.push(`↓${formatTokenCount(usage.output)}`);
-		if (usage.cacheRead !== 0) parts.push(`R${formatTokenCount(usage.cacheRead)}`);
-		if (usage.cacheWrite !== 0) parts.push(`W${formatTokenCount(usage.cacheWrite)}`);
+		if (usage.input !== 0) parts.push(theme.fg("muted", `↑${formatTokenCount(usage.input)}`));
+		if (usage.output !== 0) parts.push(theme.fg("muted", `↓${formatTokenCount(usage.output)}`));
+		if (usage.cacheRead !== 0) parts.push(theme.fg("muted", `R${formatTokenCount(usage.cacheRead)}`));
+		if (usage.cacheWrite !== 0) parts.push(theme.fg("muted", `W${formatTokenCount(usage.cacheWrite)}`));
 		const rate = lastRequestCacheHitRate(state.latestPrompt);
-		if ((usage.cacheRead > 0 || usage.cacheWrite > 0) && rate !== undefined) parts.push(`CHR${rate.toFixed(1)}%`);
-		if (!state.subscription && usage.cost !== 0) parts.push(`$${usage.cost.toFixed(3)}`);
+		if ((usage.cacheRead > 0 || usage.cacheWrite > 0) && rate !== undefined) {
+			const color = rate >= 90 ? "success" : rate >= 70 ? "warning" : "error";
+			parts.push(theme.fg(color, `CHR${rate.toFixed(1)}%`));
+		}
+		if (!state.subscription && usage.cost !== 0) parts.push(theme.fg("muted", `$${usage.cost.toFixed(3)}`));
 		const hasMeasuredUsage = usage.input + usage.output + usage.cacheRead + usage.cacheWrite > 0;
 		const percent = state.contextPercent ?? (state.contextWindow === 0 || !hasMeasuredUsage ? 0 : undefined);
 		const window = formatTokenCount(state.contextWindow);
 		const context = percent === undefined ? `?/${window}` : `${percent.toFixed(1)}%/${window}`;
 		if (percent !== undefined && percent > 90) parts.push(theme.fg("error", context));
 		else if (percent !== undefined && percent > 70) parts.push(theme.fg("warning", context));
-		else parts.push(context);
+		else parts.push(theme.fg("muted", context));
 		return parts;
 	}
 
 	/** `model • level` plus running shells; `(provider) ` in front when several providers exist and it fits. */
 	private rightText(leftWidth: number, contentWidth: number): string {
 		const { theme, state } = this;
-		const model = state.model;
-		let right = model ? sanitizeLine(model.id) : "no-model";
-		if (model?.reasoning) right += state.thinkingLevel === "off" ? " • thinking off" : ` • ${state.thinkingLevel}`;
-		if (state.backgroundShells > 0) right += ` • ${theme.fg("accent", `${state.backgroundShells} bash`)}`;
+		const { model, thinkingLevel } = state;
+		const separator = theme.fg("dim", " • ");
+		let right = model ? theme.style(sanitizeLine(model.id), { fg: "text", bold: true }) : theme.fg("dim", "no-model");
+		if (model?.reasoning) {
+			const label = thinkingLevel === "off" ? theme.bold("thinking off") : thinkingLevel;
+			right += separator + theme.getThinkingBorderColor(thinkingLevel)(label);
+		}
+		if (state.backgroundShells > 0) right += separator + theme.fg("borderAccent", `${state.backgroundShells} bash`);
 		if (state.providerCount > 1 && model) {
-			const withProvider = `(${sanitizeLine(model.provider)}) ${right}`;
+			const withProvider = theme.fg("dim", `(${sanitizeLine(model.provider)}) `) + right;
 			if (leftWidth + MIN_GAP + visibleWidth(withProvider) <= contentWidth) return withProvider;
 		}
 		return right;
 	}
 
 	private locationText(): string {
-		const { workspace, sessionName } = this.state;
+		const { theme, state } = this;
+		const { workspace, sessionName } = state;
 		const parts: string[] = [];
 		if (workspace) {
 			const cwd = shortenHome(sanitizeLine(workspace.cwd), workspace.homeDir);
-			parts.push(workspace.branch ? `${cwd} (${sanitizeLine(workspace.branch)})` : cwd);
+			let location = cwd === "" ? "" : theme.fg("border", cwd);
+			if (workspace.branch) {
+				location += theme.fg("dim", " (") + theme.fg("muted", sanitizeLine(workspace.branch)) + theme.fg("dim", ")");
+			}
+			parts.push(location);
 		}
-		if (sessionName) parts.push(sanitizeLine(sessionName));
-		return parts.join(" • ");
+		if (sessionName) {
+			const name = sanitizeLine(sessionName);
+			parts.push(name === "" ? "" : theme.fg("success", name));
+		}
+		return parts.join(theme.fg("dim", " • "));
 	}
 }
 

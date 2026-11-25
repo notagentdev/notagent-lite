@@ -1,11 +1,13 @@
 import {
 	Loader,
 	renderFakeCursor,
+	stripTerminalSequences,
 	TUI_KEYBINDINGS,
 	KeybindingsManager as TuiKeybindingsManager,
 	TuiMainScreen,
 } from "@notagent-lite/tui";
 import { describe, expect, it } from "vitest";
+import { createBuiltinTheme } from "../../src/config/theme/load.ts";
 import { CustomEditor, scrollBorder } from "../../src/ui/chrome/custom-editor.ts";
 import { Footer, type FooterState } from "../../src/ui/chrome/footer.ts";
 import { PendingMessages } from "../../src/ui/chrome/pending-messages.ts";
@@ -126,6 +128,12 @@ describe("footer", () => {
 		expect(frame(new Footer(theme, state).render(20))[0]).toBe("  ↑12k ↓1.4k R4...");
 	});
 
+	it("keeps the alignment gap when an empty model ID leaves only the gap to draw", () => {
+		const model = { id: "", provider: "anthropic", reasoning: false };
+		const [row] = new Footer(theme, { ...state, model }).render(53);
+		expect(stripTerminalSequences(row ?? "")).toBe("  ↑12k ↓1.4k R45k W3.1k CHR92.1% $0.042 6.1%/200k  ");
+	});
+
 	it("adds the location row with home shortened, branch and session name", () => {
 		const rows = frame(
 			new Footer(theme, {
@@ -140,6 +148,103 @@ describe("footer", () => {
 	it("stays within every width", () => {
 		for (const width of WIDTHS)
 			expectWithinWidth(new Footer(theme, { ...state, sessionName: "x".repeat(300) }).render(width), width);
+	});
+
+	describe.each(["dark", "light"] as const)("in the %s theme", (appearance) => {
+		const palette = createBuiltinTheme(appearance, "truecolor");
+		const dim = (text: string) => palette.fg("dim", text);
+		const muted = (text: string) => palette.fg("muted", text);
+		const fullState: FooterState = {
+			...state,
+			providerCount: 2,
+			backgroundShells: 2,
+			workspace: { cwd: "/home/dev/demo", homeDir: "/home/dev", branch: "main" },
+			sessionName: "fix tests",
+		};
+
+		it("styles every segment independently, including padding and separators", () => {
+			const [stats, location] = new Footer(palette, fullState).render(120);
+			const left = [
+				muted("↑12k"),
+				muted("↓1.4k"),
+				muted("R45k"),
+				muted("W3.1k"),
+				palette.fg("success", "CHR92.1%"),
+				muted("$0.042"),
+				muted("6.1%/200k"),
+			].join(dim(" "));
+			const model = palette.fg("text", "\x1b[1mclaude-sonnet-4-5\x1b[22m");
+			expect(stats).toBe(
+				dim("  ") +
+					left +
+					dim(" ".repeat(22)) +
+					dim("(anthropic) ") +
+					model +
+					dim(" • ") +
+					palette.fg("thinkingMedium", "medium") +
+					dim(" • ") +
+					palette.fg("borderAccent", "2 bash"),
+			);
+			expect(location).toBe(
+				dim("  ") +
+					palette.fg("border", "~/demo") +
+					dim(" (") +
+					muted("main") +
+					dim(")") +
+					dim(" • ") +
+					palette.fg("success", "fix tests"),
+			);
+		});
+
+		it.each([
+			["off", "thinkingOff", "\x1b[1mthinking off\x1b[22m"],
+			["minimal", "thinkingMinimal", "minimal"],
+			["low", "thinkingLow", "low"],
+			["medium", "thinkingMedium", "medium"],
+			["high", "thinkingHigh", "high"],
+			["xhigh", "thinkingXhigh", "xhigh"],
+			["max", "thinkingMax", "max"],
+		] as const)("uses the editor border colour for thinking level %s", (thinkingLevel, color, label) => {
+			const [row] = new Footer(palette, { ...state, thinkingLevel }).render(100);
+			expect(row).toContain(dim(" • ") + palette.fg(color, label));
+		});
+
+		it.each([
+			[69, "error"],
+			[70, "warning"],
+			[89, "warning"],
+			[90, "success"],
+		] as const)("colours a %i%% cache hit rate with %s", (rate, color) => {
+			const latestPrompt = { input: 100 - rate, cacheRead: rate, cacheWrite: 0 };
+			const [row] = new Footer(palette, { ...state, latestPrompt }).render(80);
+			expect(row).toContain(palette.fg(color, `CHR${rate.toFixed(1)}%`) + dim(" ") + muted("$0.042"));
+		});
+
+		it.each([
+			[70, "70.0%/200k", "muted"],
+			[71, "71.0%/200k", "warning"],
+			[90, "90.0%/200k", "warning"],
+			[91, "91.0%/200k", "error"],
+			[undefined, "?/200k", "muted"],
+		] as const)("colours context at %s percent and dims the missing-model hint", (contextPercent, label, color) => {
+			const [row] = new Footer(palette, { ...state, contextPercent, model: undefined }).render(80);
+			expect(row).toContain(palette.fg(color, label) + dim(" ".repeat(30 - label.length)) + dim("no-model"));
+		});
+
+		it("keeps truncated text styled without changing its visible width", () => {
+			const footer = new Footer(palette, fullState);
+			const [rightClipped] = footer.render(59);
+			expect(rightClipped?.endsWith(`${dim("  ")}${palette.getFgAnsi("text")}\x1b[1mclaude\x1b[0m`)).toBe(true);
+			expect(frame([rightClipped ?? ""])[0]).toBe("  ↑12k ↓1.4k R45k W3.1k CHR92.1% $0.042 6.1%/200k  claude");
+			const [rightDropped] = footer.render(53);
+			expect(rightDropped?.endsWith(muted("6.1%/200k"))).toBe(true);
+			expect(frame([rightDropped ?? ""])[0]).toBe("  ↑12k ↓1.4k R45k W3.1k CHR92.1% $0.042 6.1%/200k");
+			const [leftClipped] = footer.render(20);
+			expect(leftClipped).toContain(`${palette.getFgAnsi("muted")}R4\x1b[0m${dim("...")}`);
+			const [, locationClipped] = footer.render(26);
+			expect(locationClipped).toContain(`${palette.getFgAnsi("success")}fix\x1b[0m${dim("...")}`);
+			expect(frame([locationClipped ?? ""])[0]).toBe("  ~/demo (main) • fix...");
+		});
 	});
 });
 
