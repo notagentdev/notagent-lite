@@ -1,0 +1,181 @@
+import { spawn } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, win32 } from "node:path";
+import { describe, expect, test } from "vitest";
+import { captureOwned } from "../../../src/process/index.ts";
+import { resolveShellBackend, type ShellDiscovery } from "../../../src/tools/shell/index.ts";
+
+const cwd = process.cwd();
+
+function windowsDiscovery(
+	executables: Record<string, string>,
+	env: NodeJS.ProcessEnv = {},
+	arch: NodeJS.Architecture = "x64",
+) {
+	const launches: { file: string; args: string[] }[] = [];
+	const checked: string[] = [];
+	const io: ShellDiscovery = {
+		arch,
+		cwd: "D:\\project",
+		env: { Path: "D:\\bin", ProgramFiles: "D:\\Programs", SystemRoot: "D:\\Windows", ...env },
+		async access(executable) {
+			const file = String(executable);
+			checked.push(file);
+			if (!Object.hasOwn(executables, file)) throw Object.assign(new Error("Missing"), { code: "ENOENT" });
+		},
+		spawn: new Proxy(spawn, {
+			apply(target, receiver, args) {
+				const [file, flags, options] = args;
+				launches.push({ file, args: flags });
+				const version = executables[file];
+				if (version === undefined) throw Object.assign(new Error("Missing"), { code: "ENOENT" });
+				return Reflect.apply(target, receiver, [
+					process.execPath,
+					["-e", `process.stdout.write(${JSON.stringify(version)})`],
+					{ ...options, cwd },
+				]);
+			},
+		}),
+	};
+	return { checked, io, launches };
+}
+
+const pathPwsh = "D:\\bin\\pwsh.exe";
+const standardPwsh = "D:\\Programs\\PowerShell\\7\\pwsh.exe";
+const system51 = "D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+
+test("probes Windows PATH PowerShell first and shares the probe for the session", async () => {
+	const { checked, io, launches } = windowsDiscovery({
+		[pathPwsh]: "7.6\n",
+		[standardPwsh]: "7.5\n",
+		[system51]: "5.1\n",
+	});
+	const settings = {};
+	const first = resolveShellBackend(settings, "win32", io);
+	expect(resolveShellBackend(settings, "win32", io)).toBe(first);
+	expect(await first).toMatchObject({ dialect: "pwsh", version: "7.6", executable: pathPwsh });
+	expect(checked).toEqual([pathPwsh]);
+	expect(launches[0]?.args.slice(0, 4)).toEqual(["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand"]);
+});
+
+test("tries standard PowerShell 7 after rejecting a PATH entry with the wrong version", async () => {
+	const { checked, io } = windowsDiscovery({ [pathPwsh]: "6.2\n", [standardPwsh]: "7.6\n", [system51]: "5.1\n" });
+	expect(await resolveShellBackend({}, "win32", io)).toMatchObject({ dialect: "pwsh", executable: standardPwsh });
+	expect(checked).toEqual([pathPwsh, standardPwsh]);
+});
+
+test("falls back to Windows PowerShell through Sysnative from a 32-bit process", async () => {
+	const native = system51.replace("System32", "Sysnative");
+	const { checked, io } = windowsDiscovery(
+		{ [native]: "5.1\n", [system51]: "5.1\n" },
+		{ PROCESSOR_ARCHITEW6432: "AMD64" },
+		"ia32",
+	);
+	expect(await resolveShellBackend({}, "win32", io)).toMatchObject({
+		dialect: "powershell",
+		version: "5.1",
+		executable: native,
+	});
+	expect(checked).toEqual([pathPwsh, standardPwsh, native]);
+});
+
+test("uses System32 directly for a native Windows process and never searches Bash by default", async () => {
+	const { checked, io } = windowsDiscovery({ [system51]: "5.1\n" });
+	expect(await resolveShellBackend({}, "win32", io)).toMatchObject({ dialect: "powershell", executable: system51 });
+	expect(checked).toEqual([pathPwsh, standardPwsh, system51]);
+	const onlyBash = windowsDiscovery({ "D:\\bin\\bash.exe": "GNU bash, version 5.2\n" });
+	await expect(resolveShellBackend({}, "win32", onlyBash.io)).rejects.toThrow("Could not resolve shell PowerShell");
+	expect(onlyBash.checked).not.toContain("D:\\bin\\bash.exe");
+});
+
+test("honors an explicit path and does not fall through to a different executable", async () => {
+	const custom = "D:\\Shells\\custom.exe";
+	const { checked, io } = windowsDiscovery({ [custom]: "7.6\n", [pathPwsh]: "7.5\n" });
+	expect(await resolveShellBackend({ shell: "pwsh", shellPath: custom }, "win32", io)).toMatchObject({
+		dialect: "pwsh",
+		executable: custom,
+		version: "7.6",
+	});
+	await expect(resolveShellBackend({ shellPath: "D:\\missing.exe" }, "win32", io)).rejects.toThrow("D:\\missing.exe");
+	expect(checked).toEqual([custom, "D:\\missing.exe"]);
+});
+
+test("discovers the Git for Windows installation on PATH for explicit Bash", async () => {
+	const git = "D:\\bin\\git.exe";
+	const gitBash = "E:\\Tools\\Git\\bin\\bash.exe";
+	const { io, launches } = windowsDiscovery({
+		[git]: "E:/Tools/Git/usr/bin/sh.exe\n",
+		[gitBash]: "GNU bash, version 5.2.15\n",
+		[pathPwsh]: "7.6\n",
+	});
+	expect(await resolveShellBackend({ shell: "bash" }, "win32", io)).toMatchObject({
+		dialect: "bash",
+		executable: gitBash,
+		version: "5.2",
+	});
+	expect(launches).toEqual([
+		{ file: git, args: ["var", "GIT_SHELL_PATH"] },
+		{ file: gitBash, args: ["--version"] },
+	]);
+});
+
+test("probes and runs the legacy WSL Bash launcher with the script on stdin", async () => {
+	const executable = win32.join("D:\\Windows", "System32", "bash.exe");
+	const { io, launches } = windowsDiscovery({ [executable]: "5.2.9\n" });
+	const backend = await resolveShellBackend({ shellPath: executable }, "win32", io);
+	const child = backend.run("printf ok", { cwd: io.cwd });
+	await captureOwned(child, 100);
+	expect(launches).toEqual([
+		{ file: executable, args: ["-s"] },
+		{ file: executable, args: ["-s"] },
+	]);
+});
+
+test.skipIf(process.platform === "win32")(
+	"delivers exact caller input while the legacy WSL script itself uses stdin",
+	async () => {
+		const launcher = "D:\\Windows\\System32\\bash.exe";
+		const io: ShellDiscovery = {
+			cwd,
+			arch: process.arch,
+			env: { SystemRoot: "D:\\Windows" },
+			access: async () => {},
+			spawn: new Proxy(spawn, {
+				apply(target, receiver, args) {
+					return Reflect.apply(target, receiver, ["/bin/bash", ...args.slice(1)]);
+				},
+			}),
+		};
+		const backend = await resolveShellBackend({ shellPath: launcher }, "win32", io);
+		const stdin = "quoted 'é' input\nsecond line\n";
+		const result = await captureOwned(backend.run("cat; exit 12", { cwd, stdin }), 200);
+		expect(result).toMatchObject({ stdout: stdin, stderr: "", outcome: { kind: "exited", code: 12 } });
+		const closed = await captureOwned(backend.run("if read -r line; then exit 1; fi\nprintf closed", { cwd }), 200);
+		expect(closed).toMatchObject({ stdout: "closed", outcome: { kind: "exited", code: 0 } });
+	},
+);
+
+describe.skipIf(process.platform === "win32")("Local POSIX shell", () => {
+	test("runs in the requested directory, accepts stdin and applies the prefix without a startup file", async () => {
+		const directory = await mkdtemp(join(tmpdir(), "bpi-bash-test-"));
+		const startup = join(directory, "startup");
+		try {
+			await writeFile(startup, "echo unwanted >&2");
+			const backend = await resolveShellBackend({ shellCommandPrefix: "export GREETING=hello" });
+			expect(backend.version).toMatch(/^\d+\.\d+$/);
+			const result = await captureOwned(
+				backend.run('printf "%s " "$GREETING"; cat; pwd -P', {
+					cwd: directory,
+					stdin: "世界\n",
+					env: { ...process.env, BASH_ENV: startup },
+				}),
+				1024,
+			);
+			expect(result).toMatchObject({ stderr: "", outcome: { kind: "exited", code: 0 } });
+			expect(result.stdout).toMatch(/^hello 世界\n.*bpi-bash-test-/);
+		} finally {
+			await rm(directory, { recursive: true, force: true });
+		}
+	});
+});

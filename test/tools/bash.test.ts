@@ -1,0 +1,91 @@
+import { readFile, unlink } from "node:fs/promises";
+import { describe, expect, test } from "vitest";
+import { createBashTool, createBashToolDefinition, createLocalBashOperations } from "../../src/tools/bash.ts";
+
+const cwd = process.cwd();
+
+describe.skipIf(process.platform === "win32")("Bash tool on a real shell", () => {
+	test("describes the probed shell and returns streaming output and nonzero status", async () => {
+		const tool = await createBashToolDefinition(cwd, { shellCommandPrefix: "export VALUE=hello" });
+		const updates: string[] = [];
+		expect(tool.description).toContain(cwd);
+		expect(tool.description).toMatch(/bash \d+\.\d+.*stdin is closed.*seconds.*50KB/);
+		const result = await tool.execute(
+			"a",
+			{ command: 'printf "$VALUE"; printf stderr >&2; exit 7' },
+			undefined,
+			(update) => {
+				updates.push(...update.content.flatMap((block) => (block.type === "text" ? [block.text] : [])));
+			},
+		);
+		expect(updates.join(" ")).toContain("hello");
+		expect(result).toMatchObject({
+			isError: true,
+			details: undefined,
+			structuredContent: { truncated: false, exit_code: 7 },
+		});
+		expect(JSON.stringify(result.content)).toContain("Command exited with code 7");
+	});
+
+	test("returns model tail and full output while capping programmatic results", async () => {
+		const tool = await createBashToolDefinition(cwd);
+		const command = 'printf "head\\n"; yes letter | head -c 1500000; printf "\\ntail\\n"';
+		const result = await tool.execute("b", { command });
+		const path = result.details?.fullOutputPath;
+		if (!path) throw new Error("Missing full output path");
+		try {
+			expect(result.structuredContent).toMatchObject({
+				exit_code: 0,
+				truncated: true,
+				full_output_path: path,
+				output: expect.stringMatching(/^head\n[\s\S]+bytes omitted[\s\S]+tail\n$/),
+			});
+			expect(result.details?.truncation).toMatchObject({ truncated: true, truncatedBy: "lines", outputLines: 2000 });
+			const raw = await readFile(path, "utf8");
+			expect(raw).toMatch(/^head\n[\s\S]+\ntail\n$/);
+			expect(raw.length).toBe(1500011);
+		} finally {
+			await unlink(path);
+		}
+	});
+
+	test("includes partial output with timeout and distinguishes a pre-aborted call", async () => {
+		const tool = await createBashToolDefinition(cwd);
+		await expect(tool.execute("c", { command: "printf ready; sleep 3", timeout: 0.25 })).rejects.toThrow(
+			"ready\n\nCommand timed out after 0.25 seconds",
+		);
+		await expect(tool.execute("d", { command: ":" }, AbortSignal.abort())).rejects.toThrow("Command aborted");
+		await expect(tool.execute("e", { command: ":", timeout: Infinity })).rejects.toThrow("Invalid timeout");
+	});
+
+	test("exposes the compatible tool wrapper and local pluggable operations", async () => {
+		const result = await createBashTool(cwd).execute("f", { command: "printf wrapper" });
+		expect(result.content).toEqual([{ type: "text", text: "wrapper" }]);
+		const chunks: Buffer[] = [];
+		const ops = createLocalBashOperations({ shellCommandPrefix: "export VALUE=operation" });
+		expect(await ops.exec('printf "$VALUE"; exit 3', cwd, { onData: (data) => chunks.push(data) })).toEqual({
+			exitCode: 3,
+		});
+		expect(Buffer.concat(chunks).toString()).toBe("operation");
+	});
+});
+
+test("delegates to extension operations with a spawn hook, prefix and streamed chunks", async () => {
+	const tool = await createBashToolDefinition(cwd, {
+		commandPrefix: "prefix",
+		spawnHook: (spawn) => ({ ...spawn, command: `${spawn.command}\nrewritten`, cwd: "remote-root" }),
+		operations: {
+			async exec(command, remoteCwd, { onData, timeout }) {
+				expect(command).toBe("prefix\ncommand\nrewritten");
+				expect(remoteCwd).toBe("remote-root");
+				expect(timeout).toBe(5);
+				onData(Buffer.from("remote output"));
+				return { exitCode: 0 };
+			},
+		},
+	});
+	expect((await tool.execute("g", { command: "command", timeout: 5 })).structuredContent).toMatchObject({
+		output: "remote output",
+		exit_code: 0,
+	});
+});

@@ -27,6 +27,7 @@ written against. The run loop itself is our own.
 ```
 src/
   process/      owned child processes: spawn, tree termination, bounded drain
+  fs/           filesystem primitives: atomic file replacement
   agent/        run loop and input queue. Pure: no file, terminal or process I/O.
   session/      journal (append-only JSONL tree), index, projection (the model's context), migration
   fold/         context folding: planning, projection step, the context_fold tool, reminders
@@ -53,7 +54,7 @@ core
 extensions
 fold   compaction   resources   models
 agent   session   tools   hooks   config
-process
+process   fs
 ```
 
 Every module exposes its API through `src/<module>/index.ts`; other modules import only from there.
