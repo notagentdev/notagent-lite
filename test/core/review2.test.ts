@@ -144,7 +144,7 @@ it("Entries appended in session_shutdown are in the outgoing journal on quit and
 		persist: true,
 		extensions: [
 			(pi) => {
-				pi.on("session_before_switch", (_event, ctx) => {
+				pi.on("session_before_switch", (event, ctx) => {
 					const target = required(ctx.sessionManager.getLeafId());
 					pi.setLabel(target, "outgoing");
 					pi.setSessionName("before switch");
