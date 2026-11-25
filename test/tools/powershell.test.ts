@@ -42,7 +42,7 @@ suite(available ? "PowerShell on local pwsh" : "PowerShell skipped because pwsh 
 		const result = await captureOwned(backend.run(script, { cwd }), 1000);
 		expect(result.stdout.replaceAll("\r\n", "\n")).toBe("設定\ncafé 'quoted'\n");
 		expect(result.stderr).toBe("漢");
-		expect(result.outcome).toEqual({ kind: "exited", code: 0 });
+		expect(result.outcome).toEqual({ kind: "exited", code: 0, drained: true });
 	});
 
 	test.each([
@@ -58,7 +58,7 @@ suite(available ? "PowerShell on local pwsh" : "PowerShell skipped because pwsh 
 	])("reports the exit code for %s", async (name, script, code) => {
 		const shell = await resolveShellBackend(noPrefix);
 		const result = await captureOwned(shell.run(script, { cwd }), 10000);
-		expect(result.outcome, name).toEqual({ kind: "exited", code });
+		expect(result.outcome, name).toEqual({ kind: "exited", code, drained: true });
 	});
 
 	test("sets the three UTF-8 encodings without a BOM and passes stdin through", async () => {
@@ -70,7 +70,7 @@ suite(available ? "PowerShell on local pwsh" : "PowerShell skipped because pwsh 
 		`;
 		const result = await captureOwned(backend.run(script, { cwd, stdin: "grüße 世界\n" }), 1000);
 		expect(result.stdout.replaceAll("\r\n", "\n")).toBe("utf-8\n0\n0\ngrüße 世界");
-		expect(result.outcome).toEqual({ kind: "exited", code: 0 });
+		expect(result.outcome).toEqual({ kind: "exited", code: 0, drained: true });
 	});
 
 	test("removes private script files after cancellation and normal completion", async () => {
@@ -91,7 +91,7 @@ suite(available ? "PowerShell on local pwsh" : "PowerShell skipped because pwsh 
 		};
 		const shell = await resolveShellBackend(noPrefix, process.platform, discovery);
 		const complete = await captureOwned(shell.run("Write-Output 'script contents'", { cwd }), 100);
-		expect(complete.outcome).toEqual({ kind: "exited", code: 0 });
+		expect(complete.outcome).toEqual({ kind: "exited", code: 0, drained: true });
 		const controller = new AbortController();
 		const child = shell.run("[Console]::WriteLine('ready'); Start-Sleep -Seconds 10", {
 			cwd,

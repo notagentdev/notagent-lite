@@ -68,20 +68,16 @@ export function runPowerShell(
 	const controller = new AbortController();
 	const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
 	let child: OwnedProcess | undefined;
-	const started = performance.now();
-	const done = (async (): Promise<ProcessOutcome> => {
-		let directory: string | undefined;
+	let directory: string | undefined;
+	async function run(): Promise<ProcessOutcome> {
 		try {
 			if (signal.aborted) return { kind: "aborted" };
 			directory = await mkdtemp(join(tmpdir(), "bpi-powershell-"));
 			const scriptPath = join(directory, "command.ps1");
 			await writeFile(scriptPath, script, { flag: "wx", mode: 0o600, signal });
 			if (signal.aborted) return { kind: "aborted" };
-			const timeoutMs = options.timeoutMs === undefined ? undefined : options.timeoutMs - (performance.now() - started);
-			if (timeoutMs !== undefined && timeoutMs <= 0) return { kind: "timeout" };
-
 			const env = { ...(options.env ?? host.env), [SCRIPT_ENV]: scriptPath };
-			child = spawnOwned(executable, SCRIPT_ARGS, { ...options, env, signal, timeoutMs }, host);
+			child = spawnOwned(executable, SCRIPT_ARGS, { ...options, env, signal }, host);
 			child.stdout.pipe(stdout, { end: false });
 			child.stderr.pipe(stderr, { end: false });
 			return await child.done;
@@ -89,17 +85,19 @@ export function runPowerShell(
 			return signal.aborted
 				? { kind: "aborted" }
 				: { kind: "spawn-error", error: error instanceof Error ? error : new Error(String(error)) };
+		}
+	}
+	const done = run().then(async (outcome) => {
+		try {
+			if (directory) await rm(directory, { recursive: true, force: true });
+		} catch (error) {
+			stderr.write(`Could not remove temporary PowerShell script: ${String(error)}\n`);
 		} finally {
 			stdout.end();
 			stderr.end();
-			if (directory) await rm(directory, { recursive: true, force: true });
 		}
-	})().catch(
-		(error: unknown): ProcessOutcome => ({
-			kind: "spawn-error",
-			error: new Error("Could not remove temporary PowerShell script", { cause: error }),
-		}),
-	);
+		return outcome;
+	});
 
 	return {
 		get pid() {

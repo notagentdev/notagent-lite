@@ -24,7 +24,7 @@ test("feeds text to stdin and closes it, preserving the process exit code", asyn
 	expect(result).toEqual({
 		stdout: "line 1\n日本語\n",
 		stderr: "",
-		outcome: { kind: "exited", code: 7 },
+		outcome: { kind: "exited", code: 7, drained: true },
 		truncated: false,
 	});
 });
@@ -35,7 +35,12 @@ test("decodes stdout and stderr independently while applying a shared byte cap",
 		setTimeout(() => process.stdout.write(a.subarray(1)), 70);
 		setTimeout(() => process.stderr.write('末'), 100);`;
 	const result = await execFileCaptured(node, ["-e", code], { cwd, maxBytes: 6 });
-	expect(result).toEqual({ stdout: "漢", stderr: "é", outcome: { kind: "exited", code: 0 }, truncated: true });
+	expect(result).toEqual({
+		stdout: "漢",
+		stderr: "é",
+		outcome: { kind: "exited", code: 0, drained: true },
+		truncated: true,
+	});
 });
 
 test("reports launch failures and pre-aborted requests as distinct outcomes", async () => {
@@ -85,9 +90,54 @@ describe.skipIf(process.platform === "win32")("POSIX process groups", () => {
 		const result = await execFileCaptured(node, ["-e", root], { cwd, drainMs: 175, timeoutMs: 1500, maxBytes: 300 });
 		const pid = Number(result.stdout.split("\n")[0]);
 		try {
-			expect(result.outcome).toEqual({ kind: "exited", code: 0 });
+			expect(result.outcome).toEqual({ kind: "exited", code: 0, drained: false });
 			expect(result.stdout).toMatch(/\d+\ntick/);
 			expect(performance.now() - start).toBeLessThan(1200);
+		} finally {
+			killIfAlive(pid);
+		}
+	});
+
+	test("preserves a timely exit when the default drain window outlasts the execution timeout", async () => {
+		const root = `const child = require('node:child_process').spawn(process.execPath,
+			['-e', 'setTimeout(() => {}, 10000)'], { stdio: ['ignore', 'inherit', 'ignore'] });
+			console.log(child.pid); child.unref(); process.exitCode = 7;`;
+		const result = await execFileCaptured(node, ["-e", root], {
+			cwd,
+			timeoutMs: 500,
+			maxBytes: 100,
+		});
+		const pid = Number(result.stdout.trim());
+		try {
+			expect(result.outcome).toEqual({ kind: "exited", code: 7, drained: false });
+			expect(pid).toBeGreaterThan(0);
+			expect(() => process.kill(pid, 0)).not.toThrow();
+		} finally {
+			killIfAlive(pid);
+		}
+	});
+
+	test("terminates the group after a signaled root leaves an inherited pipe open", async () => {
+		const root = `const child = require('node:child_process').spawn(process.execPath,
+			['-e', 'process.on("SIGTERM", () => {}); setTimeout(() => {}, 10000)'],
+			{ stdio: ['ignore', 'ignore', 'inherit'] });
+			console.log(child.pid); child.unref(); process.kill(process.pid, 'SIGTERM');`;
+		const result = await execFileCaptured(node, ["-e", root], {
+			cwd,
+			drainMs: 200,
+			afterDrain: "terminate",
+			maxBytes: 100,
+		});
+		const pid = Number(result.stdout.trim());
+		try {
+			expect(result.outcome).toEqual({ kind: "signaled", signal: "SIGTERM", drained: false });
+			expect(pid).toBeGreaterThan(0);
+			await expect
+				.poll(async () => {
+					const state = await execFileCaptured("ps", ["-o", "stat=", "-p", String(pid)], { cwd, maxBytes: 32 });
+					return state.stdout.trim();
+				})
+				.toMatch(/^(?:Z.*)?$/);
 		} finally {
 			killIfAlive(pid);
 		}

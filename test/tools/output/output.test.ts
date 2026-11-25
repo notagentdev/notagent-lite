@@ -90,7 +90,7 @@ test("spools huge output with pipe back-pressure and retains a bounded preview",
 		await expect(access(completed)).rejects.toMatchObject({ code: "ENOENT" });
 		release.resolve();
 		await recording;
-		expect(await child.done).toEqual({ kind: "exited", code: 0 });
+		expect(await child.done).toEqual({ kind: "exited", code: 0, drained: true });
 		await output.finish();
 		const snapshot = output.snapshot();
 		expect(snapshot.content).toBe("finished");

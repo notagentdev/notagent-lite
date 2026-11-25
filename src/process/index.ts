@@ -12,15 +12,18 @@ export interface SpawnOwnedOptions {
 	stdin?: string;
 	/** Aborting terminates the process tree. */
 	signal?: AbortSignal;
-	/** Absolute limit for the run, including pipe drain. */
+	/** Execution limit, from spawn to root exit. Omit for no limit. */
 	timeoutMs?: number;
 	/** Post-exit limit for draining inherited output pipes. Defaults to 2000 ms. */
 	drainMs?: number;
+	/** Leave descendants running by default, or terminate the owned tree before cutting off the pipes. */
+	afterDrain?: "abandon" | "terminate";
 }
 
+type ProcessExit = { kind: "exited"; code: number } | { kind: "signaled"; signal: NodeJS.Signals };
+
 export type ProcessOutcome =
-	| { kind: "exited"; code: number }
-	| { kind: "signaled"; signal: NodeJS.Signals }
+	| (ProcessExit & { drained: boolean })
 	| { kind: "timeout" }
 	| { kind: "aborted" }
 	| { kind: "spawn-error"; error: Error };
@@ -36,6 +39,10 @@ export interface OwnedProcess {
 }
 
 const MAX_TIMER_MS = 2_147_483_647;
+
+function exitStatus(code: number | null, signal: NodeJS.Signals | null): ProcessExit {
+	return signal ? { kind: "signaled", signal } : { kind: "exited", code: code ?? 1 };
+}
 
 function validDeadline(value: number | undefined): boolean {
 	return value === undefined || (Number.isFinite(value) && value >= 0 && value <= MAX_TIMER_MS);
@@ -73,7 +80,7 @@ export function spawnOwned(
 		const { pid, stdout, stderr } = child;
 		if (!stdout || !stderr) throw new Error("Could not open child output pipes");
 		const completion = Promise.withResolvers<ProcessOutcome>();
-		let exit: ProcessOutcome | undefined;
+		let exit: ProcessExit | undefined;
 		let timeout: NodeJS.Timeout | undefined;
 		let drain: NodeJS.Timeout | undefined;
 		let settled = false;
@@ -128,6 +135,16 @@ export function spawnOwned(
 			void terminate({ kind: "spawn-error", error }).catch(() => completion.promise);
 		}
 
+		function finishDrain(status: ProcessExit) {
+			const outcome = { ...status, drained: false };
+			if (options.afterDrain === "terminate") {
+				void terminate(outcome).catch(() => completion.promise);
+			} else {
+				abandonPipes();
+				finish(outcome);
+			}
+		}
+
 		child.once("error", (error) => {
 			if (!termination) finish({ kind: "spawn-error", error });
 			abandonPipes();
@@ -135,16 +152,14 @@ export function spawnOwned(
 		stdout.on("error", streamError);
 		stderr.on("error", streamError);
 		child.once("exit", (code, signal) => {
-			exit = signal ? { kind: "signaled", signal } : { kind: "exited", code: code ?? 1 };
-			const outcome = exit;
+			const status = exitStatus(code, signal);
+			exit = status;
+			clearTimeout(timeout);
 			if (termination || settled) return;
-			drain = setTimeout(() => {
-				abandonPipes();
-				finish(outcome);
-			}, options.drainMs ?? 2000);
+			drain = setTimeout(() => finishDrain(status), options.drainMs ?? 2000);
 		});
 		child.once("close", (code, signal) => {
-			if (!termination) finish(exit ?? (signal ? { kind: "signaled", signal } : { kind: "exited", code: code ?? 1 }));
+			if (!termination) finish({ ...(exit ?? exitStatus(code, signal)), drained: true });
 		});
 
 		if (options.stdin !== undefined && child.stdin) {
