@@ -1,14 +1,14 @@
 import type { Readable, Writable } from "node:stream";
 import { inspect } from "node:util";
+import { bindShutdownSignals, type SignalSource } from "../../cli/signals.ts";
 import type { PromptDisposition, SessionRuntime } from "../../core/index.ts";
 import { createOutputChannel, type OutputWriter } from "../output.ts";
 import { createCommandHandler } from "./commands.ts";
+import { encodeResponse, maxRpcResponseBytes } from "./encode.ts";
 import { attachJsonlReader } from "./jsonl.ts";
 import { parseRpcFrame, type RpcCommand, rpcError } from "./protocol.ts";
-import { wireEvent } from "./session-data.ts";
+import { createRpcEventMapper } from "./session-data.ts";
 import { createRpcUI } from "./ui.ts";
-
-type RpcSignal = "SIGTERM" | "SIGHUP" | "SIGINT";
 
 export interface RpcModeOptions {
 	stdin?: Readable;
@@ -16,17 +16,16 @@ export interface RpcModeOptions {
 	stderr?: Writable;
 	/** A CLI host may acquire stdout before building the session and supply its writer here. */
 	output?: OutputWriter;
-	signals?: {
-		on(event: RpcSignal, listener: () => void): unknown;
-		off(event: RpcSignal, listener: () => void): unknown;
-	};
+	signals?: SignalSource;
+	platform?: NodeJS.Platform;
+	ipcOnly?: boolean;
+	orderlyTimeoutMs?: number;
 	reportError?: (error: unknown) => void;
 }
 
 const maxPendingCommands = 32;
 const maxQueries = 4;
 const terminationTimeoutMs = 2_000;
-const orderlyTimeoutMs = 30_000;
 
 function errorMessage(error: unknown): string {
 	return error instanceof Error
@@ -57,19 +56,22 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 	const signals = options.signals ?? process;
 	const closed = Promise.withResolvers<void>();
 	const force = Promise.withResolvers<void>();
-	const shutdown = new AbortController();
 	const ui = createRpcUI(send);
-	const dispatch = createCommandHandler(runtime, shutdown.signal);
+	const dispatch = createCommandHandler(runtime);
 	const queries: Work[] = [];
 	const mutations: Work[] = [];
 	const runs = new Set<Promise<void>>();
+	const inFlight = new Set<string | undefined>();
 	const abortReplies: Cancellation[] = [];
-	let mutationActive = false;
+	let mutationActive: Work | undefined;
 	let queryCount = 0;
+	let blockedResponses = 0;
+	let responseTail = Promise.resolve();
 	let ready = false;
 	let stopping = false;
 	let shutdownRequested = false;
 	let interrupted = false;
+	let signalsReceived = 0;
 	let writing = true;
 	let failed = false;
 	let exitCode = 0;
@@ -85,12 +87,53 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 		}
 	}
 
+	function respond(command: RpcCommand, record: object): void {
+		if (!writing || failed) return;
+		const maximum = Math.min(output.maxPendingBytes ?? maxRpcResponseBytes, maxRpcResponseBytes);
+		const available = () => Math.min(output.availableBytes?.() ?? maximum, maximum);
+		const oversized = () =>
+			`${JSON.stringify(
+				rpcError(command.type, "RPC response exceeds the size limit; request a smaller page", command.id),
+			)}\n`;
+		const publish = async (frame: string) => {
+			await output.write(frame);
+			inFlight.delete(command.id);
+		};
+		if (!blockedResponses) {
+			const capacity = available();
+			const frame = encodeResponse(record, capacity);
+			if (frame !== undefined || capacity === maximum) {
+				void publish(frame ?? oversized()).catch(fail);
+				return;
+			}
+		}
+		// Keep bounded response work behind the writer instead of admitting bytes
+		// that would permanently fail an otherwise healthy connection.
+		if (blockedResponses >= maxPendingCommands) {
+			fail(new Error("Too many blocked RPC responses"));
+			return;
+		}
+		blockedResponses++;
+		responseTail = responseTail
+			.then(async () => {
+				if (!writing || failed) return;
+				await output.drain();
+				if (!writing || failed) return;
+				await publish(encodeResponse(record, available()) ?? oversized());
+			})
+			.catch(fail)
+			.finally(() => {
+				blockedResponses--;
+				checkFinished();
+			});
+	}
+
 	function success(command: RpcCommand, data?: unknown): void {
-		send({ id: command.id, type: "response", command: command.type, success: true, data });
+		respond(command, { id: command.id, type: "response", command: command.type, success: true, data });
 	}
 
 	function failure(command: RpcCommand, error: unknown): void {
-		send(rpcError(command.type, errorMessage(error), command.id));
+		respond(command, rpcError(command.type, errorMessage(error), command.id));
 	}
 
 	function checkFinished(): void {
@@ -100,6 +143,7 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 			queries.length ||
 			mutationActive ||
 			queryCount ||
+			blockedResponses ||
 			runs.size ||
 			abortReplies.length
 		) {
@@ -119,7 +163,7 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 		timer = setTimeout(() => {
 			if (!interrupted) {
 				report(new Error("Timed out waiting for RPC work to finish"));
-				interrupt(0);
+				interrupt(1);
 			} else {
 				force.resolve();
 			}
@@ -131,7 +175,7 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 		stopping = true;
 		detachInput?.();
 		ui.close();
-		armTimeout(orderlyTimeoutMs);
+		armTimeout(options.orderlyTimeoutMs ?? 30_000);
 		checkFinished();
 	}
 
@@ -144,7 +188,6 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 		if (code) exitCode = code;
 		interrupted = true;
 		stop();
-		shutdown.abort();
 		for (const command of [...mutations.splice(0), ...queries.splice(0)])
 			failure(command, "RPC server is shutting down");
 		void runtime.abort().catch(report);
@@ -199,7 +242,8 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 
 	function pump(): void {
 		if (!ready || interrupted) return;
-		// Reads can finish while a mutation waits for the runtime or an extension dialog.
+		// Reads see the state committed at dispatch. ID-bearing reads may
+		// overtake mutations waiting on runtime work or an extension dialog.
 		while (queryCount < maxQueries && queries.length) {
 			const query = queries.shift();
 			if (!query) break;
@@ -213,15 +257,31 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 		if (mutationActive || abortReplies.length) return;
 		const mutation = mutations.shift();
 		if (!mutation) return;
-		mutationActive = true;
+		mutationActive = mutation;
 		void execute(mutation).then(() => {
-			mutationActive = false;
+			mutationActive = undefined;
 			pump();
 			checkFinished();
 		}, fail);
 	}
 
 	function cancel(command: Cancellation): void {
+		const targets =
+			command.type === "abort_bash"
+				? ["bash"]
+				: command.type === "abort"
+					? ["prompt", "steer", "follow_up", "compact"]
+					: [];
+		for (let index = mutations.length - 1; index >= 0; index--) {
+			const queued = mutations[index];
+			if (!queued || !targets.includes(queued.type)) continue;
+			mutations.splice(index, 1);
+			failure(queued, `Cancelled by ${command.type} before execution`);
+		}
+		if (!ready) {
+			success(command);
+			return;
+		}
 		try {
 			if (command.type === "abort_bash") runtime.abortBash();
 			else if (command.type === "abort_retry") runtime.abortRetry();
@@ -256,20 +316,45 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 
 	function onLine(line: string): void {
 		const record = parseRpcFrame(line);
+		if (record.type === "response") {
+			send(
+				record.id !== undefined && inFlight.has(record.id)
+					? rpcError("parse", "RPC request ID is already in use")
+					: record,
+			);
+			return;
+		}
+		if (record.type === "extension_ui_response") {
+			ui.reply(record);
+			return;
+		}
+		if (inFlight.has(record.id)) {
+			send(
+				rpcError(
+					"parse",
+					record.id === undefined
+						? "Concurrent RPC requests must have unique IDs"
+						: `RPC request ID is already in use: ${record.id}`,
+				),
+			);
+			return;
+		}
+		if ((record.id === undefined && inFlight.size) || inFlight.has(undefined)) {
+			send(rpcError("parse", "Concurrent RPC requests must have unique IDs", record.id));
+			return;
+		}
+		inFlight.add(record.id);
 		switch (record.type) {
-			case "response":
-				send(record);
-				return;
-			case "extension_ui_response":
-				ui.reply(record);
-				return;
 			case "abort":
 			case "abort_bash":
 			case "abort_retry":
 				cancel(record);
 				return;
 			default:
-				if (mutations.length + queries.length + runs.size + Number(mutationActive) + queryCount >= maxPendingCommands) {
+				if (
+					mutations.length + queries.length + runs.size + Number(!!mutationActive) + queryCount >=
+					maxPendingCommands
+				) {
 					failure(record, "RPC server is busy");
 					return;
 				}
@@ -278,12 +363,19 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 		}
 	}
 
-	const onTerm = () => interrupt(143);
-	const onHup = () => interrupt(129);
-	const onInt = () => interrupt(130);
-	signals.on("SIGTERM", onTerm);
-	signals.on("SIGHUP", onHup);
-	signals.on("SIGINT", onInt);
+	const closeSignals = bindShutdownSignals(
+		signals,
+		(...[, code]) => {
+			signalsReceived++;
+			// One signal alongside stdin EOF is compatible with an orderly drain.
+			if (stopping && !interrupted && signalsReceived === 1) return;
+			interrupt(code);
+			if (signalsReceived >= 2) force.resolve();
+		},
+		options.platform,
+		options.ipcOnly,
+	);
+	const wireEvent = createRpcEventMapper(runtime);
 	const unsubscribe = runtime.subscribe((event) => {
 		try {
 			const record = wireEvent(event);
@@ -305,6 +397,7 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 		detachInput = attachJsonlReader(options.stdin ?? process.stdin, {
 			line: onLine,
 			oversized: () => send(rpcError("parse", "RPC frame exceeds the size limit")),
+			invalidUtf8: () => send(rpcError("parse", "RPC frame contains invalid UTF-8")),
 			end: stop,
 			error: fail,
 		});
@@ -348,9 +441,7 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 			if (!failed) report(error);
 			exitCode ||= 1;
 		} finally {
-			signals.off("SIGTERM", onTerm);
-			signals.off("SIGHUP", onHup);
-			signals.off("SIGINT", onInt);
+			closeSignals();
 			clearTimeout(timer);
 		}
 	}

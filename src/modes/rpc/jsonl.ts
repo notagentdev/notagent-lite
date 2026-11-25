@@ -1,19 +1,19 @@
 import type { Readable } from "node:stream";
-import { StringDecoder } from "node:string_decoder";
 
 export const maxRpcFrameBytes = 1024 * 1024;
 
 interface JsonlHandlers {
 	line: (line: string) => void;
 	oversized: () => void;
+	invalidUtf8?: () => void;
 	end: () => void;
 	error: (error: Error) => void;
 }
 
 export function attachJsonlReader(input: Readable, handlers: JsonlHandlers, limit = maxRpcFrameBytes): () => void {
-	const decoder = new StringDecoder("utf8");
+	const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 	let active = true;
-	let parts: string[] = [];
+	let parts: Buffer[] = [];
 	let bytes = 0;
 	let oversized = false;
 
@@ -23,19 +23,26 @@ export function attachJsonlReader(input: Readable, handlers: JsonlHandlers, limi
 		if (bytes > limit) {
 			oversized = true;
 			parts = [];
-			decoder.end();
 			handlers.oversized();
 			return;
 		}
-		const decoded = decoder.write(part);
-		if (decoded) parts.push(decoded);
+		parts.push(part);
 	}
 
 	function finish(): void {
-		const line = oversized ? "" : (parts.join("") + decoder.end()).replace(/\r$/, "");
+		const frame = !oversized && bytes ? Buffer.concat(parts, bytes) : undefined;
 		parts = [];
 		bytes = 0;
 		oversized = false;
+		if (!frame) return;
+		let line: string;
+		try {
+			line = decoder.decode(frame).replace(/\r$/, "");
+		} catch (error) {
+			if (handlers.invalidUtf8) handlers.invalidUtf8();
+			else handlers.error(new Error("Invalid UTF-8 in JSONL frame", { cause: error }));
+			return;
+		}
 		if (line) handlers.line(line);
 	}
 

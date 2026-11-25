@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { expect, it } from "vitest";
 import { prepareInitialMessage, readPipedStdin } from "../../src/cli/initial-message.ts";
+import { resolveAttachments } from "../../src/modes/interactive/attachments.ts";
 import { fixture, piped } from "./fixture.ts";
 
 it("keeps UTF-8 intact when a multibyte character crosses a chunk boundary", async () => {
@@ -41,7 +42,8 @@ it("separates piped text, text files and the first prompt, while attaching image
 		"  piped\n",
 	);
 	expect(result).toEqual({
-		initialMessage: '  piped\n\n<file name="one.txt">\none\n</file>\n\n<file name="two.txt">\ntwo\n</file>\n\nquestion',
+		initialMessage:
+			'  piped\n\n\n<file name="one.txt">\none\n\n</file>\n\n<file name="two.txt">\ntwo\n</file>\n\nquestion',
 		initialImages: [{ type: "image", mimeType: "image/gif", data: gif.toString("base64") }],
 		messages: ["next"],
 	});
@@ -59,4 +61,28 @@ it("returns exit status 1 for a piped stream failure without sending a prompt", 
 	expect(result.stdout.text()).toBe("");
 	expect(result.stderr.text()).toContain("Could not read piped stdin: input disconnected");
 	expect(faux.state.callCount).toBe(0);
+});
+
+it("preserves whitespace-only stdin and its terminal newlines", async () => {
+	const { cwd } = await fixture();
+	const text = "  \r\n\n\t";
+	expect(await prepareInitialMessage({ messages: [], fileArgs: [] }, cwd, text)).toEqual({
+		initialMessage: text,
+		initialImages: undefined,
+		messages: [],
+	});
+	expect(await prepareInitialMessage({ messages: ["prompt"], fileArgs: [] }, cwd, text)).toMatchObject({
+		initialMessage: `${text}\n\nprompt`,
+	});
+});
+
+it("rejects the same NUL-containing attachment in the CLI and interactive input", async () => {
+	const { cwd } = await fixture();
+	await writeFile(join(cwd, "binary.txt"), "valid UTF-8\0with a NUL");
+	await expect(prepareInitialMessage({ messages: [], fileArgs: ["binary.txt"] }, cwd)).rejects.toThrow(
+		"Unsupported binary attachment",
+	);
+	await expect(resolveAttachments("@binary.txt", cwd, new AbortController().signal)).rejects.toThrow(
+		"Unsupported binary attachment",
+	);
 });

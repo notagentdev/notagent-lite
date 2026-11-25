@@ -2,7 +2,7 @@ import { readdir, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import type { Readable, Writable } from "node:stream";
-import { expandHome } from "../config/paths.ts";
+import { expandHome } from "../config/index.ts";
 import { getDefaultSessionDir, type SessionInfo, SessionManager } from "../session/index.ts";
 import type { Args } from "./args.ts";
 
@@ -11,7 +11,18 @@ export interface TerminalStreams {
 	stdout: Writable;
 }
 
+export function shellLiteral(value: string, platform = process.platform): string {
+	return platform === "win32" ? `'${value.replaceAll("'", "''")}'` : `'${value.replaceAll("'", "'\\''")}'`;
+}
+
 export function validateSessionOptions(args: Args): void {
+	if (args.sessionId && !/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(args.sessionId)) {
+		throw new Error(
+			"Invalid --session-id: use letters, numbers, dots, underscores or hyphens, with alphanumeric ends.",
+		);
+	}
+	if (args.sessionId && (args.session || args.resume || args.continue))
+		throw new Error("--session-id cannot be combined with --session, --resume or --continue.");
 	const choices = [
 		args.continue && "--continue",
 		args.resume && "--resume",
@@ -111,7 +122,8 @@ export async function openSession(
 	terminal: TerminalStreams | undefined,
 	signal: AbortSignal,
 ): Promise<SessionManager | undefined> {
-	if (args.noSession) return SessionManager.inMemory(cwd);
+	const options = args.sessionId ? { id: args.sessionId } : undefined;
+	if (args.noSession) return SessionManager.inMemory(cwd, options);
 	const chosenDir = args.sessionDir ?? configuredDir;
 	const override = chosenDir === undefined ? undefined : resolve(cwd, expandHome(chosenDir));
 	const directory = override ?? getDefaultSessionDir(cwd, agentDir);
@@ -119,8 +131,17 @@ export async function openSession(
 	if (args.continue) return SessionManager.continueRecent(cwd, directory);
 	if (args.resume && !terminal) throw new Error("--resume requires a terminal. Use --session <path|id> or --continue.");
 	if (args.fork)
-		return SessionManager.forkFrom(await sessionPath(args.fork, cwd, directory, listGlobal, signal), cwd, directory);
-	if (!args.session && !args.resume) return SessionManager.create(cwd, directory);
+		return SessionManager.forkFrom(
+			await sessionPath(args.fork, cwd, directory, listGlobal, signal),
+			cwd,
+			directory,
+			options,
+		);
+	if (args.sessionId) {
+		const existing = await SessionManager.findById(cwd, args.sessionId, directory);
+		if (existing) return SessionManager.open(existing, override, cwd);
+	}
+	if (!args.session && !args.resume) return SessionManager.create(cwd, directory, options);
 
 	const path = args.session
 		? await sessionPath(args.session, cwd, directory, listGlobal, signal)

@@ -11,7 +11,7 @@ import { SessionRuntime } from "../../../src/core/index.ts";
 import { ExtensionRunner, type InlineExtension, loadExtensions } from "../../../src/extensions/index.ts";
 import { ModelRegistry, ModelRuntime } from "../../../src/models/index.ts";
 import type { RpcCommand, RpcExtensionUIResponse, RpcOutput, RpcResponse } from "../../../src/modes/rpc/protocol.ts";
-import { runRpcMode } from "../../../src/modes/rpc/server.ts";
+import { type RpcModeOptions, runRpcMode } from "../../../src/modes/rpc/server.ts";
 import { spawnOwned } from "../../../src/process/index.ts";
 import { ResourceLoader } from "../../../src/resources/index.ts";
 import { SessionManager } from "../../../src/session/index.ts";
@@ -35,6 +35,8 @@ export async function rpcFixture(
 		persist?: boolean;
 		delayOutput?: number;
 		settings?: Partial<Settings>;
+		seed?: (session: SessionManager) => Promise<void>;
+		rpc?: Pick<RpcModeOptions, "platform" | "ipcOnly" | "orderlyTimeoutMs">;
 	} = {},
 ) {
 	const cwd = await temporaryDirectory();
@@ -53,6 +55,7 @@ export async function rpcFixture(
 		run: (code, spawnOptions) => spawnOwned(process.execPath, ["-e", code], spawnOptions),
 	};
 	const session = options.persist ? SessionManager.create(cwd, cwd) : SessionManager.inMemory(cwd);
+	await options.seed?.(session);
 	const settings = SettingsManager.inMemory({
 		compaction: { enabled: false },
 		retry: { enabled: false },
@@ -96,7 +99,7 @@ export async function rpcFixture(
 			callback();
 		},
 	});
-	const done = runRpcMode(runtime, { stdin: input, stdout, stderr, signals });
+	const done = runRpcMode(runtime, { stdin: input, stdout, stderr, signals, ...options.rpc });
 	cleanup.push(async () => {
 		input.end();
 		signals.emit("SIGTERM");

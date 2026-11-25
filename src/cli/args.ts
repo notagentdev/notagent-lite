@@ -13,10 +13,13 @@ export interface Args {
 	continue?: boolean;
 	resume?: boolean;
 	session?: string;
+	sessionId?: string;
+	name?: string;
 	fork?: string;
 	noSession?: boolean;
 	sessionDir?: string;
 	tools?: string[];
+	excludeTools?: string[];
 	noTools?: boolean;
 	noBuiltinTools?: boolean;
 	extensions?: string[];
@@ -26,6 +29,8 @@ export interface Args {
 	promptTemplates?: string[];
 	noPromptTemplates?: boolean;
 	themes?: string[];
+	useTheme?: string;
+	noThemes?: boolean;
 	tuiMode?: "regular" | "fullscreen";
 	trust?: boolean;
 	noContextFiles?: boolean;
@@ -57,6 +62,7 @@ function toggle(
 		| "noSession"
 		| "noTools"
 		| "noBuiltinTools"
+		| "noThemes"
 		| "noExtensions"
 		| "noSkills"
 		| "noPromptTemplates"
@@ -90,6 +96,17 @@ function splitList(value: string): string[] {
 		.split(",")
 		.map((item) => item.trim())
 		.filter(Boolean);
+}
+
+function textOption(key: "sessionId" | "name" | "useTheme", names: string, value: string, description: string): Option {
+	return {
+		names,
+		value,
+		description,
+		apply: (args, value) => {
+			args[key] = value;
+		},
+	};
 }
 
 const options: Option[] = [
@@ -177,6 +194,8 @@ const options: Option[] = [
 			a.fork = v;
 		},
 	},
+	textOption("sessionId", "--session-id", "<id>", "Open or create a session by its exact ID"),
+	textOption("name", "--name, -n", "<name>", "Set the session display name"),
 	toggle("noSession", "--no-session", "Use an in-memory session"),
 	{
 		names: "--session-dir",
@@ -192,6 +211,14 @@ const options: Option[] = [
 		description: "Comma-separated built-in tools to enable",
 		apply: (a, v) => {
 			a.tools = splitList(v);
+		},
+	},
+	{
+		names: "--exclude-tools, -xt",
+		value: "<patterns>",
+		description: "Exclude tools by name or glob",
+		apply: (args, value) => {
+			args.excludeTools = splitList(value);
 		},
 	},
 	toggle("noTools", "--no-tools, -nt", "Start with all tools disabled"),
@@ -243,7 +270,16 @@ const options: Option[] = [
 			a.tuiMode = values(a, "--tui-mode", v, ["regular", "fullscreen"]);
 		},
 	},
-	toggle("trust", "--trust", "Trust project resources for this invocation"),
+	textOption("useTheme", "--use-theme", "<name[/name]>", "Select the initial interactive theme"),
+	toggle("noThemes", "--no-themes", "Disable automatic theme discovery"),
+	toggle("trust", "--trust, --approve, -a", "Trust project resources for this invocation"),
+	{
+		names: "--no-approve, -na",
+		description: "Ignore trust-gated project resources for this invocation",
+		apply: (args) => {
+			args.trust = false;
+		},
+	},
 	toggle("noContextFiles", "--no-context-files, -nc", "Skip project context files"),
 	toggle("verbose", "--verbose", "Show verbose startup information"),
 	toggle("offline", "--offline", "Use local package and model catalog data"),
@@ -296,7 +332,11 @@ export function parseArgs(argv: readonly string[], flags?: ReadonlyMap<string, {
 				if (inline.length === 0 && !["--system-prompt", "--append-system-prompt", "--list-models"].includes(name))
 					result.diagnostics.push(`${name} requires ${option.value}.`);
 				else option.apply(result, inline);
-			} else if (nextValue(next) && (name !== "--list-models" || !next.startsWith("@"))) {
+			} else if (
+				next !== undefined &&
+				((nextValue(next) && (name !== "--list-models" || !next.startsWith("@"))) ||
+					((name === "--tools" || name === "-t") && /^-[^-]/.test(next) && !byName.has(next)))
+			) {
 				option.apply(result, next);
 				i++;
 			} else if (name === "--list-models") option.apply(result, "");
@@ -311,25 +351,27 @@ export function parseArgs(argv: readonly string[], flags?: ReadonlyMap<string, {
 		const definition = flags?.get(flag);
 		if (!name.startsWith("--") || (flags && !definition)) {
 			result.diagnostics.push(`Unknown option: ${name}.`);
-		} else if (definition?.type === "boolean") {
+		} else if (!definition) {
+			result.unknownFlags.set(flag, inline ?? true);
+		} else if (definition.type === "boolean") {
 			if (inline === undefined || inline === "true" || inline === "false")
 				result.unknownFlags.set(flag, inline !== "false");
 			else result.diagnostics.push(`${name} expects true or false.`);
 		} else if (inline !== undefined) {
 			result.unknownFlags.set(flag, inline);
-		} else if (nextValue(next) && (definition?.type === "string" || !next.startsWith("@"))) {
+		} else if (nextValue(next)) {
 			result.unknownFlags.set(flag, next);
 			i++;
-		} else if (definition?.type === "string") {
-			result.diagnostics.push(`${name} requires a value.`);
 		} else {
-			result.unknownFlags.set(flag, true);
+			result.diagnostics.push(`${name} requires a value.`);
 		}
 	}
 	return result;
 }
 
-export function helpText(): string {
+export function helpText(
+	flags: ReadonlyMap<string, { type: "boolean" | "string"; description?: string }> = new Map(),
+): string {
 	const lines = options.map(
 		({ names, value, description }) => `  ${[names, value].filter(Boolean).join(" ").padEnd(34)} ${description}`,
 	);
@@ -337,7 +379,12 @@ export function helpText(): string {
 		"Usage: bpi [options] [--] [@files...] [messages...]",
 		"",
 		...lines,
+		...Array.from(flags, ([name, definition]) => {
+			const usage = `--${name}${definition.type === "string" ? " <value>" : ""}`;
+			return `  ${usage.padEnd(34)} ${definition.description ?? ""}`;
+		}),
 		"",
+		"Commands: install, remove, list, update, auth (append --help for usage).",
 		"Text and image files can be attached with @path. Piped input joins the first prompt.",
 		"",
 	].join("\n");

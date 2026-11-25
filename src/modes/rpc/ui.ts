@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createNoopUI, type ExtensionUIContext, type ExtensionUIDialogOptions } from "../../extensions/index.ts";
-import { createBuiltinTheme } from "../../ui/theme/load.ts";
+import { createBuiltinTheme } from "../../ui/index.ts";
 import type { RpcExtensionUIRequest, RpcExtensionUIResponse } from "./protocol.ts";
 
 type RequestBody<T = RpcExtensionUIRequest> = T extends RpcExtensionUIRequest ? Omit<T, "id" | "type"> : never;
@@ -10,7 +10,7 @@ const maxPendingDialogs = 32;
 const maxTimerDelay = 2_147_483_647;
 
 export function createRpcUI(send: (request: RpcExtensionUIRequest) => void) {
-	const pending = new Map<string, (response?: RpcExtensionUIResponse) => void>();
+	const pending = new Map<string, { method: Dialog["method"]; finish: (response?: RpcExtensionUIResponse) => void }>();
 	let closed = false;
 
 	function sendRequest(request: RequestBody, id = randomUUID()): void {
@@ -31,7 +31,7 @@ export function createRpcUI(send: (request: RpcExtensionUIRequest) => void) {
 				clearTimeout(timer);
 				resolve(response);
 			}
-			pending.set(id, finish);
+			pending.set(id, { method: request.method, finish });
 			signal?.addEventListener("abort", cancel, { once: true });
 			if (timeout !== undefined && Number.isFinite(timeout) && timeout > 0) {
 				timer = setTimeout(cancel, Math.min(timeout, maxTimerDelay));
@@ -51,7 +51,7 @@ export function createRpcUI(send: (request: RpcExtensionUIRequest) => void) {
 	}
 
 	function cancelAll(): void {
-		for (const finish of pending.values()) finish();
+		for (const { finish } of pending.values()) finish();
 	}
 
 	const theme = createBuiltinTheme("dark", "truecolor");
@@ -79,7 +79,15 @@ export function createRpcUI(send: (request: RpcExtensionUIRequest) => void) {
 	};
 	return {
 		ui,
-		reply: (response: RpcExtensionUIResponse) => pending.get(response.id)?.(response),
+		reply(response: RpcExtensionUIResponse) {
+			const dialog = pending.get(response.id);
+			if (
+				dialog &&
+				("cancelled" in response || (dialog.method === "confirm" ? "confirmed" in response : "value" in response))
+			) {
+				dialog.finish(response);
+			}
+		},
 		cancelAll,
 		close() {
 			closed = true;

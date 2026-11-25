@@ -1,5 +1,6 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { once } from "node:events";
+import { readFile, symlink } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { expect, it } from "vitest";
@@ -289,7 +290,7 @@ it.each([
 });
 
 it("maps model, thinking, queue, shell, stats and session commands to the runtime", async () => {
-	const { request, waitFor, records, runtime, cwd, faux } = await rpcFixture([fauxAssistantMessage("answer")], {
+	const { request, waitFor, records, runtime, faux } = await rpcFixture([fauxAssistantMessage("answer")], {
 		persist: true,
 	});
 	expect(await request({ type: "get_available_models" })).toMatchObject({
@@ -358,11 +359,6 @@ it("maps model, thinking, queue, shell, stats and session commands to the runtim
 		data: { tree: expect.any(Array), leafId: expect.any(String) },
 	});
 	expect(await request({ type: "get_commands" })).toMatchObject({ data: { commands: [] } });
-	const html = join(cwd, "export.html");
-	expect(await request({ type: "export_html", outputPath: html })).toMatchObject({ data: { path: html } });
-	const document = await readFile(html, "utf8");
-	expect(document).toContain("&lt;script&gt;user prompt&lt;/script&gt;");
-	expect(document).toContain("answer");
 	const sessionPath = runtime.sessionFile;
 	if (!sessionPath) throw new Error("Missing persisted session");
 	expect(await request({ type: "clone" })).toMatchObject({ success: true, data: { cancelled: false } });
@@ -470,4 +466,245 @@ it("ends a connection that exceeds the shared output budget", async () => {
 	expect(await fixture.done).toBe(1);
 	expect(fixture.records).toHaveLength(0);
 	expect(fixture.diagnostics.join("")).toContain("pending output limit");
+});
+
+it("rejects HTML export through a directory alias without touching the journal", async () => {
+	const fixture = await rpcFixture([fauxAssistantMessage("answer")], { persist: true });
+	await fixture.request({ type: "prompt", message: "persist this" });
+	await fixture.waitFor((record) => record.type === "agent_settled");
+	const file = fixture.runtime.sessionFile;
+	if (!file) throw new Error("Missing persisted session");
+	const before = await readFile(file);
+	const alias = join(fixture.cwd, "alias");
+	await symlink(dirname(file), alias, process.platform === "win32" ? "junction" : "dir");
+	expect(
+		await fixture.request({ type: "export_html", id: "export", outputPath: join(alias, basename(file)) }),
+	).toMatchObject({
+		id: "export",
+		command: "export_html",
+		success: false,
+		error: "HTML export is not available in better-pi.",
+	});
+	expect(await readFile(file)).toEqual(before);
+});
+
+it("cancels queued Bash and prompt frames before startup completes", async () => {
+	const gate = Promise.withResolvers<void>();
+	const fixture = await rpcFixture([], {
+		extensions: [
+			(pi) => {
+				pi.on("session_start", () => gate.promise);
+			},
+		],
+	});
+	try {
+		fixture.send({ type: "bash", command: "console.log('should never run')", id: "shell" });
+		fixture.send({ type: "abort_bash", id: "cancel-shell" });
+		fixture.send({ type: "prompt", message: "should never generate", id: "prompt" });
+		fixture.send({ type: "abort", id: "cancel-prompt" });
+		expect(await fixture.response("shell")).toMatchObject({
+			success: false,
+			error: expect.stringContaining("before execution"),
+		});
+		expect(await fixture.response("prompt")).toMatchObject({
+			success: false,
+			error: expect.stringContaining("before execution"),
+		});
+		expect(await fixture.response("cancel-shell")).toMatchObject({ success: true });
+		expect(await fixture.response("cancel-prompt")).toMatchObject({ success: true });
+	} finally {
+		gate.resolve();
+	}
+	expect(await fixture.request({ type: "get_state" })).toMatchObject({ success: true, data: { messageCount: 0 } });
+});
+
+it("cancels a queued shell behind an active mutation", async () => {
+	const fixture = await rpcFixture([], {
+		extensions: [
+			(pi) =>
+				pi.registerCommand("hold-for-bash", {
+					description: "Hold a mutation",
+					handler: async (args, ctx) => {
+						await ctx.ui.confirm(args, "Release");
+					},
+				}),
+		],
+	});
+	fixture.send({ type: "prompt", message: "/hold-for-bash hold", id: "hold" });
+	const dialog = await fixture.waitFor(isDialog);
+	fixture.send({ type: "bash", command: "console.log('should never run')", id: "shell" });
+	fixture.send({ type: "abort_bash", id: "cancel-shell" });
+	expect(await fixture.response("cancel-shell")).toMatchObject({ success: true });
+	expect(await fixture.response("shell")).toMatchObject({ success: false });
+	fixture.send({ type: "extension_ui_response", id: dialog.id, confirmed: true });
+	expect(await fixture.response("hold")).toMatchObject({ success: true });
+	expect(await fixture.request({ type: "get_messages" })).toMatchObject({ success: true, data: { messages: [] } });
+});
+
+it("answers an oversized history with a correlated error and serves the next query and a smaller page", async () => {
+	const large = "\u0001".repeat(3 * 1024 * 1024);
+	const fixture = await rpcFixture([], {
+		async seed(session) {
+			await session.appendMessage({ role: "user", content: "first", timestamp: 1 });
+			await session.appendMessage({ role: "user", content: large, timestamp: 2 });
+		},
+	});
+	expect(await fixture.request({ type: "get_messages", id: "large" })).toMatchObject({
+		success: false,
+		id: "large",
+		error: expect.stringContaining("size limit"),
+	});
+	expect(await fixture.request({ type: "get_state" })).toMatchObject({ success: true });
+	expect(await fixture.request({ type: "get_messages", limit: 1 })).toMatchObject({
+		success: true,
+		data: { messages: [{ content: "first" }], nextOffset: 1 },
+	});
+	const page = await fixture.request({ type: "get_entries", limit: 1 });
+	if (!page.success || page.command !== "get_entries") throw new Error("Missing entries page");
+	expect(page.data.nextSince).toBe(page.data.entries[0]?.id);
+});
+
+it("publishes both queue lanes across enqueue, clear and claim", async () => {
+	const started = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const fixture = await rpcFixture([
+		async () => {
+			started.resolve();
+			await release.promise;
+			return fauxAssistantMessage("first");
+		},
+		fauxAssistantMessage("second"),
+	]);
+	await fixture.request({ type: "prompt", message: "run" });
+	await started.promise;
+	try {
+		await fixture.request({ type: "steer", message: "steering" });
+		await fixture.request({ type: "follow_up", message: "follow-up" });
+		await fixture.request({ type: "clear_queue" });
+		await fixture.request({ type: "follow_up", message: "claim this" });
+	} finally {
+		release.resolve();
+	}
+	fixture.input.end();
+	expect(await fixture.done).toBe(0);
+	expect(fixture.records.filter((r) => r.type === "queue_update")).toEqual([
+		{ type: "queue_update", steering: ["steering"], followUp: [] },
+		{ type: "queue_update", steering: ["steering"], followUp: ["follow-up"] },
+		{ type: "queue_update", steering: [], followUp: [] },
+		{ type: "queue_update", steering: [], followUp: ["claim this"] },
+		{ type: "queue_update", steering: [], followUp: [] },
+	]);
+});
+
+it("rejects duplicate IDs and overlapping id-less requests without miscorrelating the accepted request", async () => {
+	const gate = Promise.withResolvers<void>();
+	const fixture = await rpcFixture([], {
+		extensions: [
+			(pi) => {
+				pi.on("session_start", () => gate.promise);
+			},
+		],
+	});
+	try {
+		fixture.send({ type: "get_state", id: "same" });
+		fixture.send({ type: "get_state", id: "same" });
+		fixture.send({ type: "get_state" });
+		await fixture.waitFor((r) => r.type === "response" && !r.success && /already in use/.test(r.error));
+		await fixture.waitFor((r) => r.type === "response" && !r.success && /unique IDs/.test(r.error));
+	} finally {
+		gate.resolve();
+	}
+	expect(await fixture.response("same")).toMatchObject({ success: true });
+	fixture.send({ type: "get_state" });
+	expect(await fixture.waitFor((r) => r.type === "response" && r.success && r.id === undefined)).toMatchObject({
+		command: "get_state",
+	});
+});
+
+it("returns a failing exit status when EOF cannot drain a stalled command", async () => {
+	const release = Promise.withResolvers<void>();
+	const entered = Promise.withResolvers<void>();
+	const fixture = await rpcFixture([], {
+		rpc: { orderlyTimeoutMs: 20 },
+		extensions: [
+			(pi) =>
+				pi.registerCommand("stalled", {
+					description: "Stall until the test releases this command",
+					async handler() {
+						entered.resolve();
+						await release.promise;
+					},
+				}),
+		],
+	});
+	fixture.send({ type: "prompt", message: "/stalled", id: "pending" });
+	await entered.promise;
+	fixture.input.end();
+	try {
+		expect(await fixture.done).toBe(1);
+		expect(fixture.diagnostics.join("")).toContain("Timed out waiting for RPC work");
+	} finally {
+		release.resolve();
+	}
+});
+
+it("rejects invalid UTF-8 inside a JSON string and accepts the next frame", async () => {
+	const fixture = await rpcFixture([]);
+	fixture.input.write(
+		Buffer.concat([
+			Buffer.from('{"type":"prompt","id":"bad","message":"'),
+			Buffer.from([0xc3, 0x28]),
+			Buffer.from('"}\n'),
+		]),
+	);
+	expect(await fixture.waitFor((r) => r.type === "response" && r.command === "parse")).toMatchObject({
+		success: false,
+		error: expect.stringContaining("invalid UTF-8"),
+	});
+	expect(await fixture.request({ type: "get_state" })).toMatchObject({ success: true, data: { messageCount: 0 } });
+});
+
+it("drains one large response before admitting another valid response under backpressure", async () => {
+	const fixture = await rpcFixture([], {
+		delayOutput: 30,
+		async seed(session) {
+			await session.appendMessage({ role: "user", content: "a".repeat(9 * 1024 * 1024), timestamp: 1 });
+		},
+	});
+	fixture.send({ type: "get_messages", id: "first-large" });
+	fixture.send({ type: "get_entries", id: "second-large" });
+	fixture.input.end();
+	expect(await fixture.done).toBe(0);
+	expect(
+		fixture.records.filter((record) => record.type === "response").map(({ id, success }) => [id, success]),
+	).toEqual([
+		["first-large", true],
+		["second-large", true],
+	]);
+});
+
+it("lets pending work finish when a single signal arrives during orderly EOF shutdown", async () => {
+	const entered = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	const fixture = await rpcFixture([], {
+		extensions: [
+			(pi) =>
+				pi.registerCommand("release-on-eof", {
+					description: "Wait for EOF",
+					async handler() {
+						entered.resolve();
+						await release.promise;
+					},
+				}),
+		],
+	});
+	fixture.send({ type: "prompt", message: "/release-on-eof", id: "hold-work" });
+	await entered.promise;
+	const end = once(fixture.input, "end");
+	fixture.input.end();
+	await end;
+	fixture.signals.emit("SIGTERM");
+	release.resolve();
+	expect(await fixture.response("hold-work")).toMatchObject({ success: true });
+	expect(await fixture.done).toBe(0);
 });

@@ -1,0 +1,250 @@
+import { type Readable, Writable } from "node:stream";
+import type { OutputWriter } from "../modes/index.ts";
+import { parseArgs } from "./args.ts";
+import type { MainOptions } from "./main.ts";
+
+const packageCommands = new Set(["install", "list", "remove", "uninstall", "update", "config"]);
+const authCommands = new Set(["login", "logout", "check", "print-api-key", "print-bearer-token"]);
+const packageUsage = "Usage: bpi install|remove <source> [-l] | list | update [source|--extensions|--models]";
+const authUsage =
+	"Usage: bpi auth login|logout <provider> | check|print-api-key --provider <provider> [--model <model>]";
+
+export function isSubcommand(argv: readonly string[]): boolean {
+	const command = argv[0];
+	return command !== undefined && (command === "auth" || packageCommands.has(command));
+}
+
+interface SubcommandOptions {
+	stdin: Readable;
+	output: OutputWriter;
+	stderr: Writable;
+	cwd: string;
+	agentDir: string;
+	env: NodeJS.ProcessEnv;
+	signal: AbortSignal;
+	report: (message: string) => void;
+	modelOptions?: MainOptions["modelOptions"];
+	stdinIsTTY?: boolean;
+}
+
+export async function runSubcommand(argv: readonly string[], options: SubcommandOptions): Promise<number> {
+	const [command, ...rest] = argv;
+	const write = (line: string) => options.output.write(`${line}\n`);
+	if (command === "auth") return runAuth(rest, options, write);
+	if (rest.includes("--help") || rest.includes("-h")) {
+		await write(packageUsage);
+		return 0;
+	}
+	if (command === "config") throw new Error("Package resource configuration is available through settings.json.");
+	const local = rest.includes("--local") || rest.includes("-l");
+	const extensions = rest.includes("--extensions");
+	const models = rest.includes("--models");
+	const args = parseArgs(
+		rest.filter((arg) => !["--local", "-l", "--extensions", "--models"].includes(arg)),
+		new Map(),
+	);
+	const source = args.messages[0];
+	if (args.diagnostics.length || args.fileArgs.length || args.messages.length > 1) throw new Error(packageUsage);
+	const { agentDir, cwd, env, signal, report } = options;
+	if ((extensions || models) && (command !== "update" || !!source || (extensions && models)))
+		throw new Error(packageUsage);
+	if (local && !["install", "remove", "uninstall"].includes(command ?? "")) throw new Error(packageUsage);
+	const { PackageManager } = await import("../packages/index.ts");
+	const { createModels, getProjectTrust, loadSettings } = await import("./startup.ts");
+	const startup = {
+		args,
+		cwd,
+		agentDir,
+		env,
+		argv: rest,
+		mode: "print" as const,
+		report,
+		modelOptions: options.modelOptions,
+	};
+	const settings = await loadSettings(cwd, agentDir, await getProjectTrust(cwd, startup));
+	const manager = new PackageManager({
+		cwd,
+		agentDir,
+		settingsManager: settings,
+		offline: args.offline || env.BPI_OFFLINE === "1",
+	});
+	if (command === "list") {
+		if (source) throw new Error(packageUsage);
+		const result = await manager.list();
+		for (const diagnostic of result.diagnostics) report(diagnostic.message);
+		for (const entry of result.packages)
+			await write(`${entry.scope}\t${entry.source}${entry.installedPath ? `\t${entry.installedPath}` : ""}`);
+		return Number(result.diagnostics.length > 0);
+	}
+	if (command === "update") {
+		if (models) {
+			if (args.offline || env.BPI_OFFLINE === "1") throw new Error("Model catalog updates require network access.");
+			const runtime = await createModels(
+				{
+					...startup,
+					modelOptions: { ...options.modelOptions, allowModelNetwork: true, refreshOnCreate: true },
+				},
+				cwd,
+				signal,
+			);
+			try {
+				if (runtime.getError()) return 1;
+				await write("Model catalogs refreshed.");
+				return 0;
+			} finally {
+				await runtime.close();
+			}
+		}
+		if (!source && !extensions)
+			throw new Error("Self-update is unavailable. Use update --extensions or update <source>.");
+		const result = await manager.update(source);
+		for (const diagnostic of result.diagnostics) report(diagnostic.message);
+		for (const entry of result.results) await write(`${entry.status}\t${entry.source}`);
+		return Number(
+			result.diagnostics.length > 0 || result.results.some(({ status }) => status === "error" || status === "offline"),
+		);
+	}
+	if (!source) throw new Error(packageUsage);
+	const result =
+		command === "install" ? await manager.install(source, { local }) : await manager.remove(source, { local });
+	if (result.message) report(result.message);
+	await write(`${result.status}\t${result.source}`);
+	return Number(result.status === "error" || result.status === "offline");
+}
+
+async function runAuth(
+	[action, ...flags]: readonly string[],
+	options: SubcommandOptions,
+	write: (line: string) => Promise<void>,
+): Promise<number> {
+	if (flags.includes("--help") || flags.includes("-h") || action === "--help" || action === "-h") {
+		await write(authUsage);
+		return 0;
+	}
+	if (!action || !authCommands.has(action)) throw new Error(authUsage);
+	if (action === "print-bearer-token") throw new Error("The CLI does not expose stored OAuth bearer tokens.");
+	const apiKeyLogin = action === "login" && flags.includes("--api-key");
+	const json = flags.includes("--json");
+	const includeCredential = flags.includes("--credentials");
+	const noRefresh = flags.includes("--no-refresh");
+	if ((json || includeCredential || noRefresh) && action !== "check") throw new Error(authUsage);
+	if (includeCredential && noRefresh)
+		throw new Error("--credentials requires credential resolution and cannot be combined with --no-refresh.");
+	const args = parseArgs(
+		flags.filter(
+			(flag) =>
+				!["--json", "--credentials", "--no-refresh", "--no-browser"].includes(flag) &&
+				!(apiKeyLogin && flag === "--api-key"),
+		),
+		new Map(),
+	);
+	const interactiveAction = action === "login" || action === "logout";
+	const providerArg = interactiveAction ? args.messages[0] : args.provider;
+	if (
+		args.diagnostics.length ||
+		args.fileArgs.length ||
+		args.messages.length !== Number(interactiveAction) ||
+		(!providerArg && !args.model) ||
+		(interactiveAction && (!providerArg || args.model || args.provider))
+	)
+		throw new Error(authUsage);
+	const { createModels, getProjectTrust, loadExtensionsFor, loadSettings } = await import("./startup.ts");
+	const { resolveCliModel } = await import("../models/index.ts");
+	const { cwd, agentDir, env, signal, report, modelOptions } = options;
+	const startup = {
+		args: { ...args, provider: providerArg },
+		argv: [],
+		cwd,
+		agentDir,
+		env,
+		mode: "print" as const,
+		report,
+		modelOptions,
+	};
+	const runtime = await createModels(startup, cwd, signal);
+	try {
+		const settings = await loadSettings(cwd, agentDir, await getProjectTrust(cwd, startup));
+		const { loaded } = await loadExtensionsFor(startup, cwd, settings, runtime);
+		try {
+			const selection = args.model
+				? await resolveCliModel({ cliProvider: providerArg, cliModel: args.model, modelRuntime: runtime })
+				: undefined;
+			if (selection?.error) throw new Error(selection.error);
+			const model = selection?.model;
+			const provider =
+				model?.provider ?? runtime.getProviderIds().find((id) => id.toLowerCase() === providerArg?.toLowerCase());
+			if (!provider) throw new Error("Unknown provider. Supply a valid provider or model.");
+			if (action === "logout") {
+				await runtime.logout(provider, { signal });
+				return 0;
+			}
+			if (action === "login") {
+				await loginProvider(provider, runtime, apiKeyLogin, options);
+				return 0;
+			}
+			const resolveAuth = () => (model ? runtime.getAuth(model, { signal }) : runtime.getAuth(provider, { signal }));
+			if (action === "print-api-key") {
+				const key = (await resolveAuth())?.auth.apiKey;
+				if (!key) throw new Error(`No API key is available for "${provider}".`);
+				await write(key);
+				return 0;
+			}
+			try {
+				const resolved = noRefresh ? undefined : await resolveAuth();
+				const ready = noRefresh ? await runtime.checkAuth(provider, { signal }) : resolved !== undefined;
+				const status = ready ? "ready" : "not_ready";
+				await write(
+					json
+						? JSON.stringify({ status, provider, ...(includeCredential && { credential: resolved?.auth }) })
+						: status,
+				);
+				return ready ? 0 : 1;
+			} catch (error) {
+				signal.throwIfAborted();
+				report(error instanceof Error ? error.message : String(error));
+				await write(json ? JSON.stringify({ status: "invalid", provider }) : "invalid");
+				return 2;
+			}
+		} finally {
+			loaded.runtime.invalidate();
+		}
+	} finally {
+		await runtime.close();
+	}
+}
+
+async function loginProvider(
+	provider: string,
+	runtime: import("../models/index.ts").ModelRuntime,
+	apiKey: boolean,
+	options: SubcommandOptions,
+): Promise<void> {
+	const { stdin, stdinIsTTY, stderr, signal, report } = options;
+	if (!stdinIsTTY) throw new Error("Auth login requires an interactive terminal.");
+	const { ask } = await import("./session.ts");
+	const auth = runtime.getProvider(provider)?.auth;
+	await runtime.login(provider, apiKey || !auth?.oauth ? "api_key" : "oauth", {
+		signal,
+		async prompt(prompt) {
+			const promptSignal = prompt.signal ? AbortSignal.any([signal, prompt.signal]) : signal;
+			if (prompt.type === "secret") {
+				stderr.write(`${prompt.message} `);
+				const muted = new Writable({ write: (...[, , done]) => done() });
+				try {
+					return await ask({ stdin, stdout: muted }, " ", promptSignal);
+				} finally {
+					stderr.write("\n");
+					muted.end();
+				}
+			}
+			const choices =
+				prompt.type === "select" ? ` (${prompt.options.map(({ id, label }) => `${id}: ${label}`).join(", ")})` : "";
+			return ask({ stdin, stdout: stderr }, `${prompt.message}${choices} `, promptSignal);
+		},
+		notify(event) {
+			if (event.type === "auth_url") report(event.instructions ? `${event.instructions}\n${event.url}` : event.url);
+			else if (event.type === "device_code") report(`Open ${event.verificationUri} and enter ${event.userCode}.`);
+			else report(event.message);
+		},
+	});
+}

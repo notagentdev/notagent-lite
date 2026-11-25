@@ -35,13 +35,14 @@ export async function selectModel(
 
 	const oneShot = mode === "print" || mode === "json";
 	const patterns = args.models ?? (explicit.model && oneShot ? [] : settings.getEnabledModels()) ?? [];
+	const selectedProvider = oneShot && args.provider ? explicit.model?.provider : undefined;
 	const needsCatalog = !explicit.model || patterns.length > 0;
 	const localKeyScope = args.apiKey !== undefined && !explicit.model;
 	if (localKeyScope && !patterns.length) throw new Error("--api-key requires --model or --models.");
 	const available = needsCatalog
 		? localKeyScope
 			? modelRuntime.getModels()
-			: await modelRuntime.getAvailable(undefined, { signal })
+			: await modelRuntime.getAvailable(selectedProvider, { signal })
 		: [];
 	const { scopedModels, diagnostics } = resolveModelScopeFromModels(patterns, available);
 	for (const diagnostic of diagnostics) report(diagnostic.message);

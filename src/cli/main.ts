@@ -1,21 +1,31 @@
 import { stat } from "node:fs/promises";
 import type { Readable, Writable } from "node:stream";
-import { getAgentDir, VERSION } from "../config/paths.ts";
-import type { AppMode, ProjectTrustDecision } from "../config/types.ts";
+import {
+	type AppMode,
+	getAgentDir,
+	type ProjectTrustDecision,
+	type SettingsManagerContract,
+	TrustStore,
+	VERSION,
+} from "../config/index.ts";
 import type { CreateSessionRuntimeOptions, RuntimeEvent, SessionDependencies, SessionRuntime } from "../core/index.ts";
 import type { InlineExtension } from "../extensions/index.ts";
+import type { HookDeclaration, HookLoadDiagnostic } from "../hooks/index.ts";
 import type { ModelRuntimeOptions } from "../models/index.ts";
 import { createOutputChannel, jsonEventWriter, type OutputChannel, runJsonMode, runPrintMode } from "../modes/index.ts";
 import type { SessionManager } from "../session/index.ts";
 import { type Args, helpText, parseArgs } from "./args.ts";
 import { prepareInitialMessage, readPipedStdin } from "./initial-message.ts";
 import { boundedAfterAbort, type SignalSource, watchSignals } from "./signals.ts";
+import { isSubcommand, runSubcommand } from "./subcommands.ts";
 
 export interface MainOptions {
 	stdin?: Readable & { isTTY?: boolean };
 	stdout?: Writable & { isTTY?: boolean };
 	stderr?: Writable;
 	signals?: SignalSource;
+	platform?: NodeJS.Platform;
+	ipcOnly?: boolean;
 	cwd?: string;
 	agentDir?: string;
 	env?: NodeJS.ProcessEnv;
@@ -37,6 +47,7 @@ interface StartOptions {
 	stdinText: Promise<string>;
 	setRuntime: (runtime: SessionRuntime) => void;
 	onJsonError: (error: unknown) => void;
+	onRpcHandoff: () => void;
 }
 
 export function resolveMode(args: Pick<Args, "mode" | "print">, stdinIsTTY?: boolean, stdoutIsTTY?: boolean): AppMode {
@@ -87,62 +98,89 @@ export async function main(argv: readonly string[], options: MainOptions = {}): 
 	let exitCode = 0;
 	let watching: ReturnType<typeof watchSignals> | undefined;
 	try {
-		const args = parseArgs(argv);
-		if (args.diagnostics.length) throw new Error(args.diagnostics.join("\n"));
-		if (args.version || args.help) {
+		if (isSubcommand(argv)) {
 			output = createOutputChannel(streams.stdout, streams.stderr);
-			const flushed = output.write(args.version ? `${VERSION}\n` : helpText());
-			await Promise.all([flushed, output.close()]);
-			return 0;
-		}
-		const mode = resolveMode(args, streams.stdin.isTTY, streams.stdout.isTTY);
-		const listing = args.listModels !== undefined;
-		const abortRuntime = () => {
-			void runtime?.abort().catch((error: unknown) => report(errorMessage(error)));
-		};
-		if (listing || mode !== "interactive") {
-			output = createOutputChannel(streams.stdout, streams.stderr, {
-				onError: (error) => {
-					outputError ??= error;
-					controller.abort(error);
-					abortRuntime();
-				},
-			});
-		}
-		if (mode === "print" || mode === "json" || listing) {
-			watching = watchSignals(streams.signals, controller, abortRuntime);
-		}
-		const stdinText =
-			!listing && mode !== "rpc" && !streams.stdin.isTTY
-				? readPipedStdin(streams.stdin, controller.signal).catch((error: unknown) => {
+			watching = watchSignals(streams.signals, controller, () => undefined, options.platform, options.ipcOnly);
+			const cwd = options.cwd ?? process.cwd();
+			const env = options.env ?? process.env;
+			exitCode = await boundedAfterAbort(
+				runSubcommand(argv, {
+					stdin: streams.stdin,
+					stdinIsTTY: streams.stdin.isTTY,
+					output,
+					stderr: streams.stderr,
+					cwd,
+					env,
+					agentDir: options.agentDir ?? getAgentDir({ cwd, env }),
+					signal: controller.signal,
+					report,
+					modelOptions: options.modelOptions,
+				}),
+				controller.signal,
+			);
+		} else {
+			const args = parseArgs(argv);
+			if (args.diagnostics.length) throw new Error(args.diagnostics.join("\n"));
+			if (args.version) {
+				output = createOutputChannel(streams.stdout, streams.stderr);
+				const flushed = output.write(`${VERSION}\n`);
+				await Promise.all([flushed, output.close()]);
+				return 0;
+			}
+			const mode = args.help ? "print" : resolveMode(args, streams.stdin.isTTY, streams.stdout.isTTY);
+			const listing = args.listModels !== undefined;
+			const abortRuntime = () => {
+				void runtime?.abort().catch((error: unknown) => report(errorMessage(error)));
+			};
+			if (listing || mode !== "interactive") {
+				output = createOutputChannel(streams.stdout, streams.stderr, {
+					onError: (error) => {
+						outputError ??= error;
 						controller.abort(error);
-						return "";
-					})
-				: Promise.resolve("");
-		exitCode = await boundedAfterAbort(
-			start({
-				argv,
-				args,
-				options,
-				streams,
-				mode,
-				report,
-				controller,
-				output,
-				stdinText,
-				setRuntime(active) {
-					runtime = active;
-					if (controller.signal.aborted) abortRuntime();
-				},
-				onJsonError(error) {
-					outputError ??= error;
-					controller.abort(error);
-					abortRuntime();
-				},
-			}),
-			controller.signal,
-		);
-		if (outputError !== undefined) throw outputError;
+						abortRuntime();
+					},
+				});
+			}
+			if (mode !== "interactive" || listing || (options.platform ?? process.platform) === "win32") {
+				watching = watchSignals(streams.signals, controller, abortRuntime, options.platform, options.ipcOnly);
+			}
+			const stdinText =
+				!args.help && !listing && mode !== "rpc" && !streams.stdin.isTTY
+					? readPipedStdin(streams.stdin, controller.signal).catch((error: unknown) => {
+							controller.abort(error);
+							return "";
+						})
+					: Promise.resolve("");
+			exitCode = await boundedAfterAbort(
+				start({
+					argv,
+					args,
+					options,
+					streams,
+					mode,
+					report,
+					controller,
+					output,
+					stdinText,
+					setRuntime(active) {
+						runtime = active;
+						if (controller.signal.aborted) abortRuntime();
+					},
+					onRpcHandoff() {
+						controller.signal.throwIfAborted();
+						watching?.close();
+						watching = undefined;
+					},
+					onJsonError(error) {
+						outputError ??= error;
+						controller.abort(error);
+						abortRuntime();
+					},
+				}),
+				controller.signal,
+			);
+			if (outputError !== undefined) throw outputError;
+		}
 	} catch (error) {
 		controller.abort(error);
 		if (!watching?.exitCode) {
@@ -175,28 +213,30 @@ async function start({
 	stdinText,
 	setRuntime,
 	onJsonError,
+	onRpcHandoff,
 }: StartOptions): Promise<number> {
 	const { createModels, buildServices, getProjectTrust, loadExtensionsFor, loadSettings, selectedTools } = await import(
 		"./startup.ts"
 	);
-	const { openSession, ask, validateSessionOptions } = await import("./session.ts");
 	const { signal } = controller;
 	signal.throwIfAborted();
-	const { VIRTUAL_MODEL_API } = await import("../models/index.ts");
 	const cwd = options.cwd ?? process.cwd();
 	const env = options.env ?? process.env;
 	const agentDir = options.agentDir ?? getAgentDir({ cwd, env });
 	const startup = { ...options, argv, args, cwd, agentDir, env, mode, report };
-	if (args.listModels !== undefined) {
+	if (args.help || args.listModels !== undefined) {
 		if (!output) throw new Error("Model listing requires an output channel.");
 		const settings = await loadSettings(cwd, agentDir, await getProjectTrust(cwd, startup));
 		for (const { path, scope, error } of settings.drainErrors()) report(`${path ?? scope}: ${error.message}`);
 		const models = await createModels(startup, cwd, signal);
 		try {
-			const { loaded } = await loadExtensionsFor(startup, cwd, settings, models);
+			const { loaded, flags } = await loadExtensionsFor(startup, cwd, settings, models);
 			try {
-				const { listModels } = await import("./list-models.ts");
-				await listModels(models, args.listModels, output, signal);
+				if (args.help) await output.write(helpText(flags));
+				else if (args.listModels !== undefined) {
+					const { listModels } = await import("./list-models.ts");
+					await listModels(models, args.listModels, output, signal);
+				}
 			} finally {
 				loaded.runtime.invalidate();
 			}
@@ -206,9 +246,10 @@ async function start({
 		}
 	}
 
+	const { openSession, ask, validateSessionOptions } = await import("./session.ts");
+	const { VIRTUAL_MODEL_API } = await import("../models/index.ts");
 	validateSessionOptions(args);
 	if (args.provider && !args.model) throw new Error("--provider requires --model.");
-	if (mode === "rpc" && args.fileArgs.length) throw new Error("@file arguments are not supported in RPC mode.");
 	const terminal = mode === "interactive" ? streams : undefined;
 	const pickerTerminal =
 		terminal ?? (mode !== "rpc" && streams.stdin.isTTY ? { stdin: streams.stdin, stdout: streams.stderr } : undefined);
@@ -217,7 +258,6 @@ async function start({
 		if (decision !== null || !terminal || !askIfUndecided) return decision;
 		const answer = (await ask(terminal, `Trust project resources in ${path}? [y/N] `, signal)).trim();
 		const trusted = /^(y|yes)$/i.test(answer);
-		const { TrustStore } = await import("../config/index.ts");
 		await new TrustStore(agentDir).setProjectTrust(path, trusted);
 		return trusted;
 	};
@@ -236,6 +276,7 @@ async function start({
 	let dependencies: SessionDependencies | undefined;
 	let runtime: SessionRuntime | undefined;
 	let extensionRequestedShutdown = false;
+	let rpcOwnsRuntime = false;
 	try {
 		const sessionCwd = session.getCwd();
 		if (sessionCwd !== cwd && !(await stat(sessionCwd)).isDirectory())
@@ -248,6 +289,25 @@ async function start({
 		const services = await buildServices({ ...startup, session, settings, signal });
 		dependencies = services.dependencies;
 		const parsed = services.parsed;
+		if (mode === "rpc" && parsed.fileArgs.length) throw new Error("@file arguments are not supported in RPC mode.");
+
+		const generationResources = new WeakMap<
+			SettingsManagerContract,
+			{
+				hooks: readonly HookDeclaration[];
+				diagnostics: readonly HookLoadDiagnostic[];
+				themePaths: readonly string[];
+			}
+		>();
+		generationResources.set(settings, {
+			hooks: dependencies.hooks ?? [],
+			diagnostics: services.hookDiagnostics,
+			themePaths: services.themePaths,
+		});
+		const localTrust = new Map<string, ProjectTrustDecision>([[sessionCwd, trust]]);
+		if (mode !== "interactive")
+			for (const diagnostic of services.hookDiagnostics)
+				eventDiagnostics({ type: "hook_load_diagnostic", diagnostic }, report);
 		const initial =
 			mode === "rpc" ? { messages: [] } : await prepareInitialMessage(parsed, cwd, await stdinText, signal);
 		signal.throwIfAborted();
@@ -259,12 +319,17 @@ async function start({
 			if (model.api !== VIRTUAL_MODEL_API && !(await dependencies.models.checkAuth(model.provider, { signal })))
 				throw new Error(`No usable credentials for "${model.provider}".`);
 		}
-		const activeTools = selectedTools(parsed, dependencies);
+		const activeTools = await selectedTools(parsed, dependencies);
 		const startSource = args.fork ? "fork" : session.getEntryCount() ? "resume" : "new";
+		if (parsed.name !== undefined) {
+			const name = parsed.name.trim();
+			if (!name) throw new Error("Session name cannot be empty.");
+			if (session.getSessionName() !== name) await session.appendSessionInfo(name);
+		}
 		await recordSelection(session, selection);
-		const emitJson = mode === "json" && output ? jsonEventWriter(output, onJsonError) : undefined;
-		if (emitJson && output) void output.write(`${JSON.stringify(session.getHeader())}\n`).catch(onJsonError);
-		const { createSessionRuntime, SessionRuntime } = await import("../core/index.ts");
+		let emitJson: ReturnType<typeof jsonEventWriter> | undefined;
+		if (mode === "json" && output) void output.write(`${JSON.stringify(session.getHeader())}\n`).catch(onJsonError);
+		const { SessionRuntime } = await import("../core/index.ts");
 		const runtimeOptions: CreateSessionRuntimeOptions = {
 			...dependencies,
 			...selection,
@@ -284,7 +349,7 @@ async function start({
 			},
 			buildGeneration: async (next: SessionManager, reason, generationSignal) => {
 				const nextCwd = next.getCwd();
-				const nextTrust = nextCwd === sessionCwd ? trust : await getProjectTrust(nextCwd, startup);
+				const nextTrust = localTrust.get(nextCwd) ?? (await getProjectTrust(nextCwd, startup));
 				const nextSettings = await loadSettings(nextCwd, agentDir, nextTrust);
 				const generation = await buildServices({
 					...startup,
@@ -297,7 +362,15 @@ async function start({
 						await generation.dependencies.models.setRuntimeApiKey(selection.model.provider, parsed.apiKey, {
 							signal: generationSignal,
 						});
-					selectedTools(parsed, generation.dependencies);
+					await selectedTools(parsed, generation.dependencies);
+					generationResources.set(nextSettings, {
+						hooks: generation.dependencies.hooks ?? [],
+						diagnostics: generation.hookDiagnostics,
+						themePaths: generation.themePaths,
+					});
+					if (mode !== "interactive")
+						for (const diagnostic of generation.hookDiagnostics)
+							eventDiagnostics({ type: "hook_load_diagnostic", diagnostic }, report);
 					if (reason === "reload" && parsed.verbose && mode !== "interactive") report("Reloaded session resources.");
 					return generation.dependencies;
 				} catch (error) {
@@ -313,22 +386,62 @@ async function start({
 			runtime = new SessionRuntime(runtimeOptions, runtimeOptions.reportStartup);
 			setRuntime(runtime);
 			if (activeTools) runtime.setActiveTools(activeTools);
-			return await runRpcMode(runtime, { ...streams, output, reportError: (error) => report(errorMessage(error)) });
+			onRpcHandoff();
+			rpcOwnsRuntime = true;
+			return await runRpcMode(runtime, {
+				...streams,
+				output,
+				platform: options.platform,
+				ipcOnly: options.ipcOnly,
+				reportError: (error) => report(errorMessage(error)),
+			});
 		}
 		if (mode === "interactive") {
 			const { runInteractiveMode } = await import("../modes/interactive/index.ts");
 			runtime = new SessionRuntime(runtimeOptions, runtimeOptions.reportStartup);
 			setRuntime(runtime);
+			const interactiveRuntime = runtime;
+			const themes = parsed.noThemes
+				? await import("./themes.ts").then(({ loadExplicitThemes }) =>
+						loadExplicitThemes(services.themePaths, settings, signal, report),
+					)
+				: undefined;
 			return await runInteractiveMode(runtime, {
 				...initial,
+				themes: themes ? () => themes : undefined,
+				hooks: () => generationResources.get(interactiveRuntime.settingsManager)?.hooks ?? [],
+				hookDiagnostics: () => generationResources.get(interactiveRuntime.settingsManager)?.diagnostics ?? [],
+				workspaceInFooter: true,
+				reportError: (error) => report(errorMessage(error)),
+				trust: {
+					decision: trust === true ? "trusted" : trust === false ? "untrusted" : "undecided",
+					async apply(choice, trustSignal) {
+						trustSignal.throwIfAborted();
+						const activeCwd = interactiveRuntime.sessionManager.getCwd();
+						const previous = localTrust.get(activeCwd);
+						localTrust.set(activeCwd, choice !== "deny");
+						try {
+							await interactiveRuntime.reload();
+						} catch (error) {
+							if (previous === undefined) localTrust.delete(activeCwd);
+							else localTrust.set(activeCwd, previous);
+							throw error;
+						}
+						trustSignal.throwIfAborted();
+						if (choice === "remember") await new TrustStore(agentDir).setProjectTrust(activeCwd, true);
+					},
+				},
 				initializeRuntime: true,
-				themePaths: services.themePaths,
+				themePaths: () => generationResources.get(interactiveRuntime.settingsManager)?.themePaths ?? [],
 				agentDir,
 				signal,
 			});
 		}
-		runtime = await createSessionRuntime(runtimeOptions);
+		runtime = new SessionRuntime(runtimeOptions, runtimeOptions.reportStartup);
 		setRuntime(runtime);
+		if (mode === "json" && output) emitJson = jsonEventWriter(output, onJsonError, runtime);
+		if (activeTools) runtime.setActiveTools(activeTools);
+		await runtime.initialize();
 		signal.throwIfAborted();
 		if (!output) throw new Error("Headless mode requires an output channel.");
 		const oneShot = { ...initial, output, signal, reportError: report };
@@ -340,8 +453,9 @@ async function start({
 		throw error;
 	} finally {
 		try {
-			if (runtime) await runtime.dispose();
-			else {
+			if (runtime) {
+				if (!rpcOwnsRuntime) await runtime.dispose();
+			} else {
 				dependencies?.extensions?.invalidate();
 				await Promise.all([session.close(), dependencies?.models.close()]);
 			}

@@ -36,7 +36,7 @@ describe("print mode through main", () => {
 		const { baseArgs, run } = await fixture([answer, answer]);
 		const result = run([...baseArgs, "--no-session", "first", "second"], { stdin: Readable.from(["stdin\n"]) });
 		expect(await result.done).toBe(0);
-		expect(prompts).toEqual(["stdin\n\nfirst", "second"]);
+		expect(prompts).toEqual(["stdin\n\n\nfirst", "second"]);
 		expect(result.stdout.text()).toBe("reply 2\n");
 	});
 
@@ -137,11 +137,21 @@ describe("print mode through main", () => {
 		expect(stored.stderr.text()).toContain("project extension loaded");
 	});
 
-	it("selects only the explicit model's provider catalog", async () => {
+	it("selects only the explicit provider catalog and skips unrelated ambient credentials", async () => {
 		const { faux, baseArgs, run } = await fixture([fauxAssistantMessage("direct")]);
 		let otherCatalogs = 0;
+		const checkedEnv: string[] = [];
 		const result = run([...baseArgs, "--no-session", "prompt"], {
 			modelOptions: {
+				authContext: {
+					async env(name) {
+						checkedEnv.push(name);
+						return name === "UNNEEDED_API_KEY" ? "ambient" : undefined;
+					},
+					async fileExists() {
+						return false;
+					},
+				},
 				providerFactories: {
 					[faux.provider.id]: () => faux.provider,
 					unneeded: () => {
@@ -153,6 +163,7 @@ describe("print mode through main", () => {
 		});
 		expect(await result.done).toBe(0);
 		expect(otherCatalogs).toBe(0);
+		expect(checkedEnv).not.toContain("UNNEEDED_API_KEY");
 	});
 });
 
@@ -210,4 +221,15 @@ it("finds session IDs from another project under the configured agent directory"
 	const resume = run(["--session", id, "--mode=json", "resume"], { agentDir });
 	expect(await resume.done).toBe(0);
 	expect(resume.stdout.text().split("\n")[0]).toBe(header);
+});
+
+it("keeps a failed print batch nonzero after a later prompt succeeds", async () => {
+	const { baseArgs, run } = await fixture([
+		fauxAssistantMessage("partial", { stopReason: "length" }),
+		fauxAssistantMessage("complete"),
+	]);
+	const result = run([...baseArgs, "--no-session", "first", "second"]);
+	expect(await result.done).toBe(1);
+	expect(result.stdout.text()).toBe("complete\n");
+	expect(result.stderr.text()).toContain("truncated");
 });

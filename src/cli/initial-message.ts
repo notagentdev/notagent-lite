@@ -3,7 +3,7 @@ import { open } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { Readable } from "node:stream";
 import type { ImageContent } from "@earendil-works/pi-ai";
-import { expandHome } from "../config/paths.ts";
+import { expandHome } from "../config/index.ts";
 import type { Args } from "./args.ts";
 
 const MAX_STDIN_BYTES = 8 * 1024 * 1024;
@@ -53,16 +53,29 @@ export async function readPipedStdin(stdin: Readable, signal?: AbortSignal): Pro
 	});
 }
 
-async function attachment(path: string, remaining: number, signal?: AbortSignal): Promise<Buffer> {
+export async function readAttachment(path: string, limit: number, signal?: AbortSignal) {
+	const data = await readAttachmentBytes(path, limit, signal);
+	const { detectImage } = await import("../tools/fs/image.ts");
+	const mimeType = detectImage(data);
+	if (mimeType) {
+		const image: ImageContent = { type: "image", mimeType, data: data.toString("base64") };
+		return { size: data.length, image };
+	}
+	const text = new TextDecoder("utf-8", { fatal: true }).decode(data);
+	if (text.includes("\0")) throw new Error("Unsupported binary attachment");
+	return { size: data.length, text };
+}
+
+async function readAttachmentBytes(path: string, remaining: number, signal?: AbortSignal): Promise<Buffer> {
 	const file = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
 	try {
 		const stat = await file.stat();
 		if (!stat.isFile()) throw new Error("expected a regular file");
-		if (stat.size > remaining) throw new Error(`attachments exceed ${MAX_ATTACHMENT_BYTES} bytes`);
+		if (stat.size > remaining) throw new Error(`attachments exceed the configured byte limit`);
 		const chunks: Buffer[] = [];
 		for await (const chunk of file.createReadStream({ autoClose: false, signal })) {
 			remaining -= chunk.length;
-			if (remaining < 0) throw new Error(`attachments exceed ${MAX_ATTACHMENT_BYTES} bytes`);
+			if (remaining < 0) throw new Error(`attachments exceed the configured byte limit`);
 			chunks.push(chunk);
 		}
 		return Buffer.concat(chunks);
@@ -77,21 +90,19 @@ export async function prepareInitialMessage(
 	stdinText = "",
 	signal?: AbortSignal,
 ): Promise<InitialMessages> {
-	const parts = stdinText.trim() ? [stdinText.replace(/(?:\r?\n)+$/, "")] : [];
+	const parts = stdinText.length ? [stdinText] : [];
 	const images: ImageContent[] = [];
 	let remaining = MAX_ATTACHMENT_BYTES;
 	for (const filename of args.fileArgs) {
 		signal?.throwIfAborted();
 		const path = resolve(cwd, expandHome(filename));
 		try {
-			const data = await attachment(path, remaining, signal);
-			const { detectImage } = await import("../tools/fs/image.ts");
-			const mimeType = detectImage(data);
-			remaining -= data.length;
-			if (mimeType) images.push({ type: "image", mimeType, data: data.toString("base64") });
-			else if (data.length)
+			const data = await readAttachment(path, remaining, signal);
+			remaining -= data.size;
+			if (data.image) images.push(data.image);
+			else if (data.text)
 				parts.push(
-					`<file name="${filename.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;")}">\n${new TextDecoder("utf-8", { fatal: true }).decode(data).replace(/(?:\r?\n)+$/, "")}\n</file>`,
+					`<file name="${filename.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;")}">\n${data.text}\n</file>`,
 				);
 		} catch (error) {
 			throw new Error(`Could not read @${filename}: ${error instanceof Error ? error.message : String(error)}`, {

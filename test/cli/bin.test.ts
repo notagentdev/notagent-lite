@@ -1,18 +1,28 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { fixture } from "./fixture.ts";
 
 const exec = promisify(execFile);
 
-it("starts the Node binary for --help and --version without reading settings", async () => {
+it("prints the version without settings and discovers extension flags for help", async () => {
+	const { cwd, agentDir } = await fixture();
+	const path = join(cwd, "help-extension.ts");
+	await writeFile(
+		path,
+		`export default (pi) => pi.registerFlag("profile", { type: "string", description: "Choose a profile" });`,
+	);
 	const env = { ...process.env, BPI_AGENT_DIR: join(process.cwd(), "package.json") };
 	const [version, help, manifestText] = await Promise.all([
 		exec(process.execPath, ["src/cli.ts", "--version"], { env }),
-		exec(process.execPath, ["src/cli.ts", "--help"], { env }),
+		exec(process.execPath, ["src/cli.ts", "--help", "--offline", "--no-extensions", "-e", path], {
+			env: { ...env, BPI_AGENT_DIR: agentDir },
+		}),
 		readFile(new URL("../../package.json", import.meta.url), "utf8"),
 	]);
 	const manifest: { version: string } = JSON.parse(manifestText);
@@ -20,6 +30,7 @@ it("starts the Node binary for --help and --version without reading settings", a
 	expect(help.stderr).toBe("");
 	expect(help.stdout).toContain("Usage: bpi");
 	expect(help.stdout).toContain("--list-models");
+	expect(help.stdout).toMatch(/--profile <value> +Choose a profile/);
 	expect(help.stdout).not.toContain("--export");
 });
 
@@ -137,3 +148,165 @@ it("isolates native fd writes and child stdout from binary JSON output", async (
 	);
 	expect(stderr).toBe("native stdout\nchild stdout\n");
 }, 15_000);
+
+const fauxExtension = fileURLToPath(new URL("../modes/rpc/faux-extension.ts", import.meta.url));
+
+it("accepts an RPC extension string whose separate value starts with @", async () => {
+	const { cwd, agentDir } = await fixture();
+	const extension = join(cwd, "flag.ts");
+	await writeFile(
+		extension,
+		`export default (pi) => {
+		pi.registerFlag("token", { type: "string" });
+		pi.registerFlag("enabled", { type: "boolean" });
+		if (pi.getFlag("enabled") !== undefined) throw new Error("received a provisional extension flag");
+		pi.on("session_start", () => console.error(JSON.stringify([pi.getFlag("token"), pi.getFlag("enabled")])));
+	};`,
+	);
+	const child = spawn(
+		process.execPath,
+		[
+			"src/cli.ts",
+			"--mode",
+			"rpc",
+			"--offline",
+			"--no-session",
+			"-e",
+			extension,
+			"-e",
+			fauxExtension,
+			"--provider",
+			"rpc-e2e",
+			"--model",
+			"test-model",
+			"--token",
+			"@value",
+			"--enabled",
+			"ignored-prompt",
+		],
+		{ env: { ...process.env, BPI_AGENT_DIR: agentDir } },
+	);
+	const closed = once(child, "close");
+	let diagnostics = "";
+	child.stderr.on("data", (chunk: Buffer) => {
+		diagnostics += chunk.toString();
+	});
+	child.stdout.resume();
+	child.stdin.end();
+	expect(await closed).toEqual([0, null]);
+	expect(diagnostics).toContain('["@value",true]');
+});
+
+it.skipIf(process.platform === "win32")(
+	"returns from binary SIGTERM when an RPC startup hook holds a live handle",
+	async () => {
+		const { cwd, agentDir } = await fixture();
+		const extension = join(cwd, "stalled.ts");
+		await writeFile(
+			extension,
+			`export default (pi) => {
+		pi.on("session_start", async () => {
+			console.error("stalled hook ready");
+			await new Promise((resolve) => setTimeout(resolve, 8000));
+		});
+	};`,
+		);
+		const child = spawn(
+			process.execPath,
+			[
+				"src/cli.ts",
+				"--mode",
+				"rpc",
+				"--offline",
+				"--no-session",
+				"-e",
+				extension,
+				"-e",
+				fauxExtension,
+				"--provider",
+				"rpc-e2e",
+				"--model",
+				"test-model",
+			],
+			{ env: { ...process.env, BPI_AGENT_DIR: agentDir } },
+		);
+		const closed = once(child, "close");
+		let diagnostics = "";
+		child.stderr.on("data", (chunk: Buffer) => {
+			diagnostics += chunk.toString();
+		});
+		child.stdout.resume();
+		try {
+			await vi.waitFor(() => expect(diagnostics).toContain("stalled hook ready"), { timeout: 4_000 });
+			const start = performance.now();
+			child.kill("SIGTERM");
+			expect(await closed).toEqual([143, null]);
+			expect(performance.now() - start).toBeLessThan(3_500);
+		} finally {
+			child.stdin.end();
+			if (child.exitCode === null) child.kill("SIGTERM");
+		}
+	},
+	13_000,
+);
+
+it("opens a named session by exact ID and applies leading tool removal before startup", async () => {
+	const { cwd, agentDir } = await fixture();
+	const dir = join(cwd, "sessions");
+	const args = [
+		"src/cli.ts",
+		"--mode=json",
+		"--offline",
+		"-e",
+		fauxExtension,
+		"--provider",
+		"rpc-e2e",
+		"--model",
+		"test-model",
+		"--session-dir",
+		dir,
+		"--session-id",
+		"team.1",
+		"-n",
+		"Project review",
+		"-t",
+		"-write",
+		"-xt",
+		"ed*",
+	];
+	const options = { env: { ...process.env, BPI_AGENT_DIR: agentDir } };
+	const run = (extra: string[]) => {
+		const result = exec(process.execPath, [...args, ...extra], options);
+		result.child.stdin?.end();
+		return result;
+	};
+	const first = await run(["first"]);
+	const second = await run(["second"]);
+	const [header] = first.stdout.split("\n");
+	expect(JSON.parse(header ?? "")).toMatchObject({ id: "team.1" });
+	expect(second.stdout.split("\n")[0]).toBe(header);
+	expect(first.stdout).toContain("answer from the faux provider");
+	const { SessionManager } = await import("../../src/session/index.ts");
+	const path = await SessionManager.findById(process.cwd(), "team.1", dir);
+	if (!path) throw new Error("Named session was not persisted");
+	expect(await SessionManager.preview(path)).toContainEqual(
+		expect.objectContaining({
+			type: "session_info",
+			name: "Project review",
+		}),
+	);
+	await expect(run(["--tools", "read,-write", "mixed"])).rejects.toMatchObject({
+		stderr: expect.stringContaining("cannot mix plain names"),
+	});
+}, 10_000);
+
+it("routes package and credential commands without starting a session", async () => {
+	const { run, faux } = await fixture();
+	const list = run(["list"]);
+	expect(await list.done).toBe(0);
+	expect(list.stderr.text()).toBe("");
+	const auth = run(["auth", "check", "--provider", faux.provider.id, "--json"]);
+	expect(await auth.done).toBe(0);
+	expect(JSON.parse(auth.stdout.text())).toEqual({ status: "ready", provider: faux.provider.id });
+	expect(faux.state.callCount).toBe(0);
+});

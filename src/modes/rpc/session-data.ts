@@ -1,6 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { RuntimeEvent, SessionRuntime } from "../../core/index.ts";
-import { toJsonEvent } from "../json.ts";
+import { createJsonEventMapper } from "../json.ts";
 import type { RpcEvent, RpcExtensionError } from "./protocol.ts";
 
 export function contentText(content: string | readonly { type: string; text?: string }[]): string {
@@ -27,20 +27,13 @@ export function forkMessages(runtime: SessionRuntime) {
 	});
 }
 
-export function wireEvent(event: RuntimeEvent): RpcEvent | RpcExtensionError | undefined {
-	if ("diagnostic" in event) return undefined;
-	switch (event.type) {
-		case "observer_error":
-		case "session_recovered":
-		case "queue_changed":
-			return undefined;
-		case "extension_error": {
+export function createRpcEventMapper(runtime: SessionRuntime) {
+	const mapEvent = createJsonEventMapper(runtime);
+	return (event: RuntimeEvent): RpcEvent | RpcExtensionError | undefined => {
+		if (event.type === "extension_error") {
 			const { extensionPath, event: name, error } = event.error;
 			return { type: "extension_error", extensionPath, event: name, error };
 		}
-		case "message_end":
-			return { type: event.type, message: event.message };
-		default:
-			return toJsonEvent(event);
-	}
+		return mapEvent(event);
+	};
 }

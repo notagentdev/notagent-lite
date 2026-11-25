@@ -1,7 +1,7 @@
 import type { AssistantMessageEvent, Usage } from "@earendil-works/pi-ai";
 import type { AgentSessionEvent, RuntimeEvent, SessionRuntime } from "../core/index.ts";
 import type { OutputWriter } from "./output.ts";
-import { type OneShotOptions, runInitialPrompts, terminalOutcome } from "./print.ts";
+import { type OneShotOptions, runInitialPrompts } from "./print.ts";
 
 type Delta<T> = T extends { partial: unknown } ? Omit<T, "partial"> : T;
 type JsonAssistantMessageEvent =
@@ -32,21 +32,60 @@ export function toJsonEvent(event: AgentSessionEvent): JsonAgentSessionEvent {
 	};
 }
 
-export function jsonEventWriter(output: OutputWriter, onError: (error: unknown) => void) {
-	return (event: RuntimeEvent): void => {
+export function createJsonEventMapper(
+	runtime: Pick<SessionRuntime, "getSteeringMessages" | "getFollowUpMessages" | "extensionRunner">,
+) {
+	let steering: readonly string[] = [];
+	let followUp: readonly string[] = [];
+	let reservation: "steer" | "followUp" | undefined;
+	let runner = runtime.extensionRunner;
+	return (event: RuntimeEvent): JsonAgentSessionEvent | undefined => {
 		if ("diagnostic" in event) return;
 		switch (event.type) {
 			case "extension_error":
 			case "observer_error":
-			case "queue_changed":
 			case "session_recovered":
 				return;
-			default:
-				try {
-					void output.write(`${JSON.stringify(toJsonEvent(event))}\n`).catch(onError);
-				} catch (error) {
-					onError(error);
+			case "queue_changed": {
+				const change = event.change;
+				if (runtime.extensionRunner !== runner) {
+					runner = runtime.extensionRunner;
+					steering = [];
+					followUp = [];
+					reservation = undefined;
 				}
+				// Reservations leave messages pending until commit. Clear can preserve
+				// the reserved input whose journal append has already begun.
+				if (change.type === "reserve" || change.type === "release") {
+					reservation = change.type === "reserve" ? change.kind : undefined;
+					return;
+				}
+				if (change.pendingCount === 0) {
+					steering = [];
+					followUp = [];
+				} else if (change.type === "clear") {
+					// An item whose append is underway is protected from clear.
+					steering = reservation === "followUp" ? [] : runtime.getSteeringMessages();
+					followUp =
+						reservation === "steer" || steering.length === change.pendingCount ? [] : runtime.getFollowUpMessages();
+				} else if (change.kind === "steer") steering = runtime.getSteeringMessages();
+				else followUp = runtime.getFollowUpMessages();
+				return { type: "queue_update", steering, followUp };
+			}
+			default:
+				return toJsonEvent(event);
+		}
+	};
+}
+
+export function jsonEventWriter(output: OutputWriter, onError: (error: unknown) => void, runtime: SessionRuntime) {
+	const mapEvent = createJsonEventMapper(runtime);
+	return (event: RuntimeEvent): void => {
+		try {
+			const record = mapEvent(event);
+			if (record) void output.write(`${JSON.stringify(record)}\n`).catch(onError);
+		} catch (error) {
+			onError(error);
 		}
 	};
 }
@@ -67,13 +106,13 @@ export async function runJsonMode(
 		};
 		const header = runtime.sessionManager.getHeader();
 		if (header) void options.output.write(`${JSON.stringify(header)}\n`).catch(onError);
-		unsubscribe = runtime.subscribe(jsonEventWriter(options.output, onError));
+		unsubscribe = runtime.subscribe(jsonEventWriter(options.output, onError, runtime));
 	}
 	try {
 		const last = await runInitialPrompts(runtime, options);
 		await options.output.drain();
 		if (failure !== undefined) throw failure;
-		return terminalOutcome(last, options.reportError);
+		return last.exitCode;
 	} finally {
 		unsubscribe?.();
 	}

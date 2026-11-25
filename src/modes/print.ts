@@ -11,34 +11,49 @@ export interface OneShotOptions extends InitialMessages {
 
 export async function runInitialPrompts(
 	runtime: SessionRuntime,
-	{ initialMessage, initialImages, messages, signal }: InitialMessages & { signal?: AbortSignal },
-): Promise<{ last?: AssistantMessage; aborted: boolean }> {
+	{ initialMessage, initialImages, messages, signal, reportError }: OneShotOptions,
+): Promise<{ last?: AssistantMessage; aborted: boolean; exitCode: number }> {
 	let aborted = false;
+	let exitCode = 0;
 	let last: AssistantMessage | undefined;
+	let current: AssistantMessage | undefined;
 	const unsubscribe = runtime.subscribe((event) => {
-		if (event.type === "message_end" && event.message.role === "assistant") last = event.message;
+		if (event.type === "message_end" && event.message.role === "assistant") {
+			current = event.message;
+			last = event.message;
+		}
 		if (event.type === "agent_settled") aborted = event.aborted;
 	});
-	try {
+	const run = async (message: string, images?: InitialMessages["initialImages"]) => {
 		signal?.throwIfAborted();
-		if (initialMessage !== undefined || initialImages?.length) {
-			await runtime.prompt(initialMessage ?? "", { images: initialImages });
+		current = undefined;
+		aborted = false;
+		let failed = false;
+		let failure: unknown;
+		try {
+			await runtime.prompt(message, { images });
 			await runtime.waitForIdle();
-		}
-		for (const message of messages) {
+		} catch (error) {
 			signal?.throwIfAborted();
-			await runtime.prompt(message);
-			await runtime.waitForIdle();
+			failed = true;
+			failure = error;
 		}
+		const status = terminalOutcome({ last: current, aborted }, reportError);
+		if (failed && !status) reportError(failure instanceof Error ? failure.message : String(failure));
+		exitCode = Math.max(exitCode, status, Number(failed));
+	};
+	try {
+		if (initialMessage !== undefined || initialImages?.length) await run(initialMessage ?? "", initialImages);
+		for (const message of messages) await run(message);
 		signal?.throwIfAborted();
-		return { last, aborted };
+		return { last, aborted, exitCode };
 	} finally {
 		unsubscribe();
 	}
 }
 
-export function terminalOutcome(
-	{ last, aborted }: Awaited<ReturnType<typeof runInitialPrompts>>,
+function terminalOutcome(
+	{ last, aborted }: { last?: AssistantMessage; aborted: boolean },
 	reportError: OneShotOptions["reportError"],
 ): number {
 	switch (last?.stopReason) {
@@ -62,5 +77,5 @@ export async function runPrintMode(runtime: SessionRuntime, options: OneShotOpti
 		const text = last.content.flatMap((block) => (block.type === "text" ? [`${block.text}\n`] : [])).join("");
 		await Promise.all([options.output.write(text), options.output.drain()]);
 	}
-	return terminalOutcome(outcome, options.reportError);
+	return outcome.exitCode;
 }

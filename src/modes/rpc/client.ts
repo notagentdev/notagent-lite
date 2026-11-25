@@ -1,9 +1,11 @@
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import { requestChildShutdown } from "../../cli/signals.ts";
 import type { PromptDisposition } from "../../core/index.ts";
+import { maxRpcResponseBytes } from "./encode.ts";
 import { attachJsonlReader, maxRpcFrameBytes } from "./jsonl.ts";
 import type {
 	RpcCommand,
@@ -16,6 +18,7 @@ import type {
 	RpcResponse,
 	RpcResults,
 } from "./protocol.ts";
+import { parseOutput } from "./validate-output.ts";
 
 export interface RpcClientOptions {
 	/** Run this CLI module with Node. When omitted, use the bpi entry point shipped with the client. */
@@ -45,7 +48,6 @@ type Pending = {
 const maxPending = 32;
 const reservedControlWrites = 8;
 const maxStderrChars = 64 * 1024;
-const maxServerFrameBytes = 16 * 1024 * 1024;
 
 function isControl(type: RpcCommandType | "extension_ui_response"): boolean {
 	return type === "extension_ui_response" || type === "abort" || type === "abort_bash" || type === "abort_retry";
@@ -55,31 +57,13 @@ function asError(error: unknown): Error {
 	return error instanceof Error ? error : new Error(String(error));
 }
 
-function parseOutput(line: string): RpcOutput {
-	const value: unknown = JSON.parse(line);
-	if (!value || typeof value !== "object" || !("type" in value) || typeof value.type !== "string") {
-		throw new Error("Invalid RPC output record");
-	}
-	if (
-		value.type === "response" &&
-		(!("command" in value) ||
-			typeof value.command !== "string" ||
-			!("success" in value) ||
-			typeof value.success !== "boolean" ||
-			("id" in value && typeof value.id !== "string") ||
-			(!value.success && (!("error" in value) || typeof value.error !== "string")))
-	)
-		throw new Error("Invalid RPC response");
-	return value as RpcOutput;
-}
-
 export class RpcClient {
 	private readonly options: RpcClientOptions;
 	private readonly events = new Set<RpcEventListener>();
 	private readonly notifications = new Set<(event: Notifications) => void>();
 	private readonly pending = new Map<string, Pending>();
 	private readonly runWaiters = new Set<(error: Error) => void>();
-	private child?: ChildProcessWithoutNullStreams;
+	private child?: ChildProcess;
 	private closed?: Promise<void>;
 	private exitError?: Error;
 	private stopping?: Promise<void>;
@@ -105,20 +89,25 @@ export class RpcClient {
 		const child = spawn(process.execPath, [entry, ...argv], {
 			cwd,
 			env: { ...process.env, ...env },
-			stdio: ["pipe", "pipe", "pipe"],
+			stdio: process.platform === "win32" ? ["pipe", "pipe", "pipe", "ipc"] : ["pipe", "pipe", "pipe"],
 		});
+		const { stdin, stdout, stderr } = child;
+		if (!stdin || !stdout || !stderr) {
+			child.kill();
+			throw new Error("Missing RPC child process streams");
+		}
 		this.child = child;
 		this.stderr = "";
 		this.exitError = undefined;
 		const spawned = Promise.withResolvers<void>();
 		const closed = Promise.withResolvers<void>();
 		this.closed = closed.promise;
-		child.stderr.setEncoding("utf8");
-		child.stderr.on("data", (data: string) => {
+		stderr.setEncoding("utf8");
+		stderr.on("data", (data: string) => {
 			this.stderr = (this.stderr + data).slice(-maxStderrChars);
 		});
 		const detach = attachJsonlReader(
-			child.stdout,
+			stdout,
 			{
 				line: (line) => {
 					try {
@@ -131,10 +120,10 @@ export class RpcClient {
 				end: () => undefined,
 				error: (error) => this.fail(error),
 			},
-			maxServerFrameBytes,
+			maxRpcResponseBytes,
 		);
-		child.stdin.on("error", (error) => this.fail(error));
-		child.stderr.on("error", (error) => this.fail(error));
+		stdin.on("error", (error) => this.fail(error));
+		stderr.on("error", (error) => this.fail(error));
 		child.once("spawn", () => spawned.resolve());
 		child.on("error", (error) => {
 			spawned.reject(error);
@@ -160,9 +149,9 @@ export class RpcClient {
 		const closed = this.closed;
 		if (!child || !closed) return;
 		this.stopping = (async () => {
-			void this.writeTail.then(() => child.stdin.end());
+			void this.writeTail.then(() => child.stdin?.end());
 			if (await Promise.race([closed.then(() => true), delay(2_000, false, { ref: false })])) return;
-			child.kill("SIGTERM");
+			requestChildShutdown(child, "SIGTERM");
 			if (await Promise.race([closed.then(() => true), delay(2_500, false, { ref: false })])) return;
 			child.kill("SIGKILL");
 			await closed;
@@ -193,6 +182,7 @@ export class RpcClient {
 	}
 
 	private receive(record: RpcOutput): void {
+		if (this.exitError) return;
 		if (record.type === "response") {
 			const pending = record.id === undefined ? undefined : this.pending.get(record.id);
 			if (!pending) return;
@@ -225,7 +215,8 @@ export class RpcClient {
 	private async write(record: RpcCommand | RpcExtensionUIResponse): Promise<void> {
 		const child = this.child;
 		if (this.exitError) throw this.exitError;
-		if (!child || this.stopping) throw new Error("RPC client is not accepting requests");
+		const stdin = child?.stdin;
+		if (!child || !stdin || this.stopping) throw new Error("RPC client is not accepting requests");
 		if (this.pendingWrites >= maxPending + (isControl(record.type) ? reservedControlWrites : 0)) {
 			throw new Error("Too many queued RPC writes");
 		}
@@ -236,7 +227,7 @@ export class RpcClient {
 			() =>
 				new Promise<void>((resolve, reject) => {
 					if (child !== this.child || this.exitError) return reject(this.exitError ?? new Error("RPC process closed"));
-					child.stdin.write(frame, (error) => (error ? reject(error) : resolve()));
+					stdin.write(frame, (error) => (error ? reject(error) : resolve()));
 				}),
 		);
 		this.writeTail = written.then(
@@ -358,8 +349,8 @@ export class RpcClient {
 	async getForkMessages() {
 		return (await this.send({ type: "get_fork_messages" })).messages;
 	}
-	getEntries(since?: string) {
-		return this.send({ type: "get_entries", since });
+	getEntries(since?: string, limit?: number) {
+		return this.send({ type: "get_entries", since, limit });
 	}
 	getTree() {
 		return this.send({ type: "get_tree" });
@@ -372,6 +363,9 @@ export class RpcClient {
 	}
 	async getMessages() {
 		return (await this.send({ type: "get_messages" })).messages;
+	}
+	getMessagePage(offset = 0, limit = 100) {
+		return this.send({ type: "get_messages", offset, limit });
 	}
 	async getCommands() {
 		return (await this.send({ type: "get_commands" })).commands;

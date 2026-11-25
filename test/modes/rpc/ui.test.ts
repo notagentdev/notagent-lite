@@ -109,3 +109,17 @@ it("sends detached notifications and uses headless UI defaults", async () => {
 		expect.objectContaining({ method: "set_editor_text", text: "paste" }),
 	]);
 });
+
+it("ignores wrong-kind replies without consuming either pending dialog", async () => {
+	const requests: RpcExtensionUIRequest[] = [];
+	const { ui, reply } = createRpcUI((request) => requests.push(request));
+	const confirmation = ui.confirm("Confirm", "Continue?");
+	const text = ui.input("Input");
+	const [check, input] = requests;
+	if (!check || !input) throw new Error("Missing dialogs");
+	reply({ type: "extension_ui_response", id: check.id, value: "ignored" });
+	reply({ type: "extension_ui_response", id: input.id, confirmed: false });
+	reply({ type: "extension_ui_response", id: check.id, confirmed: true });
+	reply({ type: "extension_ui_response", id: input.id, value: "answer" });
+	expect(await Promise.all([confirmation, text])).toEqual([true, "answer"]);
+});

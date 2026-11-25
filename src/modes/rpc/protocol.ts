@@ -8,6 +8,8 @@ import type { BashResult, SessionStats } from "../../core/index.ts";
 import type { SessionEntry, SessionTreeNode } from "../../session/index.ts";
 import type { JsonAgentSessionEvent } from "../json.ts";
 
+const pageLimit = Type.Optional(Type.Integer({ minimum: 1, maximum: 10_000 }));
+const pageOffset = Type.Optional(Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
 const optionalString = Type.Optional(Type.String());
 const image = Type.Object(
 	{
@@ -18,8 +20,8 @@ const image = Type.Object(
 	{ additionalProperties: false },
 );
 const message = { message: Type.String(), images: Type.Optional(Type.Array(image)) };
-const mode = Type.Union([Type.Literal("all"), Type.Literal("one-at-a-time")]);
-const level = Type.Union([
+export const deliveryModeSchema = Type.Union([Type.Literal("all"), Type.Literal("one-at-a-time")]);
+export const thinkingLevelSchema = Type.Union([
 	Type.Literal("off"),
 	Type.Literal("minimal"),
 	Type.Literal("low"),
@@ -47,11 +49,11 @@ const commands = {
 	set_model: command("set_model", { provider: Type.String(), modelId: Type.String() }),
 	cycle_model: command("cycle_model", {}),
 	get_available_models: command("get_available_models", {}),
-	set_thinking_level: command("set_thinking_level", { level }),
+	set_thinking_level: command("set_thinking_level", { level: thinkingLevelSchema }),
 	cycle_thinking_level: command("cycle_thinking_level", {}),
 	get_available_thinking_levels: command("get_available_thinking_levels", {}),
-	set_steering_mode: command("set_steering_mode", { mode }),
-	set_follow_up_mode: command("set_follow_up_mode", { mode }),
+	set_steering_mode: command("set_steering_mode", { mode: deliveryModeSchema }),
+	set_follow_up_mode: command("set_follow_up_mode", { mode: deliveryModeSchema }),
 	compact: command("compact", { customInstructions: optionalString }),
 	set_auto_compaction: command("set_auto_compaction", { enabled: Type.Boolean() }),
 	set_auto_retry: command("set_auto_retry", { enabled: Type.Boolean() }),
@@ -64,11 +66,11 @@ const commands = {
 	fork: command("fork", { entryId: Type.String() }),
 	clone: command("clone", {}),
 	get_fork_messages: command("get_fork_messages", {}),
-	get_entries: command("get_entries", { since: optionalString }),
+	get_entries: command("get_entries", { since: optionalString, limit: pageLimit }),
 	get_tree: command("get_tree", {}),
 	get_last_assistant_text: command("get_last_assistant_text", {}),
 	set_session_name: command("set_session_name", { name: Type.String() }),
-	get_messages: command("get_messages", {}),
+	get_messages: command("get_messages", { offset: pageOffset, limit: pageLimit }),
 	get_commands: command("get_commands", {}),
 };
 const dialogEnvelope = { type: Type.Literal("extension_ui_response"), id: Type.String() };
@@ -139,11 +141,11 @@ export interface RpcResults {
 	fork: Cancelled & { text: string };
 	clone: Cancelled;
 	get_fork_messages: { messages: { entryId: string; text: string }[] };
-	get_entries: { entries: SessionEntry[]; leafId: string | null };
+	get_entries: { entries: SessionEntry[]; leafId: string | null; nextSince?: string };
 	get_tree: { tree: SessionTreeNode[]; leafId: string | null };
 	get_last_assistant_text: { text: string | null };
 	set_session_name: undefined;
-	get_messages: { messages: AgentMessage[] };
+	get_messages: { messages: AgentMessage[]; nextOffset?: number };
 	get_commands: { commands: RpcSlashCommand[] };
 }
 

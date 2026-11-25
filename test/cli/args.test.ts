@@ -139,7 +139,7 @@ describe("CLI argument parsing", () => {
 		expect(parseArgs(argv).unknownFlags).toEqual(
 			new Map<string, boolean | string>([
 				["flag", "false"],
-				["label", "last"],
+				["label", true],
 				["orphan", true],
 			]),
 		);
@@ -184,4 +184,36 @@ describe("CLI argument parsing", () => {
 		expect(resolveMode({}, false, true)).toBe("print");
 		expect(resolveMode({ print: true }, true, true)).toBe("print");
 	});
+});
+
+it("parses documented aliases before extension flags and accepts a leading tool removal", () => {
+	const result = parseArgs(
+		[
+			"--session-id",
+			"team.1",
+			"-n",
+			"Review",
+			"-t",
+			"-write",
+			"-xt",
+			"g*",
+			"--use-theme",
+			"light/dark",
+			"--no-themes",
+			"-a",
+			"-na",
+		],
+		new Map([["session-id", { type: "boolean" }]]),
+	);
+	expect(result).toMatchObject({
+		sessionId: "team.1",
+		name: "Review",
+		tools: ["-write"],
+		excludeTools: ["g*"],
+		useTheme: "light/dark",
+		noThemes: true,
+		trust: false,
+		diagnostics: [],
+	});
+	expect(result.unknownFlags.size).toBe(0);
 });

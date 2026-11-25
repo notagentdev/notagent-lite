@@ -1,3 +1,4 @@
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
@@ -54,4 +55,39 @@ it("reports a subprocess spawn failure to the caller", async () => {
 	const client = new RpcClient({ cwd: join(cwd, "missing") });
 	await expect(client.start()).rejects.toMatchObject({ code: "ENOENT" });
 	await expect(client.stop()).resolves.toBeUndefined();
+});
+
+it.each([
+	["missing success data", { type: "response", command: "set_model", success: true }],
+	["mistyped success data", { type: "response", command: "set_model", success: true, data: { provider: 123 } }],
+	["unknown event", { type: "unknown" }],
+	["malformed known event", { type: "queue_update", steering: [123], followUp: [] }],
+])("rejects an alternate server's %s before it can resolve a typed call or notify listeners", async (name, record) => {
+	const cwd = await temporaryDirectory();
+	const cliPath = join(cwd, "bad-server.mjs");
+	await writeFile(
+		cliPath,
+		`import { createInterface } from "node:readline";
+		const input = createInterface({ input: process.stdin });
+		input.on("line", (line) => {
+			const { id } = JSON.parse(line);
+			const record = ${JSON.stringify(record)};
+			process.stdout.write(JSON.stringify({ ...record, id }) + "\\n");
+			if (record.type !== "response") {
+				process.stdout.write(JSON.stringify({ type: "response", success: false, command: "set_model", error: "fallback", id }) + "\\n");
+			}
+		});`,
+	);
+	const client = new RpcClient({ cliPath });
+	const seen: unknown[] = [];
+	client.onEvent((event) => seen.push(event));
+	try {
+		await client.start();
+		await expect(client.setModel("provider", "model"), name).rejects.toThrow(
+			/Invalid RPC (?:success data|output event)/,
+		);
+		expect(seen).toEqual([]);
+	} finally {
+		await client.stop();
+	}
 });

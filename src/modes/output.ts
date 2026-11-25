@@ -4,6 +4,8 @@ import type { Writable } from "node:stream";
 export interface OutputWriter {
 	write(frame: string): Promise<void>;
 	drain(): Promise<void>;
+	availableBytes?(): number;
+	readonly maxPendingBytes?: number;
 }
 
 export interface OutputChannel extends OutputWriter {
@@ -133,5 +135,5 @@ export function createOutputChannel(
 		return closing;
 	}
 
-	return { write, drain, close };
+	return { write, drain, close, maxPendingBytes, availableBytes: () => maxPendingBytes - pendingBytes };
 }

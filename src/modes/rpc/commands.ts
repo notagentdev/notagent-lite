@@ -1,6 +1,6 @@
 import type { SessionRuntime } from "../../core/index.ts";
 import { getResourceCommands } from "../../resources/index.ts";
-import { exportSessionHtml } from "./export.ts";
+import type { SessionEntry, SessionManager } from "../../session/index.ts";
 import type { RpcCommands, RpcResults, RpcSessionState } from "./protocol.ts";
 import { forkMessages, lastAssistantText } from "./session-data.ts";
 
@@ -11,7 +11,15 @@ type Handlers = {
 	) => RpcResults[Name] extends undefined ? void | Promise<void> : RpcResults[Name] | Promise<RpcResults[Name]>;
 };
 
-export function createCommandHandler(runtime: SessionRuntime, signal: AbortSignal) {
+export function createCommandHandler(runtime: SessionRuntime) {
+	let entryIndex: { manager: SessionManager; entries: SessionEntry[]; offsets: Map<string, number> } | undefined;
+	function indexedEntries(manager: SessionManager) {
+		if (entryIndex?.manager !== manager || entryIndex.entries.length !== manager.getEntryCount()) {
+			const entries = manager.getEntries();
+			entryIndex = { manager, entries, offsets: new Map(entries.map(({ id }, index) => [id, index])) };
+		}
+		return entryIndex;
+	}
 	const handlers: Handlers = {
 		steer: async ({ message, images }) => ({ disposition: await runtime.steer(message, images, { source: "rpc" }) }),
 		follow_up: async ({ message, images }) => ({
@@ -56,7 +64,9 @@ export function createCommandHandler(runtime: SessionRuntime, signal: AbortSigna
 		set_auto_retry: ({ enabled }) => runtime.setAutoRetryEnabled(enabled),
 		bash: ({ command, id, excludeFromContext }) => runtime.executeBash(command, undefined, { id, excludeFromContext }),
 		get_session_stats: () => runtime.getSessionStats(),
-		export_html: async ({ outputPath }) => ({ path: await exportSessionHtml(runtime, outputPath, signal) }),
+		export_html: () => {
+			throw new Error("HTML export is not available in better-pi.");
+		},
 		switch_session: ({ sessionPath }) => runtime.switchSession(sessionPath),
 		fork: async ({ entryId }) => {
 			const { cancelled, editorText } = await runtime.fork(entryId);
@@ -68,15 +78,20 @@ export function createCommandHandler(runtime: SessionRuntime, signal: AbortSigna
 			return runtime.fork(leaf, { position: "at" }).then(({ cancelled }) => ({ cancelled }));
 		},
 		get_fork_messages: () => ({ messages: forkMessages(runtime) }),
-		get_entries: ({ since }) => {
+		get_entries: ({ since, limit }) => {
 			const manager = runtime.sessionManager;
-			let entries = manager.getEntries();
-			if (since !== undefined) {
-				const index = entries.findIndex(({ id }) => id === since);
-				if (index < 0) throw new Error(`Entry not found: ${since}`);
-				entries = entries.slice(index + 1);
-			}
-			return { entries, leafId: manager.getLeafId() };
+			const leafId = manager.getLeafId();
+			if (since === undefined && limit === undefined) return { entries: manager.getEntries(), leafId };
+			const { entries, offsets } = indexedEntries(manager);
+			const index = since === undefined ? -1 : offsets.get(since);
+			if (index === undefined) throw new Error(`Entry not found: ${since}`);
+			const start = index + 1;
+			const end = limit === undefined ? entries.length : start + limit;
+			return {
+				entries: entries.slice(start, end),
+				leafId,
+				nextSince: end < entries.length ? entries[end - 1]?.id : undefined,
+			};
 		},
 		get_tree: () => ({ tree: runtime.sessionManager.getTree(), leafId: runtime.sessionManager.getLeafId() }),
 		get_last_assistant_text: () => ({ text: lastAssistantText(runtime.messages) }),
@@ -85,7 +100,14 @@ export function createCommandHandler(runtime: SessionRuntime, signal: AbortSigna
 			if (!trimmed) throw new Error("Session name cannot be empty");
 			return runtime.setSessionName(trimmed);
 		},
-		get_messages: () => ({ messages: runtime.messages }),
+		get_messages: ({ offset = 0, limit }) => {
+			const messages = runtime.messages;
+			const end = limit === undefined ? messages.length : offset + limit;
+			return {
+				messages: offset === 0 && end >= messages.length ? messages : messages.slice(offset, end),
+				nextOffset: end < messages.length ? end : undefined,
+			};
+		},
 		get_commands: () => ({
 			commands: [
 				...runtime.extensionRunner.getRegisteredCommands().map(({ invocationName, description, sourceInfo }) => ({

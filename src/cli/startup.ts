@@ -16,9 +16,8 @@ import { discoverAndLoadExtensions, ExtensionRunner, type InlineExtension } from
 import { builtinProviderFactories } from "../models/builtins.ts";
 import { ModelRegistry, ModelRuntime, type ModelRuntimeOptions } from "../models/index.ts";
 import { PackageManager } from "../packages/index.ts";
-import { ResourceLoader } from "../resources/index.ts";
 import type { SessionManager } from "../session/index.ts";
-import { getBuiltInToolNames, getDefaultToolNames, resolveShellBackend, type ShellBackend } from "../tools/index.ts";
+import type { ShellBackend } from "../tools/index.ts";
 import { type Args, parseArgs } from "./args.ts";
 
 export interface StartupOptions {
@@ -37,20 +36,34 @@ const absolutePaths = (paths: string[] | undefined, base: string) =>
 	paths?.map((path) => (path.startsWith("builtin:") ? path : resolve(base, expandHome(path))));
 
 export async function createModels(startup: StartupOptions, cwd: string, signal: AbortSignal): Promise<ModelRuntime> {
-	const { args, agentDir, env, mode, modelOptions = {} } = startup;
-	const explicitOneShot = (mode === "print" || mode === "json") && args.model && args.listModels === undefined;
+	const { args, agentDir, env, modelOptions = {} } = startup;
+	const provider = explicitProvider(startup);
+	const factories = modelOptions.providerFactories ?? builtinProviderFactories;
 	const offline = args.offline || env.BPI_OFFLINE === "1";
 	const models = await ModelRuntime.create({
 		agentDir,
 		credentials: new FileCredentialStore(agentDir, new ConfigValueResolver({ cwd, env })),
-		...(explicitOneShot ? { providerFactories: builtinProviderFactories } : {}),
 		...modelOptions,
+		...(provider
+			? {
+					providerFactories: Object.fromEntries(
+						Object.entries(factories).filter(([id]) => id.toLowerCase() === provider),
+					),
+					allowModelNetwork: false,
+					refreshOnCreate: false,
+				}
+			: {}),
 		...(offline ? { allowModelNetwork: false, refreshOnCreate: false } : {}),
 		signal,
 	});
 	const error = models.getError();
 	if (error) startup.report(error);
 	return models;
+}
+
+function explicitProvider({ args, mode }: StartupOptions): string | undefined {
+	if ((mode !== "print" && mode !== "json") || !args.model || args.listModels !== undefined || args.help) return;
+	return args.provider?.trim().toLowerCase();
 }
 
 export function loadSettings(cwd: string, agentDir: string, trust: ProjectTrustDecision) {
@@ -108,16 +121,15 @@ export async function loadExtensionsFor(
 		trusted: settings.isProjectTrusted(),
 		noExtensions: args.noExtensions,
 		inlineExtensions: extensionFactories,
-		flagValues: args.unknownFlags,
 	});
 	try {
 		for (const { path, error } of loaded.errors) report(`Extension ${path}: ${error}`);
-		const flags = new Map<string, { type: "boolean" | "string"; default?: boolean | string }>();
+		const flags = new Map<string, { type: "boolean" | "string"; default?: boolean | string; description?: string }>();
 		for (const extension of loaded.extensions) {
 			for (const [name, flag] of extension.flags) if (!flags.has(name)) flags.set(name, flag);
 		}
 		const parsed = parseArgs(argv, flags);
-		if (parsed.diagnostics.length) throw new Error(parsed.diagnostics.join("\n"));
+		if (!args.help && parsed.diagnostics.length) throw new Error(parsed.diagnostics.join("\n"));
 		for (const [name, flag] of flags) {
 			const value = parsed.unknownFlags.get(name);
 			loaded.runtime.baselineFlags.delete(name);
@@ -128,12 +140,17 @@ export async function loadExtensionsFor(
 		}
 		// Publish the winning provider registrations for initial model selection. Core attaches
 		// their lifetime to the session generation when it binds the same extension runner.
+		const provider = explicitProvider(startup);
 		for (const { value } of loaded.runtime.providers.pending) {
+			const id = value.kind === "native" ? value.provider.id : value.name;
+			if (provider && id.toLowerCase() !== provider) continue;
 			if (value.kind === "native") models.registerNativeProvider(value.provider);
 			else models.registerProvider(value.name, value.config);
 		}
-		for (const { value } of loaded.runtime.virtualModels.pending) models.registerVirtualModel(value);
-		return { loaded, packages, parsed };
+		for (const { value } of loaded.runtime.virtualModels.pending) {
+			if (!provider || value.provider.toLowerCase() === provider) models.registerVirtualModel(value);
+		}
+		return { loaded, packages, parsed, flags };
 	} catch (error) {
 		loaded.runtime.invalidate();
 		throw error;
@@ -149,7 +166,13 @@ interface GenerationOptions extends StartupOptions {
 export async function buildServices(options: GenerationOptions) {
 	const { args, agentDir, session, settings, signal, report } = options;
 	const cwd = session.getCwd();
+	const [{ ResourceLoader }, { resolveShellBackend }, { loadHooks }] = await Promise.all([
+		import("../resources/index.ts"),
+		import("../tools/index.ts"),
+		import("../hooks/index.ts"),
+	]);
 	reportSettings(settings, report);
+	if (args.useTheme) settings.applyOverrides({ theme: args.useTheme });
 	if (args.tuiMode) settings.applyOverrides({ tuiMode: args.tuiMode });
 	if (args.verbose) settings.applyOverrides({ quietStartup: false });
 	const models = await createModels(options, cwd, signal);
@@ -185,8 +208,9 @@ export async function buildServices(options: GenerationOptions) {
 						.filter(({ kind }) => kind === "prompts")
 						.map(({ path, sourceInfo }) => ({ path, metadata: sourceInfo })),
 		};
-		const [hookShell] = await Promise.all([
+		const [hookShell, hookConfig] = await Promise.all([
 			resolveShellBackend({ shellPath }),
+			loadHooks({ agentDir, cwd, projectTrusted }),
 			packagePaths.skillPaths.length || packagePaths.promptPaths.length
 				? resources.reload({ extensionPaths: packagePaths })
 				: undefined,
@@ -201,6 +225,7 @@ export async function buildServices(options: GenerationOptions) {
 			resources,
 			shell,
 			hookShell,
+			hooks: hookConfig.hooks,
 			agentDir,
 			projectTrusted,
 			extensions,
@@ -208,9 +233,10 @@ export async function buildServices(options: GenerationOptions) {
 		return {
 			dependencies,
 			parsed,
+			hookDiagnostics: hookConfig.diagnostics,
 			themePaths: [
 				...(absolutePaths(args.themes, options.cwd) ?? []),
-				...packages.filter(({ kind }) => kind === "themes").map(({ path }) => path),
+				...(args.noThemes ? [] : packages.filter(({ kind }) => kind === "themes").map(({ path }) => path)),
 			],
 		};
 	} catch (error) {
@@ -220,8 +246,9 @@ export async function buildServices(options: GenerationOptions) {
 	}
 }
 
-export function selectedTools(args: Args, dependencies: SessionDependencies): string[] | undefined {
-	if (!args.tools && !args.noTools && !args.noBuiltinTools) return;
+export async function selectedTools(args: Args, dependencies: SessionDependencies): Promise<string[] | undefined> {
+	if (!args.tools && !args.excludeTools && !args.noTools && !args.noBuiltinTools) return;
+	const { getBuiltInToolNames, getDefaultToolNames } = await import("../tools/index.ts");
 	const builtIns = getBuiltInToolNames(dependencies.shell);
 	const extensions = dependencies.extensions?.getAllRegisteredTools() ?? [];
 	const extensionDefaults = extensions
@@ -236,21 +263,21 @@ export function selectedTools(args: Args, dependencies: SessionDependencies): st
 			: (dependencies.settings.getDefaultTools() ?? [...getDefaultToolNames(dependencies.shell), "context_fold"])),
 		...(args.noTools ? [] : extensionDefaults),
 	];
-	if (!args.tools) {
-		suppressDefaultTools(extensions, new Set(defaults));
-		return defaults;
-	}
 	const available = [...new Set([...builtIns, "context_fold", ...extensions.map(({ definition }) => definition.name)])];
-	const modifiersOnly = args.tools.every((pattern) => /^[+-]/.test(pattern));
-	const selected = new Set(modifiersOnly ? defaults : []);
-	for (const pattern of args.tools) {
-		const remove = pattern.startsWith("-");
-		const match = new Minimatch(pattern.replace(/^[+-]/, ""), { nocase: true, nonegate: true, nocomment: true });
-		const names = available.filter((name) => match.match(name));
-		if (!names.length) throw new Error(`--tools: no tool matches "${pattern}".`);
-		for (const name of names)
-			if (remove) selected.delete(name);
-			else selected.add(name);
+	const tools = args.tools ?? [];
+	const modifierCount = tools.filter((name) => /^[+-]/.test(name)).length;
+	if (modifierCount && modifierCount !== tools.length)
+		throw new Error("--tools cannot mix plain names with +name or -name modifiers.");
+	const selected = new Set(!args.tools || modifierCount ? defaults : []);
+	for (const tool of tools) {
+		const name = modifierCount ? tool.slice(1) : tool;
+		if (!available.includes(name)) throw new Error(`--tools: no tool matches "${tool}".`);
+		if (tool.startsWith("-")) selected.delete(name);
+		else selected.add(name);
+	}
+	for (const pattern of args.excludeTools ?? []) {
+		const match = new Minimatch(pattern, { nonegate: true, nocomment: true });
+		for (const name of selected) if (match.match(name)) selected.delete(name);
 	}
 	suppressDefaultTools(extensions, selected);
 	return [...selected];

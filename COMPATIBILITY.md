@@ -201,7 +201,11 @@ supply their own `renderCall` and `renderResult`, or use the
 | `cache_warming_decision` | The event type is accepted. It never fires because bpi has no cache warmer. |
 | `ui_prompt_start`, `ui_prompt_end` | Prompt notifications are emitted by bound UI contexts. The print and JSON no-op UI emits neither event. |
 | `ctx.ui.theme` and TUI theme helpers | Interactive mode supplies the selected bpi theme. Print and JSON use a no-op UI. RPC uses wire requests for the supported UI operations. |
+| RPC `export_html` | Returns a correlated error stating that HTML export is unavailable. |
+| RPC history and request IDs | Use `get_entries` with `since` and `limit`, or `get_messages` with `offset` and `limit`, to page through large histories. Overlapping requests require unique IDs. |
 | `--export` | The CLI reports that export is unsupported. HTML export and session sharing are absent. |
+| Package configuration and self-update | Edit package resource filters in `settings.json`. Use `bpi update --extensions` for packages or `bpi update --models` for model catalogs. |
+| `auth print-bearer-token` | The CLI returns an error. Stored OAuth bearer tokens have no command-line export. |
 
 Code mode, tool search, llama.cpp management, telemetry, self-update, and
 bug reporting are absent.

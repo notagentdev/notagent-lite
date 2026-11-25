@@ -1,25 +1,98 @@
-export type SignalSource = Pick<NodeJS.Process, "on" | "off">;
+import type { ChildProcess } from "node:child_process";
 
-const exitCodes = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 } as const;
+export interface SignalSource {
+	on(event: string, listener: (value?: unknown) => void): unknown;
+	off(event: string, listener: (value?: unknown) => void): unknown;
+}
 
-export function watchSignals(source: SignalSource, controller: AbortController, interrupt: () => void) {
-	let exitCode: number | undefined;
-	const handlers = Object.entries(exitCodes).map(([signal, code]) => {
-		const handler = () => {
-			exitCode ??= code;
-			controller.abort(new Error(`Received ${signal}.`));
-			interrupt();
-		};
+const exitCodes = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129, SIGBREAK: 149 } as const;
+type ShutdownSignal = keyof typeof exitCodes;
+const shutdownMessage = "better-pi:shutdown";
+
+function isShutdownSignal(signal: unknown): signal is ShutdownSignal {
+	return typeof signal === "string" && Object.hasOwn(exitCodes, signal);
+}
+
+export function signalExitCode(signal: string): number | undefined {
+	return isShutdownSignal(signal) ? exitCodes[signal] : undefined;
+}
+
+export function bindShutdownSignals(
+	source: SignalSource,
+	onSignal: (signal: ShutdownSignal, code: number) => void,
+	platform = process.platform,
+	ipcOnly = false,
+): () => void {
+	const names: readonly ShutdownSignal[] = ipcOnly
+		? []
+		: platform === "win32"
+			? ["SIGINT", "SIGBREAK", "SIGHUP"]
+			: ["SIGINT", "SIGTERM", "SIGHUP"];
+	const handlers = names.map((signal) => {
+		const handler = () => onSignal(signal, exitCodes[signal]);
 		source.on(signal, handler);
 		return { signal, handler };
 	});
+	const onMessage = (message: unknown) => {
+		if (typeof message !== "object" || message === null || !("type" in message) || message.type !== shutdownMessage)
+			return;
+		if ("signal" in message && isShutdownSignal(message.signal)) onSignal(message.signal, exitCodes[message.signal]);
+	};
+	const onDisconnect = () => onSignal("SIGTERM", exitCodes.SIGTERM);
+	if (platform === "win32") source.on("message", onMessage);
+	if (ipcOnly) source.on("disconnect", onDisconnect);
+	return () => {
+		for (const { signal, handler } of handlers) source.off(signal, handler);
+		if (platform === "win32") source.off("message", onMessage);
+		if (ipcOnly) source.off("disconnect", onDisconnect);
+	};
+}
+
+export function requestChildShutdown(
+	child: Pick<ChildProcess, "connected" | "send" | "kill"> & {
+		stdin?: Pick<NonNullable<ChildProcess["stdin"]>, "end"> | null;
+	},
+	signal: ShutdownSignal,
+	platform = process.platform,
+): void {
+	if (platform !== "win32") {
+		child.kill(signal);
+		return;
+	}
+	// Windows child.kill() terminates the child immediately. Console close can only
+	// be handled briefly before Windows terminates the process. Forced OS
+	// termination never reaches JavaScript. For console events
+	// and client shutdown, give the child's protocol time to drain via IPC or EOF.
+	if (child.connected)
+		child.send({ type: shutdownMessage, signal }, (error) => {
+			if (error) child.stdin?.end();
+		});
+	else child.stdin?.end();
+}
+
+export function watchSignals(
+	source: SignalSource,
+	controller: AbortController,
+	interrupt: () => void,
+	platform = process.platform,
+	ipcOnly = false,
+) {
+	let exitCode: number | undefined;
+	const close = bindShutdownSignals(
+		source,
+		(signal, code) => {
+			exitCode ??= code;
+			controller.abort(new Error(`Received ${signal}.`));
+			interrupt();
+		},
+		platform,
+		ipcOnly,
+	);
 	return {
 		get exitCode() {
 			return exitCode;
 		},
-		close() {
-			for (const { signal, handler } of handlers) source.off(signal, handler);
-		},
+		close,
 	};
 }
 

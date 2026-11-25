@@ -3,35 +3,45 @@ import { createWriteStream } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "./args.ts";
 import { main, resolveMode } from "./main.ts";
+import { bindShutdownSignals, requestChildShutdown, signalExitCode } from "./signals.ts";
+import { isSubcommand } from "./subcommands.ts";
 
 const outputDescriptor = 3;
 const workerMarker = "BPI_INTERNAL_OUTPUT_WORKER";
-const signalCodes = { SIGINT: 130, SIGHUP: 129, SIGTERM: 143 } as const;
-
-type CliSignal = keyof typeof signalCodes;
-
 async function isolateStdout(entryUrl: string, argv: readonly string[]): Promise<number> {
 	// Extensions and their children inherit fd 1. The CLI writer alone uses the
 	// inherited protocol descriptor, so native writes and inherited stdio are safe.
 	const child = spawn(process.execPath, [...process.execArgv, fileURLToPath(entryUrl), ...argv], {
 		env: { ...process.env, [workerMarker]: "1" },
-		stdio: ["inherit", process.stderr, "inherit", process.stdout],
+		stdio: [
+			"inherit",
+			process.stderr,
+			"inherit",
+			process.stdout,
+			...(process.platform === "win32" ? ["ipc" as const] : []),
+		],
 	});
-	const handlers = (Object.keys(signalCodes) as CliSignal[]).map((signal) => {
-		const forward = () => child.kill(signal);
-		process.on(signal, forward);
-		return { signal, forward };
+	let escalation: NodeJS.Timeout | undefined;
+	const close = bindShutdownSignals(process, (signal) => {
+		requestChildShutdown(child, signal);
+		escalation ??= setTimeout(() => child.kill("SIGKILL"), 35_000);
 	});
+	const onExit = () => {
+		if (child.connected) child.disconnect();
+	};
+	process.on("exit", onExit);
 	try {
 		return await new Promise<number>((resolve, reject) => {
 			child.once("error", reject);
 			child.once("exit", (code, signal) => {
-				const signalCode = signal ? Object.entries(signalCodes).find(([name]) => name === signal)?.[1] : undefined;
+				const signalCode = signal ? signalExitCode(signal) : undefined;
 				resolve(code ?? signalCode ?? 1);
 			});
 		});
 	} finally {
-		for (const { signal, forward } of handlers) process.off(signal, forward);
+		clearTimeout(escalation);
+		close();
+		process.off("exit", onExit);
 	}
 }
 
@@ -39,11 +49,14 @@ export async function runEntry(entryUrl: string, argv: readonly string[]): Promi
 	if (process.env[workerMarker] === "1") {
 		delete process.env[workerMarker];
 		const stdout = createWriteStream("", { fd: outputDescriptor, autoClose: false });
-		const code = await main(argv, { stdout });
+		const code = await main(argv, { stdout, ipcOnly: process.platform === "win32" && process.connected });
 		process.exit(code);
 	}
+	if (isSubcommand(argv)) return isolateStdout(entryUrl, argv);
 	const args = parseArgs(argv);
-	if (args.version || args.help || args.diagnostics.length) return main(argv);
+	if (args.version || args.diagnostics.length) return main(argv);
 	const mode = resolveMode(args, process.stdin.isTTY, process.stdout.isTTY);
-	return mode === "interactive" && args.listModels === undefined ? main(argv) : isolateStdout(entryUrl, argv);
+	return !args.help && mode === "interactive" && args.listModels === undefined
+		? main(argv)
+		: isolateStdout(entryUrl, argv);
 }

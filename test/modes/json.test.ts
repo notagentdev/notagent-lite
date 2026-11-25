@@ -128,3 +128,39 @@ describe("JSON mode through main", () => {
 		stdin.destroy();
 	});
 });
+
+it("keeps a failed JSON batch nonzero after a later prompt succeeds", async () => {
+	const { baseArgs, run } = await fixture([
+		fauxAssistantMessage("failure", { stopReason: "error", errorMessage: "provider failed" }),
+		fauxAssistantMessage("complete"),
+	]);
+	const result = run([...baseArgs, "--mode=json", "--no-session", "first", "second"]);
+	expect(await result.done).toBe(1);
+	expect(result.stderr.text()).toContain("provider failed");
+	expect(records(result.stdout.text())).toContainEqual(
+		expect.objectContaining({
+			type: "message_end",
+			message: expect.objectContaining({ role: "assistant", stopReason: "stop" }),
+		}),
+	);
+});
+
+it("writes a JSON queue snapshot when follow-up input is queued and claimed", async () => {
+	const target = Promise.withResolvers<import("../../src/extensions/index.ts").ExtensionAPI>();
+	const { baseArgs, run } = await fixture([
+		async () => {
+			const pi = await target.promise;
+			pi.sendUserMessage("next input", { deliverAs: "followUp" });
+			return fauxAssistantMessage("first");
+		},
+		fauxAssistantMessage("second"),
+	]);
+	const result = run([...baseArgs, "--mode=json", "--no-session", "first"], {
+		extensionFactories: [(pi) => target.resolve(pi)],
+	});
+	expect(await result.done).toBe(0);
+	expect(records(result.stdout.text()).filter((event) => event.type === "queue_update")).toEqual([
+		{ type: "queue_update", steering: [], followUp: ["next input"] },
+		{ type: "queue_update", steering: [], followUp: [] },
+	]);
+});
