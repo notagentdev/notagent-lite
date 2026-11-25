@@ -641,6 +641,14 @@ export class SettingsManager implements SettingsManagerContract {
 		this.change("global", (settings) => ({ ...settings, warnings: replacement }));
 	}
 
+	getAnthropicExtraUsageWarning(): boolean {
+		return this.settings.warnings?.anthropicExtraUsage ?? true;
+	}
+
+	setAnthropicExtraUsageWarning(enabled: boolean): void {
+		this.update("global", { warnings: { anthropicExtraUsage: enabled } });
+	}
+
 	getDefaultProvider(): string | undefined {
 		return this.settings.defaultProvider;
 	}

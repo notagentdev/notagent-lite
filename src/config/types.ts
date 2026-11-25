@@ -588,6 +588,10 @@ export interface SettingsManager {
 	getWarnings(): WarningSettings;
 
 	setWarnings(warnings: WarningSettings): void;
+
+	getAnthropicExtraUsageWarning(): boolean;
+
+	setAnthropicExtraUsageWarning(enabled: boolean): void;
 }
 
 /**

@@ -60,6 +60,9 @@ import { Themes } from "./themes.ts";
 import { TranscriptFeed } from "./transcript-feed.ts";
 import { WorkingStatus } from "./working-status.ts";
 
+const ANTHROPIC_SUBSCRIPTION_AUTH_WARNING =
+	"Anthropic subscription auth is active. Third-party harness usage draws from extra usage and is billed per token, not your Claude plan limits. Manage extra usage at https://claude.ai/settings/usage. Disable this warning in /settings.";
+
 export class InteractiveApp {
 	readonly tui: TuiAltScreen | TuiMainScreen;
 	readonly transcript: Transcript;
@@ -121,6 +124,8 @@ export class InteractiveApp {
 	private themeChoice = 0;
 	private acceptingInput = false;
 	private startupDiagnostics = true;
+	private anthropicWarningShown = false;
+	private anthropicWarningCheck?: { model: SessionRuntime["model"]; enabled: boolean };
 	private title?: string;
 
 	constructor(runtime: SessionRuntime, options: InteractiveModeOptions = {}) {
@@ -410,7 +415,10 @@ export class InteractiveApp {
 				for (const diagnostic of this.hookDiagnostics()) this.notices.recordHookDeclaration(diagnostic);
 				return options.hooks?.();
 			},
-			credentialsChanged: () => this.refreshProviders(),
+			credentialsChanged: () => {
+				this.refreshProviders();
+				void this.maybeWarnAboutAnthropicSubscriptionAuth(true);
+			},
 			changed: () => this.changed(),
 			openBrowser: options.openBrowser ?? ((url) => openBrowser(url, { platform: options.platform })),
 			copyText: clipboard,
@@ -603,7 +611,10 @@ export class InteractiveApp {
 	private sync(): void {
 		if (this.lifetime.signal.aborted) return;
 		this.syncGeneration();
-		if (this.acceptingInput) this.syncLeaf();
+		if (this.acceptingInput) {
+			this.syncLeaf();
+			void this.maybeWarnAboutAnthropicSubscriptionAuth();
+		}
 		this.refreshFooter();
 		this.refreshPending();
 		this.tui.setShowHardwareCursor(this.runtime.settingsManager.getShowHardwareCursor());
@@ -679,6 +690,7 @@ export class InteractiveApp {
 		const previousSession = this.session;
 		this.generation = generation;
 		this.session = this.runtime.sessionManager;
+		this.anthropicWarningCheck = undefined;
 		const preserveDraft = previousSession === this.session;
 		this.themeLoad++;
 		this.dialogs.reset();
@@ -879,6 +891,15 @@ export class InteractiveApp {
 		}
 		if (event.type === "message_end" || event.type === "entry_appended" || event.type === "compaction_end")
 			this.trackedLeaf = this.session.getLeafId();
+		if (
+			this.acceptingInput &&
+			(oldGeneration !== this.generation ||
+				event.type === "thinking_level_changed" ||
+				event.type === "agent_start" ||
+				event.type === "agent_settled")
+		) {
+			void this.maybeWarnAboutAnthropicSubscriptionAuth();
+		}
 		if (event.type !== "message_update" && event.type !== "tool_execution_update") this.refreshFooter();
 		this.changed();
 	}
@@ -1069,6 +1090,50 @@ export class InteractiveApp {
 		for (const warning of this.options.startupWarnings?.() ?? []) this.startupNotices.show(warning, "warning");
 	}
 
+	private async maybeWarnAboutAnthropicSubscriptionAuth(credentialsChanged = false): Promise<void> {
+		const signal = this.lifetime.signal;
+		if (this.anthropicWarningShown || signal.aborted) return;
+		const { model, modelRuntime, settingsManager } = this.runtime;
+		const enabled = settingsManager.getAnthropicExtraUsageWarning();
+		const previous = this.anthropicWarningCheck;
+		if (!credentialsChanged && previous && previous.model === model && previous.enabled === enabled) return;
+		const check = { model, enabled };
+		this.anthropicWarningCheck = check;
+		if (!enabled || model?.provider !== "anthropic") return;
+
+		const isCurrent = () =>
+			!signal.aborted &&
+			!this.anthropicWarningShown &&
+			this.anthropicWarningCheck === check &&
+			this.runtime.model === model &&
+			this.runtime.extensionRunner === this.generation &&
+			this.runtime.settingsManager.getAnthropicExtraUsageWarning();
+		const notices = this.acceptingInput ? this.notices : this.startupNotices;
+		let subscription: boolean;
+		try {
+			const authCheck = await modelRuntime.checkAuth(model.provider, { signal });
+			if (!isCurrent()) return;
+			subscription = authCheck?.type === "oauth";
+			if (!subscription) {
+				const resolved = await modelRuntime.getAuth(model.provider, { signal });
+				subscription =
+					resolved?.auth.apiKey?.startsWith("sk-ant-oat") === true ||
+					(resolved?.source === "ANTHROPIC_AUTH_TOKEN" &&
+						resolved.auth.headers?.Authorization?.startsWith("Bearer sk-ant-oat") === true);
+			}
+		} catch {
+			if (isCurrent()) {
+				notices.show("Unable to check Anthropic credentials for extra usage billing.", "warning");
+				this.changed();
+			}
+			return;
+		}
+		if (!subscription || !isCurrent()) return;
+		this.anthropicWarningShown = true;
+		notices.show(ANTHROPIC_SUBSCRIPTION_AUTH_WARNING, "warning");
+		this.changed();
+	}
+
 	private showStartupEvent(event: RuntimeEvent): void {
 		switch (event.type) {
 			case "resource_diagnostic": {
@@ -1104,6 +1169,7 @@ export class InteractiveApp {
 		if (this.runtime.extensionResourcePaths.themePaths?.length) await this.loadThemes(false);
 		this.replay(false);
 		this.refreshProviders();
+		await this.maybeWarnAboutAnthropicSubscriptionAuth();
 		this.refreshShortcuts();
 		this.acceptingInput = true;
 		this.changed();

@@ -283,6 +283,13 @@ export function createCommands(host: CommandHost) {
 						{ kind: "boolean", id: "retry", label: "Automatic retry", value: runtime.autoRetryEnabled },
 						{ kind: "boolean", id: "thinking", label: "Hide thinking blocks", value: manager.getHideThinkingBlock() },
 						{
+							kind: "boolean",
+							id: "anthropic-extra-usage",
+							label: "Anthropic extra usage",
+							description: "Warn when Anthropic subscription auth may use paid extra usage",
+							value: manager.getAnthropicExtraUsageWarning(),
+						},
+						{
 							kind: "enum",
 							id: "steering",
 							label: "Steering mode",
@@ -317,6 +324,9 @@ export function createCommands(host: CommandHost) {
 								break;
 							case "thinking":
 								host.toggleThinking(value === true);
+								break;
+							case "anthropic-extra-usage":
+								manager.setAnthropicExtraUsageWarning(value === true);
 								break;
 							case "steering":
 								runtime.setSteeringMode(value === "all" ? "all" : "one-at-a-time");
