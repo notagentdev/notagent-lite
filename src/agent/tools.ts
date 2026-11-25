@@ -1,0 +1,190 @@
+import type {
+	AfterToolCallResult,
+	AgentEvent,
+	AgentToolCall,
+	AgentToolCallOutcome,
+} from "@earendil-works/pi-agent-core";
+import { type AssistantMessage, type ToolResultMessage, validateToolArguments } from "@earendil-works/pi-ai";
+import type { ExecutableTool, RunHost } from "./types.ts";
+
+type ToolResult = AgentToolCallOutcome["result"];
+type Emit = (event: AgentEvent) => void;
+type CommitResult = (message: ToolResultMessage) => Promise<void>;
+
+interface Batch {
+	host: RunHost;
+	signal: AbortSignal;
+	assistantMessage: AssistantMessage;
+	emit: Emit;
+}
+
+interface Call {
+	toolCall: AgentToolCall;
+	tool: ExecutableTool | undefined;
+}
+
+interface FinalCall {
+	message: ToolResultMessage;
+	terminate: boolean;
+}
+
+type PreparedCall = FinalCall | (() => Promise<FinalCall>);
+
+function failure(error: unknown): ToolResult {
+	return {
+		content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
+		details: {},
+		isError: true,
+	};
+}
+
+function aborted(): ToolResult {
+	return { ...failure("Operation aborted"), details: { aborted: true } };
+}
+
+function applyOverrides(result: ToolResult, overrides: AfterToolCallResult): ToolResult {
+	const updated = {
+		...result,
+		content: overrides.content ?? result.content,
+		details: overrides.details === undefined ? result.details : overrides.details,
+		isError: overrides.isError ?? result.isError,
+		usage: overrides.usage ?? result.usage,
+		terminate: overrides.terminate ?? result.terminate,
+	};
+	if (overrides.structuredContent !== undefined) updated.structuredContent = overrides.structuredContent;
+	else if (overrides.content !== undefined) delete updated.structuredContent;
+	return updated;
+}
+
+function finishCall(batch: Batch, toolCall: AgentToolCall, result?: ToolResult, durationMs?: number): FinalCall {
+	const { id: toolCallId, name: toolName } = toolCall;
+	const { host, assistantMessage, emit } = batch;
+	const timestamp = host.clock?.now() ?? assistantMessage.timestamp;
+	const finalized = result ?? aborted();
+	const isError = finalized.isError === true;
+	const timing = durationMs === undefined ? {} : { durationMs };
+	const message: ToolResultMessage = {
+		role: "toolResult",
+		toolCallId,
+		toolName,
+		content: finalized.content ?? [],
+		details: finalized.details,
+		usage: finalized.usage,
+		isError,
+		timestamp,
+		...timing,
+	};
+	const terminate = finalized.terminate === true;
+	emit({ type: "tool_execution_end", toolCallId, toolName, result: finalized, isError, ...timing });
+	return { message, terminate };
+}
+
+async function prepareCall(batch: Batch, { toolCall, tool }: Call): Promise<PreparedCall> {
+	const { id: toolCallId, name: toolName, arguments: rawArgs } = toolCall;
+	const { emit, signal, assistantMessage, host } = batch;
+	emit({ type: "tool_execution_start", toolCallId, toolName, args: rawArgs });
+
+	if (signal.aborted) return finishCall(batch, toolCall);
+	if (assistantMessage.stopReason === "length") {
+		return finishCall(
+			batch,
+			toolCall,
+			failure(`Tool call "${toolName}" was truncated at the output token limit. Re-issue it with complete arguments.`),
+		);
+	}
+	if (!tool) return finishCall(batch, toolCall, failure(`Tool ${toolName} not found`));
+
+	let args: unknown;
+	let policy: Awaited<ReturnType<NonNullable<RunHost["beforeToolCall"]>>>;
+	try {
+		const preparedArgs = tool.prepareArguments ? tool.prepareArguments(rawArgs) : rawArgs;
+		args = validateToolArguments(tool, { ...toolCall, arguments: preparedArgs });
+		policy = signal.aborted ? undefined : await host.beforeToolCall?.({ assistantMessage, toolCall, args }, signal);
+	} catch (error) {
+		return finishCall(batch, toolCall, signal.aborted ? undefined : failure(error));
+	}
+	if (signal.aborted) return finishCall(batch, toolCall);
+	if (policy?.block) {
+		return finishCall(batch, toolCall, {
+			...failure(policy.reason || "Tool execution was blocked"),
+			terminate: policy.terminate,
+		});
+	}
+
+	return async () => {
+		if (signal.aborted) return finishCall(batch, toolCall);
+		const { result, durationMs } = await executeCall(batch, toolCall, tool, args);
+		return finishCall(batch, toolCall, result, durationMs);
+	};
+}
+
+async function executeCall(batch: Batch, toolCall: AgentToolCall, tool: ExecutableTool, args: unknown) {
+	const { host, signal, assistantMessage, emit } = batch;
+	const { id: toolCallId, name: toolName } = toolCall;
+	let result: ToolResult;
+	let updating = true;
+	const started = host.clock?.monotonicNow();
+	try {
+		result = await tool.execute(toolCallId, args, signal, (partialResult) => {
+			if (!updating || signal.aborted) return;
+			emit({ type: "tool_execution_update", toolCallId, toolName, args: toolCall.arguments, partialResult });
+		});
+		if (!result) result = signal.aborted ? aborted() : failure("Tool did not return a result");
+	} catch (error) {
+		result = signal.aborted ? aborted() : failure(error);
+	} finally {
+		updating = false;
+	}
+	const durationMs = started === undefined ? undefined : Math.round((host.clock?.monotonicNow() ?? started) - started);
+
+	if (!signal.aborted && host.afterToolCall) {
+		try {
+			const overrides = await host.afterToolCall(
+				{ assistantMessage, toolCall, args, result, isError: result.isError === true },
+				signal,
+			);
+			if (!signal.aborted && overrides) result = applyOverrides(result, overrides);
+		} catch (error) {
+			if (!signal.aborted) result = failure(error);
+		}
+	}
+	return { result, durationMs };
+}
+
+export async function runTools(batch: Batch, commit: CommitResult) {
+	const { host, signal, assistantMessage } = batch;
+	const calls: Call[] = [];
+	for (const toolCall of assistantMessage.content) {
+		if (toolCall.type !== "toolCall") continue;
+		const tool =
+			signal.aborted || assistantMessage.stopReason === "length" ? undefined : host.resolveTool(toolCall.name);
+		calls.push({ toolCall, tool });
+	}
+
+	let terminate = calls.length > 0;
+	const record = async (call: FinalCall) => {
+		await commit(call.message);
+		terminate &&= call.terminate;
+	};
+
+	if (
+		assistantMessage.stopReason === "length" ||
+		host.toolExecution === "sequential" ||
+		calls.some(({ tool }) => tool?.executionMode === "sequential")
+	) {
+		for (const call of calls) {
+			const prepared = await prepareCall(batch, call);
+			await record(typeof prepared === "function" ? await prepared() : prepared);
+		}
+	} else {
+		const prepared: PreparedCall[] = [];
+		for (const call of calls) prepared.push(await prepareCall(batch, call));
+		// Even an unexpected port failure cannot leave a peer executing after agent_end.
+		const settled = await Promise.allSettled(prepared.map((entry) => (typeof entry === "function" ? entry() : entry)));
+		for (const outcome of settled) {
+			if (outcome.status === "rejected") throw outcome.reason;
+			await record(outcome.value);
+		}
+	}
+	return terminate;
+}
