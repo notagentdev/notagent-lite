@@ -149,6 +149,84 @@ it("CORE-23 records consumption for each summary attempt including transient fai
 	expect(stats.tokens.total).toBe(stats.requests.reduce((sum, { usage }) => sum + usage.totalTokens, 0));
 });
 
+it("explains when a two-message session is too small to compact", async () => {
+	const { runtime, session, faux } = await fixture([fauxAssistantMessage("short reply")]);
+	await runtime.prompt("short question");
+	const before = session.getBranch();
+	expect(before).toHaveLength(2);
+	await expect(runtime.compact()).rejects.toMatchObject({
+		name: "CompactionUnavailableError",
+		message: "Nothing to compact (session too small)",
+	});
+	expect(session.getBranch()).toEqual(before);
+	expect(faux.state.callCount).toBe(1);
+});
+
+it.each([
+	{ source: "provider", fromExtension: false },
+	{ source: "extension", fromExtension: true },
+])("records the measured context size for a compaction summary from the $source", async ({ fromExtension }) => {
+	const { runtime, session } = await fixture([...history, fauxAssistantMessage("checkpoint")], {
+		settings: { compaction },
+		extensions: fromExtension
+			? [
+					(pi) => {
+						pi.on("session_before_compact", ({ preparation }) => ({
+							compaction: {
+								summary: "extension checkpoint",
+								firstKeptEntryId: preparation.firstKeptEntryId,
+								tokensBefore: 1,
+							},
+						}));
+					},
+				]
+			: [],
+	});
+	await runtime.prompt("first");
+	await runtime.prompt("second");
+	const reply = runtime.messages.at(-1);
+	if (reply?.role !== "assistant") throw new Error("Expected a provider reply");
+	expect(reply.usage.totalTokens).toBeGreaterThan(0);
+	await session.appendMessage({ role: "user", content: "one more request", timestamp: Date.now() });
+	const tokensBefore = required(runtime.getContextUsage()).tokens;
+	expect(tokensBefore).toBeGreaterThan(reply.usage.totalTokens);
+	expect((await runtime.compact()).tokensBefore).toBe(tokensBefore);
+	expect(session.getBranch().at(-1)).toMatchObject({ type: "compaction", tokensBefore });
+});
+
+it("explains when the last entry already compacted the session", async () => {
+	const { runtime, session, faux } = await fixture([...history, fauxAssistantMessage("checkpoint")], {
+		settings: { compaction },
+	});
+	await runtime.prompt("first");
+	await runtime.prompt("second");
+	await runtime.compact();
+	const checkpoint = session.getBranch().at(-1);
+	await expect(runtime.compact()).rejects.toMatchObject({
+		name: "CompactionUnavailableError",
+		message: "Already compacted",
+	});
+	expect(session.getBranch().at(-1)).toBe(checkpoint);
+	expect(faux.state.callCount).toBe(3);
+});
+
+it("reports an extension veto as a cancelled compaction", async () => {
+	const { runtime, session, faux } = await fixture(history, {
+		settings: { compaction },
+		extensions: [
+			(pi) => {
+				pi.on("session_before_compact", () => ({ cancel: true }));
+			},
+		],
+	});
+	await runtime.prompt("first");
+	await runtime.prompt("second");
+	const before = session.getBranch();
+	await expect(runtime.compact()).rejects.toThrow("Compaction cancelled");
+	expect(session.getBranch()).toEqual(before);
+	expect(faux.state.callCount).toBe(2);
+});
+
 it("aborts compaction during summarization and never commits a checkpoint", async () => {
 	const started = deferred();
 	const { runtime } = await fixture(

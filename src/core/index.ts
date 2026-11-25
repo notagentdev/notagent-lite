@@ -1,3 +1,4 @@
+export { CompactionUnavailableError } from "./compaction-control.ts";
 export {
 	type CreateSessionRuntimeOptions,
 	createSessionRuntime,

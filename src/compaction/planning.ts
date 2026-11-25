@@ -3,6 +3,7 @@ import { getCurrentSystemMessage, type SystemMessage, type Tool, type UserMessag
 import type { SessionEntry, SessionProjection } from "../session/index.ts";
 import {
 	buildSessionProjection,
+	estimateContextTokens,
 	estimateTokens,
 	inspectCompactionRetention,
 	PendingToolCallsError,
@@ -234,6 +235,8 @@ export interface CompactionProjection {
 	projection: SessionProjection;
 	/** Supply the active ranges alongside the projection so neither summary cuts through a fold. */
 	foldedRanges: readonly Pick<ProjectionReplacement, "firstEntryId" | "lastEntryId">[];
+	/** The measured size of the context the compaction replaces, when the caller has a better measure than the messages alone. */
+	tokensBefore?: number;
 }
 
 function planWithFolds(
@@ -299,7 +302,7 @@ export function prepareCompaction(
 		for (const message of messages) recordFileOps(message, fileOps);
 	}
 	const checkpoint = checkpointState(previous, projection);
-	const tokensBefore = estimateRequestTokens({ messages: projection.messages });
+	const tokensBefore = projected?.tokensBefore ?? estimateContextTokens(projection.messages).tokens;
 
 	return {
 		firstKeptEntryId: anchor.id,

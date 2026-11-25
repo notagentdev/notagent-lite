@@ -17,6 +17,16 @@ import { assistant, branch, message, timestamp, tool, user } from "./fixtures.ts
 const settings = { ...DEFAULT_COMPACTION_SETTINGS, keepRecentTokens: 10 };
 
 describe("compaction planning", () => {
+	it("uses provider usage and the estimated tail for the context being compacted", () => {
+		const reply = fauxAssistantMessage("short reply");
+		const entries = branch(
+			user("first", "early context".repeat(20)),
+			message("reply", { ...reply, usage: { ...reply.usage, totalTokens: 1800 } }),
+			user("next", "R".repeat(80)),
+		);
+		expect(prepareCompaction(entries, settings)?.tokensBefore).toBe(1820);
+	});
+
 	it("uses a strict reserve threshold and respects the enabled switch", () => {
 		expect(DEFAULT_COMPACTION_SETTINGS).toEqual({ enabled: true, reserveTokens: 16384, keepRecentTokens: 20000 });
 		expect(shouldCompact(80, 100, { ...settings, reserveTokens: 20 })).toBe(false);

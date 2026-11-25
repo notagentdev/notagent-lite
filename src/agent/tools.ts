@@ -32,16 +32,16 @@ interface FinalCall {
 
 type PreparedCall = FinalCall | (() => Promise<FinalCall>);
 
-function failure(error: unknown): ToolResult {
+function failure(error: unknown, wasAborted = false): ToolResult {
 	return {
 		content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
-		details: {},
+		details: wasAborted ? { aborted: true } : {},
 		isError: true,
 	};
 }
 
 function aborted(): ToolResult {
-	return { ...failure("Operation aborted"), details: { aborted: true } };
+	return failure("Operation aborted", true);
 }
 
 function applyOverrides(result: ToolResult, overrides: AfterToolCallResult): ToolResult {
@@ -129,7 +129,7 @@ async function executeCall(batch: Batch, toolCall: AgentToolCall, tool: Executab
 		});
 		if (!result) result = signal.aborted ? aborted() : failure("Tool did not return a result");
 	} catch (error) {
-		result = signal.aborted ? aborted() : failure(error);
+		result = failure(error, signal.aborted);
 	} finally {
 		updating = false;
 	}

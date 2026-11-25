@@ -148,6 +148,52 @@ it("CORE-02 finalizes an aborted tool and retains steering for a later run", asy
 	expect(runtime.messages.filter(({ role }) => role === "toolResult")).toHaveLength(1);
 });
 
+it("commits interrupted tool output and sends it with the next request", async () => {
+	const output = [{ type: "text", text: "start\n\nCommand aborted" }];
+	const ended = vi.fn();
+	const afterTool = vi.fn();
+	const started = deferred();
+	const { runtime, session, payloads } = await fixture(
+		[
+			fauxAssistantMessage(fauxToolCall("echo", { text: "start" }, { id: "interrupted" })),
+			fauxAssistantMessage("done"),
+		],
+		{
+			payload: true,
+			persist: true,
+			extensions: [
+				(pi) => {
+					pi.on("tool_result", afterTool);
+					pi.on("tool_execution_end", ended);
+					pi.registerTool({
+						...echo,
+						async execute(id, args, signal, update, context) {
+							if (!signal) throw new Error("Expected a tool signal");
+							await echo.execute(id, args, signal, update, context);
+							started.resolve();
+							await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+							throw new Error("start\n\nCommand aborted");
+						},
+					});
+				},
+			],
+		},
+	);
+	const run = runtime.prompt("work");
+	await started.promise;
+	await runtime.abort();
+	await run;
+	const result = { content: output, details: { aborted: true }, isError: true };
+	expect(runtime.messages.at(-1)).toMatchObject({ role: "toolResult", toolCallId: "interrupted", ...result });
+	const journal = await readFile(required(session.getSessionFile()), "utf8");
+	expect(journal).toContain(JSON.stringify(output));
+	expect(journal).toContain('"details":{"aborted":true}');
+	expect(ended).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ result }), expect.anything());
+	expect(afterTool).not.toHaveBeenCalled();
+	await runtime.prompt("continue");
+	expect(payloads[1]).toContainEqual(expect.objectContaining({ role: "toolResult", content: output, isError: true }));
+});
+
 it("CORE-03 clears a reserved message while finalization is paused", async () => {
 	const streaming = deferred();
 	const respond = deferred();

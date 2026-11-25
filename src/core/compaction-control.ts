@@ -7,12 +7,20 @@ import {
 	type SummaryAttempt,
 	validateCompactionAnchor,
 } from "../compaction/index.ts";
+import { measureContext } from "./fold-host.ts";
 import type { Generation } from "./generation.ts";
 import { awaitPolicy } from "./policy.ts";
 import { isContextMessage, streamRequest } from "./request.ts";
 import { errorText } from "./retry.ts";
 
 export type CompactionReason = "manual" | "threshold" | "overflow";
+
+export class CompactionUnavailableError extends Error {
+	constructor(alreadyCompacted: boolean) {
+		super(alreadyCompacted ? "Already compacted" : "Nothing to compact (session too small)");
+		this.name = "CompactionUnavailableError";
+	}
+}
 
 export function summaryCallbacks(generation: Generation, reason?: CompactionReason): RetryCallbacks {
 	const { events } = generation;
@@ -60,8 +68,17 @@ export async function runCompaction(
 			messages: messages.filter(isContextMessage),
 		})),
 	};
-	const preparation = prepareCompaction(branch, settings, { projection, foldedRanges: generation.foldReplacements() });
-	if (!preparation) return undefined;
+	// The size the user sees in the footer: provider usage, system prompt and tools included.
+	const tokensBefore = measureContext(generation, generation.runSystem ?? generation.system);
+	const preparation = prepareCompaction(branch, settings, {
+		projection,
+		foldedRanges: generation.foldReplacements(),
+		tokensBefore,
+	});
+	if (!preparation) {
+		if (reason === "manual") throw new CompactionUnavailableError(branch.at(-1)?.type === "compaction");
+		return undefined;
+	}
 	const signal = AbortSignal.any([parentSignal, controller.signal]);
 	generation.compaction = controller;
 	generation.machine.move("compacting");
@@ -93,8 +110,11 @@ export async function runCompaction(
 		await generation.hook({ event: "PreCompact", reason, custom_instructions: customInstructions }, signal);
 		signal.throwIfAborted();
 		fromExtension = override?.compaction !== undefined;
-		const summarized =
-			override?.compaction ?? (await summarize(generation, model, preparation, reason, signal, customInstructions));
+		const summarized = {
+			...(override?.compaction ??
+				(await summarize(generation, model, preparation, reason, signal, customInstructions))),
+			tokensBefore,
+		};
 		const extensionUsage = override?.compaction?.usage;
 		if (extensionUsage)
 			await generation.writes.run(() =>

@@ -898,7 +898,7 @@ describe("runLoop", () => {
 					toolCallId: id,
 					isError: true,
 					details: { aborted: true },
-					content: result("Operation aborted").content,
+					content: result("cancelled without a result").content,
 				}),
 			),
 		);

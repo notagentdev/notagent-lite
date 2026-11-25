@@ -1,5 +1,12 @@
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { fileURLToPath } from "node:url";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { expect, it } from "vitest";
+import { SettingsManager } from "../../src/config/index.ts";
+import { createSessionRuntime } from "../../src/core/index.ts";
+import { ExtensionRunner, loadExtensions } from "../../src/extensions/index.ts";
+import { ModelRegistry, ModelRuntime } from "../../src/models/index.ts";
+import { ResourceLoader } from "../../src/resources/index.ts";
+import { SessionManager } from "../../src/session/index.ts";
 import { deferred, fixture, required, text } from "./fixture.ts";
 
 it("persists a model and thinking level and restores selection when resuming", async () => {
@@ -24,6 +31,59 @@ it("persists a model and thinking level and restores selection when resuming", a
 	expect(await runtime.switchSession(path)).toEqual({ cancelled: false });
 	expect(runtime.model?.id).toBe("reasoning");
 	expect(runtime.thinkingLevel).toBe("high");
+});
+
+it.each([
+	{ name: "resolves the startup model in the new provider registration", modelId: "start" },
+	{ name: "leaves the model unset when the startup model disappears", modelId: "other" },
+])("$name after creating a new session", async ({ modelId }) => {
+	const { cwd, shell } = await fixture();
+	const provider = "extension-test";
+	const original = fauxProvider({ provider, models: [{ id: "start" }] });
+	const replacement = fauxProvider({ provider, models: [{ id: modelId }] });
+	original.setResponses([fauxAssistantMessage("original reply")]);
+	replacement.setResponses([fauxAssistantMessage("replacement reply")]);
+	const build = async (session: SessionManager, faux: typeof original) => {
+		const models = await ModelRuntime.create();
+		const { extensions, runtime, errors } = await loadExtensions([], {
+			cwd,
+			inlineExtensions: [(pi) => pi.registerProvider(faux.provider)],
+			codingAgentEntry: fileURLToPath(new URL("../../src/core/index.ts", import.meta.url)),
+		});
+		expect(errors).toEqual([]);
+		return {
+			models,
+			extensions: new ExtensionRunner(extensions, runtime, cwd, session, new ModelRegistry(models)),
+			resources: new ResourceLoader({ cwd, agentDir: cwd }),
+			settings: SettingsManager.inMemory({ defaultProvider: provider, defaultModel: modelId }),
+			shell,
+		};
+	};
+	const session = SessionManager.inMemory(cwd);
+	const model = original.getModel();
+	const runtime = await createSessionRuntime({
+		...(await build(session, original)),
+		session,
+		model,
+		buildGeneration: (next) => build(next, replacement),
+	});
+	try {
+		await runtime.prompt("first");
+		expect(runtime.messages.at(-1)).toMatchObject({ role: "assistant", api: model.api, stopReason: "stop" });
+		expect(await runtime.newSession()).toEqual({ cancelled: false });
+		if (modelId !== model.id) {
+			expect(runtime.model).toBeUndefined();
+			await expect(runtime.prompt("second")).rejects.toThrow("No model selected");
+			return;
+		}
+		const api = replacement.getModel().api;
+		expect(api).not.toBe(model.api);
+		await runtime.prompt("second");
+		expect(runtime.messages.at(-1)).toMatchObject({ role: "assistant", api, stopReason: "stop" });
+		expect(replacement.state.callCount).toBe(1);
+	} finally {
+		await runtime.dispose();
+	}
 });
 
 it.each([

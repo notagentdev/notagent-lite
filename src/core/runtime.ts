@@ -587,14 +587,8 @@ export class SessionRuntime {
 				await generation.recoverInterruptedTools(signal);
 				const model = generation.model;
 				if (!model) throw new Error("No model selected");
-				const cancelled = new AbortController();
-				const result = await runCompaction(generation, model, "manual", signal, customInstructions, cancelled);
-				if (!result)
-					throw new Error(
-						signal.aborted || cancelled.signal.aborted
-							? "Compaction cancelled"
-							: "No compaction checkpoint was created",
-					);
+				const result = await runCompaction(generation, model, "manual", signal, customInstructions);
+				if (!result) throw new Error("Compaction cancelled");
 				return result;
 			}),
 		);
