@@ -1,0 +1,110 @@
+import { symlink, unlink } from "node:fs/promises";
+import { expect, test } from "vitest";
+import {
+	expandSkillCommand,
+	formatSkillsForPrompt,
+	loadSkills,
+	loadSkillsFromDir,
+	parseSkillBlock,
+} from "../../src/resources/index.ts";
+import { resourceFixtures } from "./fixtures.ts";
+
+const { path, file } = resourceFixtures();
+
+test("Skills use frontmatter names, fall back to the parent, and retain usable entries with validation warnings", async () => {
+	const description = "x".repeat(1025);
+	const invalid = await file(
+		"skills/a/SKILL.md",
+		`---\nname: -Bad--${"a".repeat(60)}\ndescription: ${description}\n---\nBody`,
+	);
+	const missing = await file("skills/missing/SKILL.md", "---\nname: missing\ndescription: ' '\n---\nBody");
+	const malformed = await file("skills/broken/SKILL.md", "---\ndescription: [\n---\n");
+	await file("skills/outer/fallback/SKILL.md", "---\ndescription: Helps with fallback\n---\nBody");
+	await file("skills/standalone.md", "---\nname: standalone\ndescription: Standalone instructions\n---\nBody");
+	await file("skills/notes.md", "Markdown without skill metadata");
+	const { skills, diagnostics } = await loadSkillsFromDir({ dir: path("skills"), source: "user" });
+	expect(skills.map(({ name }) => name)).toEqual([`-Bad--${"a".repeat(60)}`, "fallback", "standalone"]);
+	expect(skills[0]?.description).toBe(description);
+	expect(diagnostics.filter(({ path }) => path === invalid).map(({ message }) => message)).toEqual([
+		expect.stringContaining("description exceeds 1024"),
+		expect.stringContaining("name exceeds 64"),
+		expect.stringContaining("invalid characters"),
+		expect.stringContaining("start or end"),
+		expect.stringContaining("consecutive hyphens"),
+	]);
+	expect(diagnostics).toContainEqual({ path: missing, message: "description is required", type: "warning" });
+	expect(diagnostics).toContainEqual(expect.objectContaining({ path: malformed, type: "warning" }));
+});
+
+test("A skill root stops descent and nested discovery respects ignore files and skips dependency directories", async () => {
+	const skill = (name: string) => `---\nname: ${name}\ndescription: Help\n---\nBody`;
+	await file("skills/.gitignore", "/git-ignored/\n");
+	await file("skills/.ignore", "ignored/\n");
+	await file("skills/.fdignore", "fd-ignored/\n");
+	for (const name of ["git-ignored", "ignored", "fd-ignored", "node_modules", ".hidden"]) {
+		await file(`skills/${name}/SKILL.md`, skill("invisible"));
+	}
+	await file("skills/collection/.ignore", "blocked/\n");
+	await file("skills/collection/blocked/SKILL.md", skill("blocked"));
+	await file("skills/collection/nested.md", skill("nested-standalone"));
+	await file("skills/collection/allowed/SKILL.md", skill("allowed"));
+	await file("skills/root/SKILL.md", skill("root"));
+	await file("skills/root/nested/SKILL.md", skill("nested"));
+	const { skills, diagnostics } = await loadSkillsFromDir({ dir: path("skills"), source: "project" });
+	expect(skills.map(({ name }) => name)).toEqual(["allowed", "root"]);
+	expect(diagnostics).toEqual([]);
+});
+
+test("A symlink alias loads once and a directory symlink cycle produces a diagnostic", async () => {
+	await file("skills/real/SKILL.md", "---\nname: skill\ndescription: Test\n---\nBody");
+	await symlink(path("skills", "real"), path("skills", "alias"), "junction");
+	await symlink(path("skills"), path("skills", "loop"), "junction");
+	const { skills, diagnostics } = await loadSkills({
+		agentDir: path("agent"),
+		cwd: path(),
+		includeDefaults: false,
+		skillPaths: ["skills"],
+	});
+	expect(skills.map(({ name }) => name)).toEqual(["skill"]);
+	expect(diagnostics).toEqual([
+		expect.objectContaining({ path: path("skills", "loop"), message: "Skill directory symlink cycle" }),
+	]);
+});
+
+test("The skills XML escapes metadata and advertises visible skills in input order", async () => {
+	await file("skills/a&b/SKILL.md", "---\nname: first\ndescription: 'A & B < C > D \"quoted\"'\n---\nRead this");
+	await file(
+		"skills/b/SKILL.md",
+		"---\nname: hidden\ndescription: Manual only\ndisable-model-invocation: true\n---\nRead this",
+	);
+	await file("skills/c/SKILL.md", "---\nname: last\ndescription: Last\n---\nRead this");
+	const { skills } = await loadSkillsFromDir({ dir: path("skills"), source: "project" });
+	const block = formatSkillsForPrompt(skills, "powershell");
+	expect(block).toContain("Use PowerShell to load");
+	expect(block).toContain("<description>A &amp; B &lt; C &gt; D &quot;quoted&quot;</description>");
+	expect(block.indexOf("<name>first</name>")).toBeLessThan(block.indexOf("<name>last</name>"));
+	expect(block).not.toContain("hidden");
+	expect(formatSkillsForPrompt(skills.filter(({ disableModelInvocation }) => disableModelInvocation))).toBe("");
+});
+
+test("Manual skill invocation expands instructions, resolves escaped attributes, and carries user text", async () => {
+	const physical = await file(
+		"skills/a&b/SKILL.md",
+		"---\nname: manual\ndescription: Manual only\ndisable-model-invocation: true\n---\nDo the work.\n",
+	);
+	const { skills } = await loadSkillsFromDir({ dir: path("skills"), source: "project" });
+	const expanded = await expandSkillCommand("/skill:manual    focus\non this ", skills);
+	expect(expanded).toContain("a&amp;b");
+	expect(parseSkillBlock(expanded)).toEqual({
+		name: "manual",
+		location: physical,
+		content: `References are relative to ${path("skills", "a&b")}.\n\nDo the work.`,
+		userMessage: "focus\non this",
+	});
+	expect(parseSkillBlock(await expandSkillCommand("/skill:manual", skills))?.userMessage).toBeUndefined();
+	expect(parseSkillBlock("ordinary message")).toBeNull();
+	expect(await expandSkillCommand("/skill:unknown", skills)).toBe("/skill:unknown");
+	expect(await expandSkillCommand("ordinary message", skills)).toBe("ordinary message");
+	await unlink(physical);
+	await expect(expandSkillCommand("/skill:manual", skills)).rejects.toThrow(/ENOENT/);
+});

@@ -1,0 +1,237 @@
+import { readFile, realpath } from "node:fs/promises";
+import { basename, dirname, join, relative, sep } from "node:path";
+import ignore from "ignore";
+import type { SourceInfo } from "../config/types.ts";
+import type { DiscoveryOptions, ResourcePath } from "./discovery.ts";
+import {
+	conventionalPaths,
+	directoryEntries,
+	discoverResources,
+	entryKind,
+	localPaths,
+	pathKey,
+	readOptionalText,
+	resolveResourcePath,
+	warn,
+} from "./discovery.ts";
+import { parseFrontmatter, stripFrontmatter } from "./frontmatter.ts";
+import type {
+	LoadSkillsFromDirOptions,
+	LoadSkillsOptions,
+	LoadSkillsResult,
+	ResourceDiagnostic,
+	Skill,
+} from "./types.ts";
+import { escapeXml, unescapeXml } from "./xml.ts";
+
+const IGNORE_FILES = [".gitignore", ".ignore", ".fdignore"];
+type IgnoreMatcher = ReturnType<typeof ignore>;
+
+function posixRelative(root: string, path: string): string {
+	return relative(root, path).split(sep).join("/");
+}
+
+function scopedPattern(line: string, prefix: string): string {
+	if (!prefix || !line.trim() || line.startsWith("#")) return line;
+	if (line.startsWith("!")) return `!${prefix}/${line.slice(1).replace(/^\//, "")}`;
+	return `${prefix}/${line.replace(/^(?:\/|\\(?=[!#]))/, "")}`;
+}
+
+async function addIgnoreRules(dir: string, root: string, matcher: IgnoreMatcher, diagnostics: ResourceDiagnostic[]) {
+	for (const name of IGNORE_FILES) {
+		const path = join(dir, name);
+		if (!(await entryKind(path, diagnostics, true))?.isFile()) continue;
+		const content = await readOptionalText(path, diagnostics);
+		if (content === undefined) continue;
+		const prefix = posixRelative(root, dir);
+		matcher.add(content.split(/\r?\n/).map((line) => scopedPattern(line, prefix)));
+	}
+}
+
+async function listSkillFiles(root: string, diagnostics: ResourceDiagnostic[]): Promise<string[]> {
+	const files: string[] = [];
+	const matcher = ignore();
+	const visiting = new Set<string>();
+
+	async function visit(dir: string): Promise<void> {
+		let key: string;
+		try {
+			key = pathKey(await realpath(dir));
+		} catch (error) {
+			warn(diagnostics, dir, error);
+			return;
+		}
+		if (visiting.has(key)) {
+			warn(diagnostics, dir, "Skill directory symlink cycle");
+			return;
+		}
+		visiting.add(key);
+		await addIgnoreRules(dir, root, matcher, diagnostics);
+		const entries = await directoryEntries(dir, diagnostics);
+		const declared = entries.find((entry) => entry.name === "SKILL.md");
+		const declaredPath = join(dir, "SKILL.md");
+		const isDeclaredFile =
+			declared &&
+			(declared.isFile() ||
+				(declared.isSymbolicLink() && (await entryKind(declaredPath, diagnostics, true))?.isFile()));
+		if (isDeclaredFile && !matcher.ignores(posixRelative(root, declaredPath))) {
+			files.push(declaredPath);
+		} else {
+			for (const entry of entries) {
+				if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+				const path = join(dir, entry.name);
+				const target = entry.isSymbolicLink() ? await entryKind(path, diagnostics, true) : entry;
+				if (target?.isDirectory() && !matcher.ignores(`${posixRelative(root, path)}/`)) await visit(path);
+				if (
+					dir === root &&
+					target?.isFile() &&
+					entry.name.endsWith(".md") &&
+					!matcher.ignores(posixRelative(root, path))
+				)
+					files.push(path);
+			}
+		}
+		visiting.delete(key);
+	}
+
+	await visit(root);
+	return files;
+}
+
+async function loadSkillFile(
+	path: string,
+	source: SourceInfo,
+	diagnostics: ResourceDiagnostic[],
+): Promise<Skill | undefined> {
+	const declared = basename(path) === "SKILL.md";
+	let content: string;
+	try {
+		content = await readFile(path, "utf8");
+	} catch (error) {
+		warn(diagnostics, path, error);
+		return undefined;
+	}
+	let fields: Record<string, unknown>;
+	try {
+		({ frontmatter: fields } = parseFrontmatter(content));
+	} catch (error) {
+		warn(diagnostics, path, error);
+		return undefined;
+	}
+
+	const description = fields.description;
+	const described = typeof description === "string" && description.trim() !== "";
+	if (!declared && !described) return undefined;
+	const baseDir = dirname(path);
+	const name = (typeof fields.name === "string" && fields.name) || basename(baseDir);
+	if (!described) warn(diagnostics, path, "description is required");
+	else if (description.length > 1024)
+		warn(diagnostics, path, `description exceeds 1024 characters (${description.length})`);
+	if (name.length > 64) warn(diagnostics, path, `name exceeds 64 characters (${name.length})`);
+	if (!/^[a-z0-9-]+$/.test(name))
+		warn(diagnostics, path, "name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)");
+	if (name.startsWith("-") || name.endsWith("-")) warn(diagnostics, path, "name must not start or end with a hyphen");
+	if (name.includes("--")) warn(diagnostics, path, "name must not contain consecutive hyphens");
+	if (!described) return undefined;
+	return {
+		name,
+		description,
+		filePath: path,
+		baseDir,
+		sourceInfo: source,
+		disableModelInvocation: fields["disable-model-invocation"] === true,
+	};
+}
+
+export async function discoverSkills(paths: ResourcePath[]): Promise<LoadSkillsResult> {
+	const { items, diagnostics } = await discoverResources("skill", paths, listSkillFiles, loadSkillFile);
+	return { skills: items, diagnostics };
+}
+
+export function loadSkills(
+	options: LoadSkillsOptions & Pick<DiscoveryOptions, "projectTrusted" | "homeDir">,
+): Promise<LoadSkillsResult> {
+	return discoverSkills([
+		...(options.includeDefaults ? conventionalPaths(options, "skills") : []),
+		...localPaths(
+			options.skillPaths,
+			resolveResourcePath(options.cwd, undefined, options.homeDir),
+			undefined,
+			options.homeDir,
+		),
+	]);
+}
+
+export function loadSkillsFromDir({ dir, source }: LoadSkillsFromDirOptions): Promise<LoadSkillsResult> {
+	const scope = source === "user" || source === "project" ? source : "temporary";
+	return discoverSkills([
+		{
+			path: resolveResourcePath(dir),
+			metadata: { source: scope !== "temporary" || source === "path" ? "local" : source, scope, origin: "top-level" },
+			optional: true,
+		},
+	]);
+}
+
+export function formatSkillsForPrompt(
+	skills: Skill[],
+	reader: "read" | "bash" | "powershell" | "indirect" = "read",
+): string {
+	const visible = skills.filter((skill) => !skill.disableModelInvocation);
+	if (visible.length === 0) return "";
+	const hints = {
+		read: "Use the read tool to load a skill's file when the task matches its description.",
+		bash: "Use bash to load a skill's file when the task matches its description.",
+		powershell: "Use PowerShell to load a skill's file when the task matches its description.",
+		indirect: "Load a skill's file when the task matches its description.",
+	};
+	return [
+		"\n\nThe following skills provide specialized instructions for specific tasks.",
+		hints[reader],
+		"Resolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.",
+		"",
+		"<available_skills>",
+		...visible.map(({ name, description, filePath }) =>
+			[
+				"  <skill>",
+				`    <name>${escapeXml(name)}</name>`,
+				`    <description>${escapeXml(description)}</description>`,
+				`    <location>${escapeXml(filePath)}</location>`,
+				"  </skill>",
+			].join("\n"),
+		),
+		"</available_skills>",
+	].join("\n");
+}
+
+export interface ParsedSkillBlock {
+	name: string;
+	location: string;
+	content: string;
+	userMessage: string | undefined;
+}
+
+export function parseSkillBlock(text: string): ParsedSkillBlock | null {
+	const match = /^<skill name="([^"]+)" location="([^"]+)">\n([\s\S]*?)\n<\/skill>(?:\n\n([\s\S]+))?$/.exec(text);
+	const [, name, location, content, userMessage] = match ?? [];
+	if (name === undefined || location === undefined || content === undefined) return null;
+	return {
+		name: unescapeXml(name),
+		location: unescapeXml(location),
+		content,
+		userMessage: userMessage?.trim() || undefined,
+	};
+}
+
+export async function expandSkillCommand(text: string, skills: Skill[]): Promise<string> {
+	if (!text.startsWith("/skill:")) return text;
+	const space = text.indexOf(" ");
+	const name = text.slice(7, space < 0 ? undefined : space);
+	const skill = skills.find((item) => item.name === name);
+	if (!skill) return text;
+
+	const body = stripFrontmatter(await readFile(skill.filePath, "utf8")).trim();
+	const block = `<skill name="${escapeXml(name)}" location="${escapeXml(skill.filePath)}">\nReferences are relative to ${skill.baseDir}.\n\n${body}\n</skill>`;
+	const args = space < 0 ? "" : text.slice(space + 1).trim();
+	return args ? `${block}\n\n${args}` : block;
+}
