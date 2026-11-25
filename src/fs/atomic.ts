@@ -42,7 +42,7 @@ async function removeAfterFailure(path: string, error: unknown): Promise<never> 
 
 async function writeTemporary(path: string, data: string | Uint8Array, options: PublishOptions): Promise<string> {
 	options.signal?.throwIfAborted();
-	const temporary = join(dirname(path), `.bpi-${randomUUID()}.tmp`);
+	const temporary = join(dirname(path), `.notagent-lite-${randomUUID()}.tmp`);
 	const file = await open(temporary, "wx", options.existingMode === undefined ? options.mode : 0o600);
 	try {
 		await writeAndClose(file, data, options);

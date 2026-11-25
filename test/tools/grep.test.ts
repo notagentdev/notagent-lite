@@ -78,12 +78,12 @@ describe("grep", () => {
 		async () => {
 			const base = root();
 			const marker = join(base, "probed");
-			await writeFile(join(base, "rg"), '#!/bin/sh\n: > "$BPI_PROBE_MARKER"\nprintf "ripgrep 14.0\\n"\n', {
+			await writeFile(join(base, "rg"), '#!/bin/sh\n: > "$NOTAGENT_LITE_PROBE_MARKER"\nprintf "ripgrep 14.0\\n"\n', {
 				mode: 0o755,
 			});
 			await writeFile(join(base, "note"), "needle");
 			vi.stubEnv("PATH", base);
-			vi.stubEnv("BPI_PROBE_MARKER", marker);
+			vi.stubEnv("NOTAGENT_LITE_PROBE_MARKER", marker);
 			const tool = createGrepToolDefinition(base);
 			expect(tool.description).toContain("JavaScript regular expressions");
 			await expect(tool.execute("1", { path: "note", pattern: "(?=needle)" })).resolves.toMatchObject({

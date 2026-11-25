@@ -12,7 +12,7 @@ type ManagedSource = Exclude<PackageSourceSpec, { kind: "local" }>;
 export type InstalledPackage = { path: string; revision?: string };
 
 const versionPointer = "current";
-const metadataName = ".bpi-package.json";
+const metadataName = ".notagent-lite-package.json";
 const digest = (key: string) => createHash("sha256").update(key).digest("hex");
 const exists = async (path: string) => (await fileStat(path)) !== undefined;
 

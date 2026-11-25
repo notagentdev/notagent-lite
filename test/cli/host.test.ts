@@ -58,7 +58,7 @@ it("handles native Windows console signals in an IPC worker and retains IPC and 
 
 it("passes hook declarations and diagnostics and reloads trust-gated resources for the interactive host", async () => {
 	const { cwd, agentDir, baseArgs, run } = await fixture();
-	const projectDir = join(cwd, ".bpi");
+	const projectDir = join(cwd, ".notagent-lite");
 	const explicitTheme = join(cwd, "explicit.json");
 	await Promise.all([mkdir(agentDir), mkdir(projectDir)]);
 	await mkdir(join(agentDir, "themes"));
@@ -122,7 +122,7 @@ it("honors the first Windows worker interrupt across console, IPC and disconnect
 	const interrupt = vi.fn();
 	const watching = watchSignals(worker, controller, interrupt, "win32", true);
 	worker.emit("SIGINT");
-	worker.emit("message", { type: "better-pi:shutdown", signal: "SIGINT" });
+	worker.emit("message", { type: "notagent-lite:shutdown", signal: "SIGINT" });
 	worker.emit("disconnect");
 	expect(watching.exitCode).toBe(130);
 	expect(controller.signal.aborted).toBe(true);
@@ -209,8 +209,8 @@ it.each(["print", "json", "rpc"] as const)(
 				return helper;
 			}
 			expect(file).toBe(executable);
-			if (!options.env?.BPI_POWERSHELL_SCRIPT) {
-				return spawn(process.execPath, ["-e", "console.log('bpi-Core:7.6')"], { ...options, cwd });
+			if (!options.env?.NOTAGENT_LITE_POWERSHELL_SCRIPT) {
+				return spawn(process.execPath, ["-e", "console.log('notagent-lite-Core:7.6')"], { ...options, cwd });
 			}
 			tool = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { ...options, cwd });
 			tool.once("spawn", () => started.resolve());

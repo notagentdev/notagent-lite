@@ -1,4 +1,4 @@
-import { type Component, type Focusable, hyperlink, Input, matchesKey } from "@better-pi/tui";
+import { type Component, type Focusable, hyperlink, Input, matchesKey } from "@notagent-lite/tui";
 import { blankRow, indentLines, textRows } from "../text/layout.ts";
 import { sanitizeLine, sanitizeText } from "../text/sanitize.ts";
 import { type DialogContext, framedRows, hintRows, keyHint, rawKeyHint, titleRows } from "./dialog-kit.ts";

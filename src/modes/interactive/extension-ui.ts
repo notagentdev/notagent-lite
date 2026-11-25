@@ -5,7 +5,7 @@ import {
 	type OverlayOptions,
 	Text,
 	type TUI,
-} from "@better-pi/tui";
+} from "@notagent-lite/tui";
 import type {
 	AutocompleteProviderFactory,
 	EditorFactory,

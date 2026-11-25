@@ -22,7 +22,7 @@ it.each([
 	["summarize", "summarize", "commands"],
 	["tool-override", "read", "tools"],
 ] as const)("loads the upstream %s example through the package entry", async (name, registration, kind) => {
-	const cwd = await mkdtemp(join(tmpdir(), "bpi-entry-example-"));
+	const cwd = await mkdtemp(join(tmpdir(), "nal-entry-example-"));
 	try {
 		const copy = async (file: string) => {
 			const source = new URL(`./fixtures/pi-examples/${file}.ts.fixture`, import.meta.url);

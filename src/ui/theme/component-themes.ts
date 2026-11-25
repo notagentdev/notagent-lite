@@ -1,4 +1,4 @@
-import type { EditorTheme, MarkdownTheme, SelectListTheme, SettingsListTheme } from "@better-pi/tui";
+import type { EditorTheme, MarkdownTheme, SelectListTheme, SettingsListTheme } from "@notagent-lite/tui";
 import type { Theme } from "../../config/index.ts";
 import { highlightCode } from "./highlight.ts";
 

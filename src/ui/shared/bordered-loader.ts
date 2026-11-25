@@ -1,4 +1,4 @@
-import { CancellableLoader, type Component, Container, Loader, Spacer, Text, type TUI } from "@better-pi/tui";
+import { CancellableLoader, type Component, Container, Loader, Spacer, Text, type TUI } from "@notagent-lite/tui";
 import type { KeybindingsManager, Theme } from "../types.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
 import { createKeybindingHints } from "./keybinding-hints.ts";

@@ -1,3 +1,4 @@
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type {
 	Color,
 	Editor,
@@ -13,8 +14,7 @@ import type {
 	TextAttributes,
 	TUI,
 	KeybindingsManager as TuiKeybindingsManager,
-} from "@better-pi/tui";
-import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+} from "@notagent-lite/tui";
 import type { ProjectTrustOption, ProjectTrustStoreEntry, SourceInfo } from "../config/index.ts";
 
 export type ThemeColor =
@@ -235,7 +235,7 @@ export type AppKeybinding =
 
 export type AppKeybindings = { [K in AppKeybinding]: true };
 
-declare module "@better-pi/tui" {
+declare module "@notagent-lite/tui" {
 	interface Keybindings extends AppKeybindings {}
 }
 

@@ -14,16 +14,16 @@ const codingAgentEntry = fileURLToPath(new URL("../../src/index.ts", import.meta
 windowsOnly("requires Windows").suite("Windows built CLI and extension loading", () => {
 	const workspace = platformWorkspace();
 
-	async function bpi(...args: string[]) {
+	async function runCli(...args: string[]) {
 		const cwd = workspace();
 		const result = await execFileCaptured(process.execPath, [bin, ...args], {
 			cwd,
-			env: { ...process.env, BPI_AGENT_DIR: join(cwd, "agent") },
+			env: { ...process.env, NOTAGENT_LITE_AGENT_DIR: join(cwd, "agent") },
 			stdin: "",
 			timeoutMs: 10_000,
 			maxBytes: 16_384,
 		});
-		expect(result.outcome, `Built bpi ${args.join(" ")}: ${JSON.stringify(result)}`).toEqual({
+		expect(result.outcome, `Built notagent-lite ${args.join(" ")}: ${JSON.stringify(result)}`).toEqual({
 			kind: "exited",
 			code: 0,
 			drained: true,
@@ -31,15 +31,15 @@ windowsOnly("requires Windows").suite("Windows built CLI and extension loading",
 		return result;
 	}
 
-	test("prints bpi --version from the built binary", async () => {
-		const result = await bpi("--version");
+	test("prints notagent-lite --version from the built binary", async () => {
+		const result = await runCli("--version");
 		const { default: manifest } = await import("../../package.json", { with: { type: "json" } });
 		expect(result.stdout.trim()).toBe(manifest.version);
 		expect(result.stderr).toBe("");
 	});
 
-	test("prints the faux provider's response through the built bpi -p entry point", async () => {
-		const result = await bpi(
+	test("prints the faux provider's response through the built notagent-lite -p entry point", async () => {
+		const result = await runCli(
 			"-p",
 			"--offline",
 			"--no-session",

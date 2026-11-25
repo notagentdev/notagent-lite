@@ -46,7 +46,7 @@ test("decodes stdout and stderr independently while applying a shared byte cap",
 
 test("reports launch failures and pre-aborted requests as distinct outcomes", async () => {
 	const options = { cwd, maxBytes: 20 };
-	const failed = await execFileCaptured("bpi-missing-executable-by-design", [], options);
+	const failed = await execFileCaptured("notagent-lite-missing-executable-by-design", [], options);
 	expect(failed.outcome).toMatchObject({ kind: "spawn-error", error: { code: "ENOENT" } });
 	const skipped = await execFileCaptured(node, [], { ...options, signal: AbortSignal.abort() });
 	expect(skipped).toEqual({ outcome: { kind: "aborted" }, stdout: "", stderr: "", truncated: false });

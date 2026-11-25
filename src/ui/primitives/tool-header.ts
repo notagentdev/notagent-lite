@@ -1,4 +1,4 @@
-import { sliceByColumn, visibleWidth } from "@better-pi/tui";
+import { sliceByColumn, visibleWidth } from "@notagent-lite/tui";
 import type { Theme } from "../../config/index.ts";
 import { appendRows, blankRow } from "../text/layout.ts";
 

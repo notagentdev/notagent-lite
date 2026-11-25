@@ -4,7 +4,7 @@ Third-party notices
 pi
 --
 
-better-pi is modelled on pi (https://github.com/earendil-works/pi) and takes
+notagent-lite is modelled on pi (https://github.com/earendil-works/pi) and takes
 several parts over from it:
 
 - `packages/tui` is a fork of `@earendil-works/pi-tui` 1.6.0; its changes are

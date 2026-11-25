@@ -13,7 +13,7 @@ import {
 	TuiAltScreen,
 	TuiMainScreen,
 	VStack,
-} from "@better-pi/tui";
+} from "@notagent-lite/tui";
 import { getAgentDir, VERSION } from "../../config/index.ts";
 import type { RuntimeEvent, SessionRuntime } from "../../core/index.ts";
 import type { EditorFactory } from "../../extensions/index.ts";
@@ -519,7 +519,7 @@ export class InteractiveApp {
 	private startupInfo() {
 		const model = this.runtime.model;
 		return {
-			appName: "better-pi",
+			appName: "notagent-lite",
 			version: VERSION,
 			cwd: this.session.getCwd(),
 			gitBranch: this.branch,
@@ -594,7 +594,7 @@ export class InteractiveApp {
 		const key = JSON.stringify([state, blocked]);
 		if (key === this.programStatus) return;
 		this.programStatus = key;
-		this.tui.terminal.setProgramStatus({ state, app: "better-pi", ...blocked });
+		this.tui.terminal.setProgramStatus({ state, app: "notagent-lite", ...blocked });
 	}
 
 	private sync(): void {
@@ -639,7 +639,7 @@ export class InteractiveApp {
 		this.extension.reset();
 		this.input.reset(preserveDraft);
 		this.title = undefined;
-		if (this.terminalSession.started) this.tui.terminal.setTitle("better-pi");
+		if (this.terminalSession.started) this.tui.terminal.setTitle("notagent-lite");
 		this.notices.reset();
 		this.startupRows.clear();
 		this.startupNotices.reset();
@@ -1236,7 +1236,7 @@ export async function runInteractiveMode(runtime: SessionRuntime, options?: Inte
 function reportFailure(error: unknown, options?: InteractiveModeOptions): void {
 	if (options?.stderr || !options?.reportError) {
 		const sink = options?.stderr ?? process.stderr;
-		sink.write(`bpi: ${diagnosticText(error)}\n`);
+		sink.write(`notagent-lite: ${diagnosticText(error)}\n`);
 	}
 	options?.reportError?.(error);
 }

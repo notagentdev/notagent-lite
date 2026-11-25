@@ -1,4 +1,4 @@
-import { visibleWidth, wrapTextWithAnsi } from "@better-pi/tui";
+import { visibleWidth, wrapTextWithAnsi } from "@notagent-lite/tui";
 import type { Theme } from "../../config/index.ts";
 import { highlightCode } from "../theme/highlight.ts";
 

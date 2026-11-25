@@ -1,4 +1,4 @@
-import { type Component, truncateToWidth, visibleWidth } from "@better-pi/tui";
+import { type Component, truncateToWidth, visibleWidth } from "@notagent-lite/tui";
 import type { Theme } from "../../config/index.ts";
 import { formatTokenCount } from "../text/format.ts";
 import { blankRow } from "../text/layout.ts";

@@ -7,13 +7,13 @@ import { backend, command, workspace } from "./helpers.ts";
 const cwd = workspace();
 const agentDir = () => join(cwd(), "agent");
 const user = () => join(agentDir(), "hooks.json");
-const project = () => join(cwd(), ".bpi", "hooks.json");
+const project = () => join(cwd(), ".notagent-lite", "hooks.json");
 const load = (projectTrusted = true) => loadHooks({ cwd: cwd(), agentDir: agentDir(), projectTrusted });
 const valid = { event: "PreToolUse", command: " first " };
 
 beforeEach(async () => {
 	await mkdir(agentDir());
-	await mkdir(join(cwd(), ".bpi"));
+	await mkdir(join(cwd(), ".notagent-lite"));
 });
 
 test("Loads both file shapes in user-before-project order and reports cross-scope duplicates", async () => {

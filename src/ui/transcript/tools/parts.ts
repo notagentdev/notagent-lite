@@ -1,6 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { hyperlink } from "@better-pi/tui";
+import { hyperlink } from "@notagent-lite/tui";
 import type { Theme } from "../../../config/index.ts";
 import { fitLine, wrapText } from "../../text/layout.ts";
 import { shortenHome } from "../../text/paths.ts";

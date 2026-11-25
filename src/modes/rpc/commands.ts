@@ -66,7 +66,7 @@ export function createCommandHandler(runtime: SessionRuntime) {
 		bash: ({ command, id, excludeFromContext }) => runtime.executeBash(command, undefined, { id, excludeFromContext }),
 		get_session_stats: () => runtime.getSessionStats(),
 		export_html: () => {
-			throw new Error("HTML export is not available in better-pi.");
+			throw new Error("HTML export is not available in notagent-lite.");
 		},
 		switch_session: ({ sessionPath }) => runtime.switchSession(sessionPath),
 		fork: async ({ entryId }) => {

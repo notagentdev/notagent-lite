@@ -1,4 +1,4 @@
-import { type Component, type SettingItem, SettingsList } from "@better-pi/tui";
+import { type Component, type SettingItem, SettingsList } from "@notagent-lite/tui";
 import { blankRow } from "../text/layout.ts";
 import { getSettingsListTheme } from "../theme/component-themes.ts";
 import { type DialogContext, framedRows, titleRows } from "./dialog-kit.ts";

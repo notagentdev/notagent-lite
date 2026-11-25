@@ -1,4 +1,4 @@
-import { type Component, Editor, type Focusable, type TUI } from "@better-pi/tui";
+import { type Component, Editor, type Focusable, type TUI } from "@notagent-lite/tui";
 import type { AnimationDemand } from "../status/scheduler.ts";
 import { blankRow, textRows } from "../text/layout.ts";
 import { sanitizeLine, sanitizeText } from "../text/sanitize.ts";

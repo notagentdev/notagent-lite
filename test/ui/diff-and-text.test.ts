@@ -1,4 +1,4 @@
-import { TuiMainScreen } from "@better-pi/tui";
+import { TuiMainScreen } from "@notagent-lite/tui";
 import { describe, expect, it } from "vitest";
 import { createBuiltinTheme } from "../../src/config/theme/load.ts";
 import { diffInfoLine, renderDiffRows, washedAddedRow } from "../../src/ui/diff/diff.ts";

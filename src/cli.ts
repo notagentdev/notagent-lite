@@ -6,6 +6,6 @@ try {
 	process.exitCode = code;
 	if (code === 129 || code === 130 || code === 143 || code === 149) process.exit(code);
 } catch (error) {
-	process.stderr.write(`bpi: ${errorMessage(error)}\n`);
+	process.stderr.write(`notagent-lite: ${errorMessage(error)}\n`);
 	process.exitCode = 1;
 }

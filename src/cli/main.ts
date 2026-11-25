@@ -98,7 +98,7 @@ export async function main(argv: readonly string[], options: MainOptions = {}): 
 		signals: options.signals ?? process,
 	};
 	const report = (message: string) => {
-		if (!streams.stderr.destroyed && !streams.stderr.writableEnded) streams.stderr.write(`bpi: ${message}\n`);
+		if (!streams.stderr.destroyed && !streams.stderr.writableEnded) streams.stderr.write(`notagent-lite: ${message}\n`);
 	};
 	const controller = new AbortController();
 	const shutdownGrace = (options.platform ?? process.platform) === "win32" ? WINDOWS_SHUTDOWN_GRACE_MS : undefined;
@@ -323,7 +323,7 @@ async function start({
 		args,
 		cwd,
 		agentDir,
-		env.BPI_SESSION_DIR ?? settings.getSessionDir(),
+		env.NOTAGENT_LITE_SESSION_DIR ?? settings.getSessionDir(),
 		pickerTerminal,
 		signal,
 	);

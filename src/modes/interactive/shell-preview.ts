@@ -1,4 +1,4 @@
-import { Container } from "@better-pi/tui";
+import { Container } from "@notagent-lite/tui";
 import type { RuntimeEvent, SessionRuntime } from "../../core/index.ts";
 import { type BashModeItem, NO_ANIMATION, type Theme, Transcript, type TranscriptOptions } from "../../ui/index.ts";
 

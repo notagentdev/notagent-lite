@@ -126,7 +126,7 @@ ui.stop()
 
 API references include `index.ts:42`–`80`, `84`–`120`, `158`–`196`; `terminal.ts:86`–`139`; `tui.ts:124`–`158`, `193`–`219`, `267`–`337`, `540`–`589`, `1046`–`1068`, `1126`–`1209`; `tui-alt-screen.ts:169`–`199`, `265`–`350`, `413`–`437`, `512`–`525`; and `components/editor.ts:375`–`442`, `1103`–`1158`, `1381`–`1394`. The upstream guides describe component and layout integration. [TUI README](../../referenz/packages/tui/README.md), [coding-agent TUI guide](../../referenz/packages/coding-agent/docs/tui.md).
 
-## Design rules for better-pi's UI layer
+## Design rules for notagent-lite's UI layer
 
 - Use fullscreen for application-owned transcript navigation and a fixed composer. Route redirected output around the interactive renderer.
 - Keep one authoritative message and tool model. Key presentation caches by identity, revision, width, and theme or transform inputs.

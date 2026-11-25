@@ -19,18 +19,18 @@ it("prints the version without settings and discovers extension flags for help",
 		path,
 		`export default (pi) => pi.registerFlag("profile", { type: "string", description: "Choose a profile" });`,
 	);
-	const env = { ...process.env, BPI_AGENT_DIR: join(process.cwd(), "package.json") };
+	const env = { ...process.env, NOTAGENT_LITE_AGENT_DIR: join(process.cwd(), "package.json") };
 	const [version, help, manifestText] = await Promise.all([
 		exec(process.execPath, ["src/cli.ts", "--version"], { env }),
 		exec(process.execPath, ["src/cli.ts", "--help", "--offline", "--no-extensions", "-e", path], {
-			env: { ...env, BPI_AGENT_DIR: agentDir },
+			env: { ...env, NOTAGENT_LITE_AGENT_DIR: agentDir },
 		}),
 		readFile(new URL("../../package.json", import.meta.url), "utf8"),
 	]);
 	const manifest: { version: string } = JSON.parse(manifestText);
 	expect(version).toEqual({ stdout: `${manifest.version}\n`, stderr: "" });
 	expect(help.stderr).toBe("");
-	expect(help.stdout).toContain("Usage: bpi");
+	expect(help.stdout).toContain("Usage: notagent-lite");
 	expect(help.stdout).toContain("--list-models");
 	expect(help.stdout).toMatch(/--profile <value> +Choose a profile/);
 	expect(help.stdout).not.toContain("--export");
@@ -133,7 +133,7 @@ it("isolates native fd writes and child stdout from binary JSON output", async (
 			"test",
 			"go",
 		],
-		{ env: { ...process.env, BPI_AGENT_DIR: agentDir }, timeout: 10_000 },
+		{ env: { ...process.env, NOTAGENT_LITE_AGENT_DIR: agentDir }, timeout: 10_000 },
 	);
 	child.child.stdin?.end();
 	const { stdout, stderr } = await child;
@@ -186,7 +186,7 @@ it("accepts an RPC extension string whose separate value starts with @", async (
 			"--enabled",
 			"ignored-prompt",
 		],
-		{ env: { ...process.env, BPI_AGENT_DIR: agentDir } },
+		{ env: { ...process.env, NOTAGENT_LITE_AGENT_DIR: agentDir } },
 	);
 	const closed = once(child, "close");
 	let diagnostics = "";
@@ -230,7 +230,7 @@ posixOnly("requires delivery of SIGTERM to the binary as a POSIX signal").test(
 				"--model",
 				"test-model",
 			],
-			{ env: { ...process.env, BPI_AGENT_DIR: agentDir } },
+			{ env: { ...process.env, NOTAGENT_LITE_AGENT_DIR: agentDir } },
 		);
 		const closed = once(child, "close");
 		let diagnostics = "";
@@ -276,7 +276,7 @@ it("opens a named session by exact ID and applies leading tool removal before st
 		"-xt",
 		"ed*",
 	];
-	const options = { env: { ...process.env, BPI_AGENT_DIR: agentDir } };
+	const options = { env: { ...process.env, NOTAGENT_LITE_AGENT_DIR: agentDir } };
 	const run = (extra: string[]) => {
 		const result = exec(process.execPath, [...args, ...extra], options);
 		result.child.stdin?.end();
@@ -365,7 +365,7 @@ it("passes the global context folding setting to the one-shot runtime", async ()
 it("lists models with the resource trust probe and keeps extension, tool and session modules unloaded when discovery is disabled", async () => {
 	const { agentDir } = await fixture();
 	const child = spawn(process.execPath, ["src/cli.ts", "--offline", "--no-extensions", "--list-models"], {
-		env: { ...process.env, NODE_DEBUG: "esm", BPI_AGENT_DIR: agentDir },
+		env: { ...process.env, NODE_DEBUG: "esm", NOTAGENT_LITE_AGENT_DIR: agentDir },
 	});
 	const closed = once(child, "close");
 	const entries = new Set<string>();

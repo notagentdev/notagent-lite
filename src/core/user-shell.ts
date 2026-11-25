@@ -60,7 +60,7 @@ export async function userShell(
 				},
 			},
 		});
-	const output = new OutputAccumulator({ tempFilePrefix: "bpi-user-shell" });
+	const output = new OutputAccumulator({ tempFilePrefix: "notagent-lite-user-shell" });
 	const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
 	function publish(delta: string): void {
 		if (!delta) return;

@@ -56,9 +56,9 @@ async function linkDependencies(modules: string, workspace: string) {
 	const installed = join(project, "node_modules");
 	const entries = await readdir(installed, { withFileTypes: true });
 	const dependencies = entries.filter(
-		({ name }) => name !== "@better-pi" && (!name.startsWith(".") || name === ".bin"),
+		({ name }) => name !== "@notagent-lite" && (!name.startsWith(".") || name === ".bin"),
 	);
-	const scope = join(modules, "@better-pi");
+	const scope = join(modules, "@notagent-lite");
 	await mkdir(scope, { recursive: true });
 	await Promise.all([
 		...dependencies.map(async (entry) => {
@@ -73,7 +73,7 @@ async function linkDependencies(modules: string, workspace: string) {
 
 export async function stageRelease(test: TestContext) {
 	const before = await snapshotBuildOutputs();
-	const temporary = await mkdtemp(join(tmpdir(), "bpi-release-"));
+	const temporary = await mkdtemp(join(tmpdir(), "nal-release-"));
 	test.onTestFinished(async () => {
 		try {
 			expect(await snapshotBuildOutputs()).toEqual(before);

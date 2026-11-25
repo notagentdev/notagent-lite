@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
-export const APP_NAME = "bpi";
-export const CONFIG_DIR_NAME = ".bpi";
+export const APP_NAME = "notagent-lite";
+export const CONFIG_DIR_NAME = ".notagent-lite";
 
 function readVersion(): string {
 	const manifest: { version?: unknown } = JSON.parse(
@@ -32,7 +32,7 @@ export function expandHome(input: string, home = homedir(), paths = path): strin
 
 export function getAgentDir(options: ConfigPathOptions = {}): string {
 	const { env = process.env, homedir: home = homedir(), cwd = process.cwd(), path: paths = path } = options;
-	const override = env.BPI_AGENT_DIR;
+	const override = env.NOTAGENT_LITE_AGENT_DIR;
 	return override ? paths.resolve(cwd, expandHome(override, home, paths)) : paths.join(home, CONFIG_DIR_NAME, "agent");
 }
 

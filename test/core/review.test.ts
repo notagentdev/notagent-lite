@@ -278,11 +278,11 @@ it("switches workspace trust, settings, hooks and context together and publishes
 	});
 	const targetCwd = join(cwd, "other");
 	const agentDir = join(cwd, "agent");
-	await mkdir(join(targetCwd, ".bpi"), { recursive: true });
+	await mkdir(join(targetCwd, ".notagent-lite"), { recursive: true });
 	await mkdir(agentDir);
 	await writeFile(join(targetCwd, "AGENTS.md"), "TARGET PRIVATE CONTEXT");
 	await writeFile(
-		join(targetCwd, ".bpi", "hooks.json"),
+		join(targetCwd, ".notagent-lite", "hooks.json"),
 		JSON.stringify([{ ...submit, source: undefined, command: "process.exit(2)" }]),
 	);
 	const target = SessionManager.create(targetCwd, targetCwd);

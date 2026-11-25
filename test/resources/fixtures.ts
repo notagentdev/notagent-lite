@@ -6,7 +6,7 @@ import { afterEach, beforeEach } from "vitest";
 export function resourceFixtures() {
 	let root: string;
 	beforeEach(async () => {
-		root = await mkdtemp(join(tmpdir(), "bpi-resources-"));
+		root = await mkdtemp(join(tmpdir(), "nal-resources-"));
 	});
 	afterEach(async () => {
 		await rm(root, { recursive: true, force: true });

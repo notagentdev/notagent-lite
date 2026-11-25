@@ -1,4 +1,4 @@
-import { Markdown } from "@better-pi/tui";
+import { Markdown } from "@notagent-lite/tui";
 import { describe, expect, it } from "vitest";
 import { ChatMarkdown } from "../../src/ui/markdown/chat-markdown.ts";
 import { formatJsonAnswer, normalizeHeadings } from "../../src/ui/markdown/transform.ts";

@@ -24,7 +24,7 @@ const authContext: AuthContext = {
 const dirs: string[] = [];
 
 async function modelsFile(contents: string): Promise<string> {
-	const dir = await mkdtemp(join(tmpdir(), "bpi-models-"));
+	const dir = await mkdtemp(join(tmpdir(), "nal-models-"));
 	dirs.push(dir);
 	await writeFile(join(dir, "models.json"), contents);
 	return dir;

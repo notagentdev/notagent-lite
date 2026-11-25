@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { dirname, normalize, resolve } from "node:path";
-import type { ScrollViewScrollbar, TerminalCapabilities, WheelScrollLines } from "@better-pi/tui";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import { DEFAULT_MAX_AGENT_RETRY_DELAY_MS } from "@earendil-works/pi-ai/utils/retry";
+import type { ScrollViewScrollbar, TerminalCapabilities, WheelScrollLines } from "@notagent-lite/tui";
 import { writeFileAtomic } from "../fs/index.ts";
 import { formatJson, isRecord, parseJsonObject, readOptionalFile, withFileLock } from "./files.ts";
 import { expandHome, getAgentDir, getAgentPaths, getProjectPaths } from "./paths.ts";
@@ -560,7 +560,7 @@ export class SettingsManager implements SettingsManagerContract {
 	}
 
 	getClearOnShrink(): boolean {
-		return this.settings.terminal?.clearOnShrink ?? process.env.BPI_CLEAR_ON_SHRINK === "1";
+		return this.settings.terminal?.clearOnShrink ?? process.env.NOTAGENT_LITE_CLEAR_ON_SHRINK === "1";
 	}
 
 	getTuiMode(): TuiMode {
@@ -593,7 +593,7 @@ export class SettingsManager implements SettingsManagerContract {
 	}
 
 	getShowHardwareCursor(): boolean {
-		return this.settings.showHardwareCursor ?? process.env.BPI_HARDWARE_CURSOR === "1";
+		return this.settings.showHardwareCursor ?? process.env.NOTAGENT_LITE_HARDWARE_CURSOR === "1";
 	}
 
 	getOutputPad(): 0 | 1 {

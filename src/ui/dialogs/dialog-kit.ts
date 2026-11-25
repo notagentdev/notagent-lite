@@ -1,4 +1,4 @@
-import { decodeKittyPrintable, isKeyRelease, type Keybinding } from "@better-pi/tui";
+import { decodeKittyPrintable, isKeyRelease, type Keybinding } from "@notagent-lite/tui";
 import type { Theme } from "../../config/index.ts";
 import type { AppKeybindingsManager } from "../keybindings.ts";
 import { styleKeyHint } from "../shared/keybinding-hints.ts";

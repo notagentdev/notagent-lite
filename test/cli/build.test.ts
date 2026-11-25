@@ -26,9 +26,9 @@ it("builds executable CLI and declarations from clean trees and loads extensions
 	await writeFile(
 		ext,
 		`
-		import { VERSION } from "better-pi";
+		import { VERSION } from "notagent-lite";
 		import { Text } from "@mariozechner/pi-tui";
-		import { Text as ForkText } from "@better-pi/tui";
+		import { Text as ForkText } from "@notagent-lite/tui";
 		import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 		export default function (pi) {
 			if (Text !== ForkText || !VERSION) throw new Error("Unexpected compatibility modules");
@@ -38,7 +38,7 @@ it("builds executable CLI and declarations from clean trees and loads extensions
 		}
 	`,
 	);
-	const options = { cwd, env: { ...process.env, BPI_AGENT_DIR: agentDir }, timeout: 10_000 };
+	const options = { cwd, env: { ...process.env, NOTAGENT_LITE_AGENT_DIR: agentDir }, timeout: 10_000 };
 	const run = (args: string[]) => {
 		const command = exec(process.execPath, [cli, ...args], options);
 		command.child.stdin?.end();
@@ -47,7 +47,7 @@ it("builds executable CLI and declarations from clean trees and loads extensions
 	const version = await run(["--version"]);
 	expect(version.stdout).toMatch(/^\d+\.\d+\.\d+\n$/);
 	const help = await run(["--help", "--offline", "--no-extensions"]);
-	expect(help.stdout).toContain("Usage: bpi");
+	expect(help.stdout).toContain("Usage: notagent-lite");
 	const result = await run([
 		"--offline",
 		"--no-session",

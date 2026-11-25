@@ -34,14 +34,14 @@ printed by that test.
   - name plus compact JSON input of a `tool_use`;
   - the compact JSON of a tool declaration.
 
-  This is the rule better-pi's own estimate uses. So a comparison with the fold tool's numbers checks which
+  This is the rule notagent-lite's own estimate uses. So a comparison with the fold tool's numbers checks which
   blocks are re-sent; it does not check a tokenizer.
 - **The sessions.** The scripted model reads one file per step: about 2,200 tokens per tool result, 20 s of
   simulated time per request. It folds as each scenario says. Cost is in input-token equivalents at
   Anthropic's ratios: cache read 0.1, 5-minute write 1.25, uncached 1.0. Output tokens are not counted; a
   fold summary is about 150 output tokens.
 
-**Limits.** This shows what better-pi's requests cost **if** Anthropic bills by its documented rules. It does
+**Limits.** This shows what notagent-lite's requests cost **if** Anthropic bills by its documented rules. It does
 not show:
 
 - the real tokenizer;

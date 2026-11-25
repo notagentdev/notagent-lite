@@ -7,9 +7,9 @@ import type { MainOptions } from "./main.ts";
 
 const packageCommands = new Set(["install", "list", "remove", "uninstall", "update", "config"]);
 const authCommands = new Set(["login", "logout", "check", "print-api-key", "print-bearer-token"]);
-const packageUsage = "Usage: bpi install|remove <source> [-l] | list | update [source|--extensions|--models]";
+const packageUsage = "Usage: notagent-lite install|remove <source> [-l] | list | update [source|--extensions|--models]";
 const authUsage =
-	"Usage: bpi auth login|logout <provider> | check|print-api-key --provider <provider> [--model <model>]";
+	"Usage: notagent-lite auth login|logout <provider> | check|print-api-key --provider <provider> [--model <model>]";
 
 export function isSubcommand(argv: readonly string[]): boolean {
 	const command = argv[0];
@@ -71,7 +71,7 @@ export async function runSubcommand(argv: readonly string[], options: Subcommand
 		cwd,
 		agentDir,
 		settingsManager: settings,
-		offline: args.offline || env.BPI_OFFLINE === "1",
+		offline: args.offline || env.NOTAGENT_LITE_OFFLINE === "1",
 	});
 	if (command === "list") {
 		if (source) throw new Error(packageUsage);
@@ -83,7 +83,8 @@ export async function runSubcommand(argv: readonly string[], options: Subcommand
 	}
 	if (command === "update") {
 		if (models) {
-			if (args.offline || env.BPI_OFFLINE === "1") throw new Error("Model catalog updates require network access.");
+			if (args.offline || env.NOTAGENT_LITE_OFFLINE === "1")
+				throw new Error("Model catalog updates require network access.");
 			const runtime = await createModels(
 				{
 					...startup,

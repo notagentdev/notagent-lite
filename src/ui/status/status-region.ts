@@ -1,4 +1,4 @@
-import type { Component } from "@better-pi/tui";
+import type { Component } from "@notagent-lite/tui";
 import type { Theme } from "../../config/index.ts";
 import { blankRow } from "../text/layout.ts";
 import {

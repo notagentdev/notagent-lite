@@ -1,4 +1,3 @@
-import type { Box, Keybinding, matchesKey, Text, truncateToWidth, visibleWidth } from "@better-pi/tui";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type {
 	Api,
@@ -9,6 +8,7 @@ import type {
 	SimpleStreamOptions,
 	TranscriptContext,
 } from "@earendil-works/pi-ai";
+import type { Box, Keybinding, matchesKey, Text, truncateToWidth, visibleWidth } from "@notagent-lite/tui";
 import type { Type } from "typebox";
 import { expectTypeOf, test } from "vitest";
 import type {

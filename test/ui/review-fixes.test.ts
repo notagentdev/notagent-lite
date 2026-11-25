@@ -1,5 +1,5 @@
-import { Text, TuiMainScreen } from "@better-pi/tui";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
+import { Text, TuiMainScreen } from "@notagent-lite/tui";
 import { describe, expect, it } from "vitest";
 import { DARK_THEME } from "../../src/config/theme/builtin.ts";
 import { validateThemeJson } from "../../src/config/theme/load.ts";

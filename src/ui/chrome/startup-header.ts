@@ -1,4 +1,4 @@
-import { type Component, sliceByColumn, truncateToWidth, visibleWidth } from "@better-pi/tui";
+import { type Component, sliceByColumn, truncateToWidth, visibleWidth } from "@notagent-lite/tui";
 import type { Theme } from "../../config/index.ts";
 import { blankRow, fitLine } from "../text/layout.ts";
 import { sanitizeLine } from "../text/sanitize.ts";

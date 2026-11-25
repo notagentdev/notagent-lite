@@ -6,7 +6,9 @@ import { parseSessionHeader } from "./migrate.ts";
 import { SessionFormatError } from "./tree.ts";
 import type { SessionHeader, SessionInfo, SessionListProgress } from "./types.ts";
 
-export function getSessionsDir(agentDir = process.env.BPI_AGENT_DIR || join(homedir(), ".bpi", "agent")): string {
+export function getSessionsDir(
+	agentDir = process.env.NOTAGENT_LITE_AGENT_DIR || join(homedir(), ".notagent-lite", "agent"),
+): string {
 	const directory = /^~(?:[/\\]|$)/.test(agentDir) ? join(homedir(), agentDir.slice(1)) : agentDir;
 	return resolve(directory, "sessions");
 }

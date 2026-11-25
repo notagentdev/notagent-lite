@@ -1,4 +1,4 @@
-import { type ProgramStatus, stripTerminalSequences, TuiAltScreen } from "@better-pi/tui";
+import { type ProgramStatus, stripTerminalSequences, TuiAltScreen } from "@notagent-lite/tui";
 import { expect, vi } from "vitest";
 import type { SessionRuntime } from "../../../src/core/index.ts";
 import { InteractiveApp, type InteractiveModeOptions } from "../../../src/modes/interactive/index.ts";

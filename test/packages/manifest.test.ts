@@ -8,7 +8,7 @@ let root: string;
 const options = { scope: "user", source: "npm:fixture" } as const;
 
 beforeEach(async () => {
-	root = await mkdtemp(join(tmpdir(), "bpi-package-manifest-"));
+	root = await mkdtemp(join(tmpdir(), "nal-package-manifest-"));
 });
 afterEach(async () => {
 	await rm(root, { recursive: true, force: true });

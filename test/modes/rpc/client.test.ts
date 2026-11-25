@@ -12,7 +12,7 @@ it("uses the typed client with the real CLI and a faux provider extension", asyn
 		provider: "rpc-e2e",
 		model: "test-model",
 		cwd,
-		env: { BPI_AGENT_DIR: join(cwd, "agent") },
+		env: { NOTAGENT_LITE_AGENT_DIR: join(cwd, "agent") },
 		args: ["--offline", "--no-session", "--no-tools", "--extension", path, "--api-key", "faux"],
 	});
 	const notification = Promise.withResolvers<string>();

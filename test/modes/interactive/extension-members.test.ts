@@ -1,5 +1,5 @@
-import { Editor, type OverlayHandle, Text } from "@better-pi/tui";
 import { fauxAssistantMessage, fauxThinking } from "@earendil-works/pi-ai";
+import { Editor, type OverlayHandle, Text } from "@notagent-lite/tui";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ExtensionUIContext } from "../../../src/extensions/index.ts";
 import { createBuiltinTheme } from "../../../src/ui/index.ts";
@@ -230,9 +230,9 @@ it("setHeader replaces and restores the startup header", async () => {
 	);
 	commands.terminal.enter("/surface");
 	await commands.see("Custom workspace header");
-	expect(commands.screen()).not.toContain("Welcome to better-pi");
+	expect(commands.screen()).not.toContain("Welcome to notagent-lite");
 	commands.terminal.enter("/surface reset");
-	await commands.see("Welcome to better-pi");
+	await commands.see("Welcome to notagent-lite");
 	await commands.quit();
 });
 

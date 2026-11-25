@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { getKeybindings, Text } from "@better-pi/tui";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { getKeybindings, Text } from "@notagent-lite/tui";
 import { afterEach, expect, it, vi } from "vitest";
 import { prepareInitialMessage } from "../../../src/cli/initial-message.ts";
 import { SettingsManager } from "../../../src/config/index.ts";
@@ -125,7 +125,7 @@ it.each(["built-in", "extension"] as const)(
 		}
 		await ui.see("Other workspace history");
 		await ui.see("Resume chose the incoming file theme");
-		await vi.waitFor(() => expect(ui.terminal.output).toContain("title better-pi"));
+		await vi.waitFor(() => expect(ui.terminal.output).toContain("title notagent-lite"));
 		expect(ui.screen()).not.toMatch(
 			/Old workspace status|Old workspace header|Draft placed by old extension|Unsubmitted old draft/,
 		);

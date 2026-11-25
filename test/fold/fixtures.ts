@@ -168,7 +168,7 @@ export function project(log: Log): AgentMessage[] {
 
 /**
  * Conversion of agent messages to provider messages with pi's semantics for the roles these tests use
- * (custom and summary messages become user text). better-pi's own conversion is applied identically to
+ * (custom and summary messages become user text). notagent-lite's own conversion is applied identically to
  * every build, so the invariants proved on top of this one hold for it too.
  */
 export function toLlm(messages: readonly AgentMessage[]): Message[] {

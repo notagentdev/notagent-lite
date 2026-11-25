@@ -1,3 +1,4 @@
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
 	backgroundAnsi,
 	type Color,
@@ -11,8 +12,7 @@ import {
 	type TerminalColorMode,
 	type TerminalColors,
 	type TextAttributes,
-} from "@better-pi/tui";
-import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+} from "@notagent-lite/tui";
 import type { ThemeAppearance, ThemeContract } from "../../ui/index.ts";
 import type { SourceInfo } from "../types.ts";
 import { bold, inverse, italic, strikethrough, underline } from "./sgr.ts";

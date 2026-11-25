@@ -32,7 +32,9 @@ async function readPrivateFile(path: string, signal?: AbortSignal): Promise<stri
 		try {
 			if (process.platform !== "win32" && ((await file.stat()).mode & 0o044) !== 0) {
 				await file.chmod(0o600);
-				process.emitWarning(`Made readable credential file private: ${path}`, { code: "BPI_AUTH_PERMISSIONS" });
+				process.emitWarning(`Made readable credential file private: ${path}`, {
+					code: "NOTAGENT_LITE_AUTH_PERMISSIONS",
+				});
 			}
 			return await file.readFile({ encoding: "utf8", signal });
 		} finally {

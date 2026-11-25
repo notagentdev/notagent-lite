@@ -90,11 +90,11 @@ Defined in `interactive_mode.rs:1615-1628` (regular) and `1571-1582` (fullscreen
 | # | Region | Content when idle | Notes |
 |---|---|---|---|
 | 1 | **document**: header | Spacer(1), startup card (8 rows), Spacer(1) | omitted (an empty `Text`) when `quietStartup` is set (`interactive_mode.rs:1634-1659`) |
-| 1a | document: notices / loaded resources | `[Context]`, `[Skills]`, … listing, each section followed by Spacer(1) | not needed for better-pi beyond what it actually loads (section 4.16) |
+| 1a | document: notices / loaded resources | `[Context]`, `[Skills]`, … listing, each section followed by Spacer(1) | not needed for notagent-lite beyond what it actually loads (section 4.16) |
 | 1b | document: **transcript** (chat container) | messages, tool blocks, notices | everything in section 4 |
 | 2 | pending messages | empty | queued steering / follow-up lines; deferred `!` commands (section 8) |
 | 3 | **status** | `IdleStatus`: **2 rows of spaces** | working indicator: blank row + `* Working...` (section 5). Always exactly 2 rows tall while idle or working, so the editor does not jump |
-| 4 | todo panel | empty | notagent feature; better-pi: leave out or empty |
+| 4 | todo panel | empty | notagent feature; notagent-lite: leave out or empty |
 | 5 | widgets above editor | empty | extension widgets |
 | 6 | **editor** | 3 rows: border, prompt row, border | section 6 |
 | 7 | widgets below editor | empty | |
@@ -243,7 +243,7 @@ tool's call text share one row:
 * `W < 8`: a single row, the title truncated to `W` without ellipsis.
 * Content strings:
   * title: `fg(text,"Welcome to ")` + `bold(fg(accent,"notagent"))` + `fg(dim," v0.1.81")`
-    (better-pi: own name and version in the same slots).
+    (notagent-lite: own name and version in the same slots).
   * help: `fg(text,"Send ")` + `bold(fg(accent,"/help"))` + `fg(muted," for help information.")`
   * field: `bold(fg(muted, label))` + `" "` + `fg(colour, value)`; Directory value colour `text`,
     Git and Model value colour `accent`.
@@ -285,7 +285,7 @@ Each card row ends with one space after the right border (40 columns), then is p
 * Every row, including padding, carries the `userMessageBg` background across the full width `W`.
 * OSC 133 semantic-prompt markers: first row is prefixed with `ESC]133;A BEL`; the last row is
   prefixed with `ESC]133;B BEL ESC]133;C BEL`; a single-row message gets all three, in that order,
-  at its start. (Invisible; optional for better-pi but cheap to copy.)
+  at its start. (Invisible; optional for notagent-lite but cheap to copy.)
 
 Frame, `W = 40`, text `fix the failing test` (one row; the `userMessageBg` background covers
 all 40 columns, including the trailing padding):
@@ -530,7 +530,7 @@ Frame (pinned by `a_written_file_previews_as_an_added_lines_diff`,
 ### 4.7 `edit` tool (notagent `patch`)
 
 `na/core/tools/edit.rs:327-468`, `519-648`. notagent's tool is called `patch` and is displayed as
-`Patch`; better-pi's tool is called `edit` and is displayed `Edit` by the display-name rule (2.2).
+`Patch`; notagent-lite's tool is called `edit` and is displayed `Edit` by the display-name rule (2.2).
 
 * Call text first line: the path (as for `write`).
 * Once the arguments are complete, a diff **preview** is computed from the file on disk
@@ -1026,7 +1026,7 @@ Left part, space-separated, each only when non-zero / applicable:
 
 | Part | Format |
 |---|---|
-| mode label (notagent modes; better-pi: omit) | `bold(fg(modeColour, id))`, `plan (read-only)` style for read-only modes; `manual` uses `dim` |
+| mode label (notagent modes; notagent-lite: omit) | `bold(fg(modeColour, id))`, `plan (read-only)` style for read-only modes; `manual` uses `dim` |
 | input tokens | `↑` + tokens |
 | output tokens | `↓` + tokens |
 | cache read | `R` + tokens |
@@ -1225,7 +1225,7 @@ patch tool); the edit/patch tool does not print it.
 \* The `(ctrl+o to collapse)` row of a tool block appears whenever the block is expanded and its
 result has non-blank text output (`tool_execution.rs:761-777`); for `write`/`edit` successes the
 result text is usually `Successfully …`, so the row appears. UNVERIFIED for the exact result text of
-better-pi's tools.
+notagent-lite's tools.
 
 ---
 
@@ -1441,12 +1441,12 @@ only by the standard/badge styles or by dialogs.
 
 ---
 
-## 16. Mapping decisions for better-pi's tool set
+## 16. Mapping decisions for notagent-lite's tool set
 
-better-pi has pi's tools `read`, `write`, `edit`, `bash`, `grep`, `find`, `ls`; notagent's names
+notagent-lite has pi's tools `read`, `write`, `edit`, `bash`, `grep`, `find`, `ls`; notagent's names
 differ. Decisions taken for this specification:
 
-| better-pi tool | Rendered as | notagent counterpart |
+| notagent-lite tool | Rendered as | notagent counterpart |
 |---|---|---|
 | `read` | explore entry `Read <basename> [Lx-y]` | `read` |
 | `grep` | explore entry `Searched text <pattern>` | `grep` |
@@ -1463,14 +1463,14 @@ differ. Decisions taken for this specification:
 
 1. Exact syntax-highlighting token boundaries and colours: notagent uses its own highlighter
    (tree-sitter for the bash command line; highlight.js-style scopes elsewhere). The scope→key table
-   is exact; how a given snippet tokenises in better-pi's highlighter may differ.
+   is exact; how a given snippet tokenises in notagent-lite's highlighter may differ.
 2. LaTeX-to-Unicode and Mermaid rendering inside markdown (notagent features) — not specified.
-3. The default bash timeout shown in `[E / T]` for better-pi (notagent: 600 s → `10m`); if
-   better-pi's bash has no timeout, what to print is a better-pi decision.
+3. The default bash timeout shown in `[E / T]` for notagent-lite (notagent: 600 s → `10m`); if
+   notagent-lite's bash has no timeout, what to print is a notagent-lite decision.
 4. Whether the `(ctrl+o to collapse)` row appears for successful `write`/`edit` depends on whether
    the result text is non-blank (4.4, 11).
 5. Footer mode label: notagent always has an active mode (`manual` by default, [observed]);
-   better-pi presumably has none, so the label is omitted.
+   notagent-lite presumably has none, so the label is omitted.
 6. Fullscreen-mode details (scrollbar hover behaviour, search highlighting) are not specified
    beyond 1.1.
 7. The exact wording of tool error texts (e.g. edit "could not find" messages) comes from the tools

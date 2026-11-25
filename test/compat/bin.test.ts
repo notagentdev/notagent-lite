@@ -8,8 +8,8 @@ import { expect, it } from "vitest";
 
 const bin = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
 
-it("loads a pi extension in the bpi binary and streams its delegated read result", async () => {
-	const cwd = await mkdtemp(join(tmpdir(), "bpi-entry-bin-"));
+it("loads a pi extension in the notagent-lite binary and streams its delegated read result", async () => {
+	const cwd = await mkdtemp(join(tmpdir(), "nal-entry-bin-"));
 	try {
 		const file = join(cwd, "fixture.ts");
 		const faux = import.meta.resolve("@earendil-works/pi-ai");
@@ -56,7 +56,7 @@ export default function (pi: ExtensionAPI) {
 				"test",
 				"go",
 			],
-			{ cwd, env: { ...process.env, BPI_AGENT_DIR: join(cwd, "agent") }, timeout: 15_000 },
+			{ cwd, env: { ...process.env, NOTAGENT_LITE_AGENT_DIR: join(cwd, "agent") }, timeout: 15_000 },
 		);
 		child.child.stdin?.end();
 		const { stdout, stderr } = await child;

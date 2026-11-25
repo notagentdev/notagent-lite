@@ -4,7 +4,7 @@ import {
 	TUI_KEYBINDINGS,
 	KeybindingsManager as TuiKeybindingsManager,
 	TuiMainScreen,
-} from "@better-pi/tui";
+} from "@notagent-lite/tui";
 import { describe, expect, it } from "vitest";
 import { CustomEditor, scrollBorder } from "../../src/ui/chrome/custom-editor.ts";
 import { Footer, type FooterState } from "../../src/ui/chrome/footer.ts";

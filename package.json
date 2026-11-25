@@ -1,5 +1,5 @@
 {
-	"name": "better-pi",
+	"name": "notagent-lite",
 	"version": "0.1.0",
 	"description": "A minimal terminal coding agent, compatible with pi extensions",
 	"license": "MIT",
@@ -13,7 +13,7 @@
 		}
 	},
 	"bin": {
-		"bpi": "dist/cli.js"
+		"notagent-lite": "dist/cli.js"
 	},
 	"files": [
 		"dist",
@@ -32,19 +32,19 @@
 		"packages/*"
 	],
 	"bundleDependencies": [
-		"@better-pi/tui"
+		"@notagent-lite/tui"
 	],
 	"scripts": {
 		"prepack": "npm run build",
 		"dev": "node src/cli.ts",
-		"build": "npm run build --workspace @better-pi/tui && tsc -p tsconfig.build.json && node --input-type=module -e \"import { chmodSync } from 'node:fs'; chmodSync('dist/cli.js', 0o755);\"",
+		"build": "npm run build --workspace @notagent-lite/tui && tsc -p tsconfig.build.json && node --input-type=module -e \"import { chmodSync } from 'node:fs'; chmodSync('dist/cli.js', 0o755);\"",
 		"typecheck": "tsc --noEmit",
 		"lint": "biome check .",
 		"format": "biome check --write .",
 		"test": "vitest run"
 	},
 	"dependencies": {
-		"@better-pi/tui": "1.6.0",
+		"@notagent-lite/tui": "1.6.0",
 		"@earendil-works/pi-agent-core": "1.6.0",
 		"@earendil-works/pi-ai": "1.6.0",
 		"@earendil-works/pi-schema": "1.6.0",

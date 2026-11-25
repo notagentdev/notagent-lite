@@ -7,7 +7,7 @@ const { path, file } = resourceFixtures();
 const skill = (name: string, description: string) => `---\nname: ${name}\ndescription: ${description}\n---\nDo work`;
 
 test("Project, global, pi compatibility, and extra resources resolve in order with first-winner diagnostics", async () => {
-	const scopes = ["repo/.bpi", "agent", "repo/.pi", "home/.pi/agent", "repo/extras"];
+	const scopes = ["repo/.notagent-lite", "agent", "repo/.pi", "home/.pi/agent", "repo/extras"];
 	for (const [index, location] of scopes.entries()) {
 		await file(`${location}/skills/dupe/SKILL.md`, skill("dupe", `From scope ${index}`));
 		await file(`${location}/prompts/dupe.md`, `From scope ${index}`);
@@ -44,20 +44,20 @@ test("Project, global, pi compatibility, and extra resources resolve in order wi
 	expect(collisions[0]).toMatchObject({
 		resourceType: "skill",
 		name: "dupe",
-		winnerPath: path("repo", ".bpi", "skills", "dupe", "SKILL.md"),
+		winnerPath: path("repo", ".notagent-lite", "skills", "dupe", "SKILL.md"),
 		loserPath: path("agent", "skills", "dupe", "SKILL.md"),
 	});
 	expect(collisions[4]).toMatchObject({
 		resourceType: "prompt",
-		winnerPath: path("repo", ".bpi", "prompts", "dupe.md"),
+		winnerPath: path("repo", ".notagent-lite", "prompts", "dupe.md"),
 	});
 });
 
 test("An untrusted project contributes context while configured project resources stay gated", async () => {
-	await file("repo/.bpi/prompts/project.md", "Project");
+	await file("repo/.notagent-lite/prompts/project.md", "Project");
 	await file("repo/.pi/prompts/legacy.md", "Legacy");
 	await file("repo/.pi/skills/legacy/SKILL.md", skill("legacy", "Legacy"));
-	await file("repo/.bpi/local/SKILL.md", skill("project-extra", "Project extra"));
+	await file("repo/.notagent-lite/local/SKILL.md", skill("project-extra", "Project extra"));
 	await file("agent/custom/global.md", "Global settings");
 	await file("repo/explicit.md", "Explicit");
 	const context = await file("repo/CLAUDE.md", "Untrusted local instructions");
@@ -167,8 +167,8 @@ test("Extension paths resolve from the cwd, carry author metadata, and can be re
 });
 
 test("Default-resource switches still allow explicitly supplied files and a failed reload leaves the snapshot usable", async () => {
-	await file("repo/.bpi/prompts/default.md", "Default");
-	await file("repo/.bpi/skills/default/SKILL.md", skill("default", "Default"));
+	await file("repo/.notagent-lite/prompts/default.md", "Default");
+	await file("repo/.notagent-lite/skills/default/SKILL.md", skill("default", "Default"));
 	await file("repo/extra.md", "Extra");
 	await file("repo/manual/SKILL.md", skill("manual", "Manual"));
 	const getGlobalSettings = vi.fn(() => ({}));
@@ -198,8 +198,8 @@ test("Default-resource switches still allow explicitly supplied files and a fail
 
 test("System prompt overrides and append files respect trust and preserve source paths", async () => {
 	const global = await file("agent/SYSTEM.md", "\uFEFFGlobal");
-	const project = await file("repo/.bpi/SYSTEM.md", "Project");
-	const append = await file("repo/.bpi/APPEND_SYSTEM.md", "Project addendum");
+	const project = await file("repo/.notagent-lite/SYSTEM.md", "Project");
+	const append = await file("repo/.notagent-lite/APPEND_SYSTEM.md", "Project addendum");
 	const options = { agentDir: path("agent"), cwd: path("repo"), homeDir: path("home") };
 	const loader = new ResourceLoader(options);
 	await loader.reload();
@@ -215,7 +215,7 @@ test("System prompt overrides and append files respect trust and preserve source
 	const explicit = new ResourceLoader({
 		...options,
 		systemPrompt: "Literal\nprompt",
-		appendSystemPrompt: [".bpi/APPEND_SYSTEM.md", "Another instruction"],
+		appendSystemPrompt: [".notagent-lite/APPEND_SYSTEM.md", "Another instruction"],
 		systemPromptOverride: (base) => base?.toUpperCase(),
 	});
 	await explicit.reload();

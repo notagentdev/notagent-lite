@@ -12,7 +12,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — Run either streaming loop wrapper with an asynchronous `prepareRequest` that rejects after an auth lookup, or a custom stream function that rejects before producing an event stream. The underlying runner rejects, and the wrappers only attach a fulfillment handler. The detached promise rejects, and a consumer waiting for a terminal event or `result()` never gets one if the process stays alive. The stateful `Agent` has its own catch, so this failure concerns the lower-level public streaming entry points.
 
-**Better-pi** should settle the iterator and result on every producer exit, with a typed terminal failure for rejected request preparation.
+**Notagent-lite** should settle the iterator and result on every producer exit, with a typed terminal failure for rejected request preparation.
 
 ### CORE-02 — Abort during tools still advances the scheduler · major
 
@@ -20,7 +20,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — While a tool is running, queue a steering message and abort. The tool can return an error or cancellation result, and the batch is still nonterminal unless every result sets `terminate`. The assistant response that requested it already finished with a non-abort stop reason. The loop then polls steering, commits the new user message, and invokes the next request with an already-aborted signal. A provider that honors the signal may prevent network traffic, but steering has already left the queue and gone into history.
 
-**Better-pi** should finalize outstanding tool calls on abort and check cancellation before claiming input, committing it, or dispatching another request.
+**Notagent-lite** should finalize outstanding tool calls on abort and check cancellation before claiming input, committing it, or dispatching another request.
 
 ### CORE-03 — Clearing the queue can return input that will still be sent · major
 
@@ -28,7 +28,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — The loop drains a steering message after a tool turn, then waits in next-turn preparation, for example during compaction. The session still lists the message as pending until `message_start`. Calling `clearQueue()` during that wait returns its text for restoration and clears both visible and underlying queues. The loop still holds the original message locally and commits it when preparation resumes. The caller can restore input that the agent goes on to use.
 
-**Better-pi** should manage queued, reserved, committed, and cancelled input in one scheduler so clearing a reservation and acknowledging delivery are mutually exclusive.
+**Notagent-lite** should manage queued, reserved, committed, and cancelled input in one scheduler so clearing a reservation and acknowledging delivery are mutually exclusive.
 
 ### CORE-04 — Queue notifications can create invisible work · major
 
@@ -36,7 +36,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — A synchronous queue-update listener clears the queue in response to a newly queued message. The session has already added the text to its preview but has yet to enqueue the actual message. The clear succeeds and reports an empty queue, after which the original enqueue resumes and adds the message to the agent queue without another update. More generally, the two queues are reconciled by user-message text, so a direct user message with the same text as pending input can remove that input from the preview before the actual queue item is delivered.
 
-**Better-pi** should publish queue notifications after committing the queue mutation and derive previews from message IDs and delivery state.
+**Notagent-lite** should publish queue notifications after committing the queue mutation and derive previews from message IDs and delivery state.
 
 ### CORE-05 — Abort during prompt preflight can return before the prompt starts · major
 
@@ -44,7 +44,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — A prompt is awaiting an input extension or auth check. The preflight counter is positive, but the session run is still inactive. Calling `abort()` sees no active run to flag, and `waitForIdle()` returns because its predicate ignores preflight. After the check completes, the original call starts a run and resets the abort flag. The same gap lets a lifecycle operation proceed while an outgoing session still has an accepted prompt in preflight.
 
-**Better-pi** should assign each accepted prompt a cancellation token and count it as active from preflight through settlement.
+**Notagent-lite** should assign each accepted prompt a cancellation token and count it as active from preflight through settlement.
 
 ### CORE-06 — A session observer can make a message visible and then prevent its commit · major
 
@@ -52,7 +52,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — A synchronous session subscriber throws on the first user `message_end`. The agent reducer has already pushed the prompt, and session observers earlier in the list may have seen it. Session persistence occurs after listener dispatch, so the prompt never enters the store. The agent then synthesizes a terminal error. The in-memory transcript and the canonical request projection disagree about whether the initiating message exists.
 
-**Better-pi** should commit finalized messages before publishing their observations and isolate observer exceptions from run and persistence control flow.
+**Notagent-lite** should commit finalized messages before publishing their observations and isolate observer exceptions from run and persistence control flow.
 
 ### CORE-07 — Awaiting idle inside a terminal event listener deadlocks · major
 
@@ -60,7 +60,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — An async `Agent.subscribe` listener waits for `agent.waitForIdle()` when it receives `agent_end`, for example to schedule the next prompt. The run awaits the listener, the idle promise is resolved by `finishRun()`, and `finishRun()` runs only when the executor returns. No participant can finish.
 
-**Better-pi** should expose a post-settlement notification served outside the run's awaited control hooks.
+**Notagent-lite** should expose a post-settlement notification served outside the run's awaited control hooks.
 
 ### CORE-08 — A rejected progress callback can strand the tool batch · major
 
@@ -68,7 +68,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — A tool calls `onUpdate`, an awaited listener rejects, and the tool then returns successfully. The first `Promise.all(updateEvents)` rejects and the catch awaits the same rejected promises again. The tool call never reaches result emission. In a parallel batch, the outer `Promise.all` also rejects without waiting for peers to settle, so other tool work can still be running as the agent emits a terminal failure and clears pending calls. The successful tool's return value is lost from the recorded batch.
 
-**Better-pi** should handle progress delivery separately from tool outcomes and join every started tool before settling a batch.
+**Notagent-lite** should handle progress delivery separately from tool outcomes and join every started tool before settling a batch.
 
 ### CORE-09 — A cancelled retry is reported as successful · major
 
@@ -76,7 +76,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — A transient error schedules a retry. After the retry starts a provider request, the user aborts and the provider returns an assistant message with `stopReason: "aborted"`. The retry-success test accepts `aborted`, emits `auto_retry_end` with `success: true`, and zeroes the counter. Run cleanup then has no remaining retry to report as cancelled.
 
-**Better-pi** should derive retry events from explicit attempt outcomes and count cancellation separately from success.
+**Notagent-lite** should derive retry events from explicit attempt outcomes and count cancellation separately from success.
 
 ## Context, compaction, and branch replay
 
@@ -86,7 +86,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — An extension omits a completed assistant message that issued a tool call, or replaces its content with plain text. The store validates the edited entry in isolation, and replay leaves the corresponding tool-result entry intact. The shared provider transform synthesizes missing results for surviving calls but passes through existing results with no surviving call. The Responses adapter then emits a `function_call_output` for an absent call ID. Recovery has its own explicit pairing logic, which ordinary edits bypass.
 
-**Better-pi** should apply edits to validated tool exchanges and reject any projected request that contains unmatched results.
+**Notagent-lite** should apply edits to validated tool exchanges and reject any projected request that contains unmatched results.
 
 ### CORE-11 — An invalid compaction anchor silently discards the retained tail · major
 
@@ -94,7 +94,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — An extension returns a compaction result whose `firstKeptEntryId` is mistyped or comes from a sibling branch. The store appends it without establishing that the anchor is an eligible ancestor. Replay never toggles `foundFirstKept` and silently drops every pre-checkpoint entry, producing the same retained range as a deliberate retain-none checkpoint. The raw transcript still holds the missing messages.
 
-**Better-pi** should validate checkpoint ancestry and cut boundaries before append, and represent intentional retain-none explicitly.
+**Notagent-lite** should validate checkpoint ancestry and cut boundaries before append, and represent intentional retain-none explicitly.
 
 ### CORE-12 — Legacy checkpoints can erase still-retained system state · major
 
@@ -102,7 +102,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — Open a supported legacy checkpoint without `systemMessage`, with a system message in the retained range. Replay drops that retained system message unconditionally, even though the checkpoint supplies only the summary. For example, an old system message's opaque `content` disappears from the reconstructed context, and the ordinary prompt update rebuilds structured sections rather than restoring that historical content.
 
-**Better-pi** should reconstruct a missing system checkpoint from the old branch prefix during compatibility replay or migration.
+**Notagent-lite** should reconstruct a missing system checkpoint from the old branch prefix during compatibility replay or migration.
 
 ### CORE-13 — Physical-model compaction checks miss input added before dispatch · major
 
@@ -110,7 +110,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — Start just below the threshold on a physical model, then submit a user prompt large enough to cross it while older turns could still be compacted. The fresh-run check uses the last assistant and the preceding projection, before the new message is appended. The same gap exists for a large steering message appended after next-turn preparation. The final request hook builds the complete projection but returns immediately for physical models. The request is dispatched without a compaction check for the newly added input. If the provider rejects it for overflow, recovery starts only after that failed request.
 
-**Better-pi** should budget the finalized request, including newly admitted input and current prompt and tool declarations, before every dispatch.
+**Notagent-lite** should budget the finalized request, including newly admitted input and current prompt and tool declarations, before every dispatch.
 
 ### CORE-14 — A repeated summary can report the wrong checkpoint · minor
 
@@ -118,7 +118,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — An extension returns the same summary text on two compactions while advancing the kept boundary on the second. The store gives each checkpoint a distinct ID. Both compaction paths discard that ID and locate the first matching summary text in append order. The second `session_compact` event carries the first checkpoint's ID, boundary, and usage.
 
-**Better-pi** should build committed-entry events from the entry or ID returned by the append.
+**Notagent-lite** should build committed-entry events from the entry or ID returned by the append.
 
 ### CORE-15 — Branch summaries omit all tool evidence · major
 
@@ -126,7 +126,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — On a branch, a tool returns the only copy of a test failure or inspection result. Navigate away with summarization before the assistant repeats that result in its own text. Branch preparation skips every tool result before budgeting and serialization. The summary request includes the command or tool arguments but never sees its output. Nested file operations carried solely by a tool result are omitted from file tracking as well.
 
-**Better-pi** should include bounded, ID-linked result evidence and extract nested file operations before trimming summary inputs.
+**Notagent-lite** should include bounded, ID-linked result evidence and extract nested file operations before trimming summary inputs.
 
 ### CORE-16 — Zero or negative branch budget disables the limit · major
 
@@ -134,7 +134,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — Choose an 8,192-token model and leave branch-summary reserve at 16,384, or set the reserve exactly equal to the window. The computed history budget is negative or zero. Preparation only enforces positive budgets and adds the entire branch, including text that can exceed the model's whole context window. That input is serialized and submitted to the summarizer.
 
-**Better-pi** should distinguish an explicitly unbounded internal mode from zero available budget and size the serialized request against the selected model.
+**Notagent-lite** should distinguish an explicitly unbounded internal mode from zero available budget and size the serialized request against the selected model.
 
 ### CORE-17 — Cancelling tree navigation can still move the leaf · major
 
@@ -142,7 +142,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — A `session_before_tree` handler awaits work and ignores its abort signal. The user aborts during that wait. If navigation was requested without a summary, or the handler supplies one, the default summarizer's aborted-result path is skipped. Navigation commits the new leaf or branch summary after the handler resolves, then returns `cancelled: false`.
 
-**Better-pi** should check the operation's own abort signal and branch version immediately before committing navigation.
+**Notagent-lite** should check the operation's own abort signal and branch version immediately before committing navigation.
 
 ## Persistence and replacement
 
@@ -152,7 +152,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — An imported JSONL session has a valid header and a final entry whose parent points to itself, or two entries whose parents point to each other. Loading accepts the objects and indexes the IDs. Building the active path walks the cycle indefinitely and keeps pushing entries, blocking the process and growing memory.
 
-**Better-pi** should validate parent chains during import and bound every traversal with cycle detection.
+**Notagent-lite** should validate parent chains during import and bound every traversal with cycle detection.
 
 ### CORE-19 — A torn first write wedges later saves · major
 
@@ -160,7 +160,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — The first prompt flush creates the session file with `wx`, writes the header, and fails partway through the remaining records, for example when the disk fills. The append rolls back memory and leaves `flushed` false, while the partial file remains. Once storage is available again, the same manager's next qualifying append uses `wx` on that existing path and fails with `EEXIST`. A valid prefix on disk can also diverge from the manager's rolled-back state.
 
-**Better-pi** should publish the initial journal atomically and make append failure recovery reconcile any partial on-disk record before retrying.
+**Notagent-lite** should publish the initial journal atomically and make append failure recovery reconcile any partial on-disk record before retrying.
 
 ### CORE-20 — Opening an old session can truncate its only copy during migration · critical
 
@@ -168,7 +168,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — Open a persisted v1 or v2 session. Migration triggers a rewrite using `openSync(path, "w")`, which truncates the original before serializing the migrated entries one by one. If the process stops or a write fails midway, the previously valid file is replaced by an empty file or a prefix. Later entries and whole branches can be lost by opening the session.
 
-**Better-pi** should write and validate a replacement file before an atomic swap, keeping the original recoverable until the swap succeeds.
+**Notagent-lite** should write and validate a replacement file before an atomic swap, keeping the original recoverable until the swap succeeds.
 
 ### CORE-21 — Resuming the active file can fork from a stale snapshot · major
 
@@ -176,7 +176,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — Call `switchSession()` with the active session file while a persisted response is streaming. The incoming manager opens the file before teardown aborts and awaits the outgoing run. The outgoing session then appends its final assistant message and any tool results to that same file. The replacement runtime uses the snapshot loaded before those appends. Its next prompt attaches to the stale leaf as a sibling of the just-settled work.
 
-**Better-pi** should handle same-file resume as a no-op or reopen only after fencing and settling the outgoing writer.
+**Notagent-lite** should handle same-file resume as a no-op or reopen only after fencing and settling the outgoing writer.
 
 ### CORE-22 — Replacement failure leaves the runtime pointing at a disposed session · major
 
@@ -184,7 +184,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — Resume a valid file, but the asynchronous runtime factory rejects during initialization. The outgoing session has already been disposed, its extension contexts invalidated, and its event subscriptions removed. The runtime only assigns the replacement after the factory resolves. On failure its public session getter still leads to the disposed instance, with no rollback or rebind.
 
-**Better-pi** should stage replacement before invalidating the outgoing session and make the handoff either commit a ready runtime or leave the old one usable.
+**Notagent-lite** should stage replacement before invalidating the outgoing session and make the handoff either commit a ready runtime or leave the old one usable.
 
 ### CORE-23 — Failed summarization attempts disappear from usage totals · major
 
@@ -192,7 +192,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — A summary request returns a transient error with nonzero usage, then the retry succeeds. The retry helper returns only the successful response and the callbacks emit status without recording usage. The summary stores only the returned usage. A split-turn compaction also loses a successful history request's usage if the subsequent turn-prefix summary fails before the checkpoint is saved. Session totals omit those calls even when the provider reports consumption.
 
-**Better-pi** should write a usage record for each provider attempt with reported usage, independent of whether its output becomes a checkpoint.
+**Notagent-lite** should write a usage record for each provider attempt with reported usage, independent of whether its output becomes a checkpoint.
 
 ## Recurring costs and API boundaries
 
@@ -202,7 +202,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — A long branched session keeps a small context after compaction. Every request still filters the complete file-entry array, including inactive branches, then traverses the raw active ancestry twice to recover settings and the kept range. A physical-model continuation normally projects once during next-turn preparation and again at request preparation. With a growing uncompacted active path and a request per appended turn, repeated local traversal alone grows quadratically across the session.
 
-**Better-pi** should maintain an indexed, versioned active projection with cached branch settings and incremental invalidation for edits, checkpoints, and leaf changes.
+**Notagent-lite** should maintain an indexed, versioned active projection with cached branch settings and incremental invalidation for edits, checkpoints, and leaf changes.
 
 ### CORE-25 — Observers sit on the stream's per-delta path · major
 
@@ -210,7 +210,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — Attach an extension that spends 10 ms processing each `message_update` and stream 1,000 deltas. The event loop awaits the extension once per delta before consuming the next event, creating roughly 10 seconds of serial observer work. A producer that continues pushing events queues them while the consumer lags. Tool progress also retains one promise per accepted update through the tool's completion, even when updates have already settled. See `agent/src/agent-loop.ts:824–851`.
 
-**Better-pi** should coalesce display updates, bound progress buffers, and reserve awaited hooks for decisions that change execution.
+**Notagent-lite** should coalesce display updates, bound progress buffers, and reserve awaited hooks for decisions that change execution.
 
 ### CORE-26 — Steady-state journal writes block the run on every finalized message · major
 
@@ -218,7 +218,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — A parallel tool batch returns many large outputs, or a prompt includes large image blocks. Result messages are emitted individually. Each finalized persisted message is stringified and appended synchronously in the event handler, so event-loop latency and result-batch completion include all the serialization and disk waits. This is per finalized entry, rather than per streamed delta.
 
-**Better-pi** should use an ordered single-writer journal with bounded batches and an explicit commit acknowledgement before dependent work proceeds.
+**Notagent-lite** should use an ordered single-writer journal with bounded batches and an explicit commit acknowledgement before dependent work proceeds.
 
 ### CORE-27 — Repeated queue drains copy the entire remaining backlog · minor
 
@@ -226,7 +226,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — Queue a large batch of follow-ups in one-at-a-time mode. Each drain slices off the first item by copying every remaining item. The session simultaneously splices its text list and publishes a fresh copy of both queue previews. Delivering the backlog performs quadratic queue bookkeeping even with constant-size prompts and replies.
 
-**Better-pi** should use a head-index FIFO and publish backlog deltas or bounded snapshots keyed by stable IDs.
+**Notagent-lite** should use a head-index FIFO and publish backlog deltas or bounded snapshots keyed by stable IDs.
 
 ### CORE-28 — The session wrapper overwrites documented next-turn overrides · major
 
@@ -234,7 +234,7 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — An SDK caller supplies a next-turn hook that returns a different model and thinking level for the second request. The raw agent honors those fields. In an `AgentSession`, the wrapper calls the hook and then replaces both fields with live agent state. The later request wrapper also supplies the live state and reconstructs context from the store, discarding transient message-array changes returned only through the earlier hook unless they were separately persisted or reapplied. Behavior depends on hook placement and the enclosing wrapper.
 
-**Better-pi** should expose one ordered request planner with explicit precedence for persisted transcript data, per-request overlays, and run configuration.
+**Notagent-lite** should expose one ordered request planner with explicit precedence for persisted transcript data, per-request overlays, and run configuration.
 
 ### CORE-29 — Store and event readers can mutate committed transcript objects · major
 
@@ -242,14 +242,14 @@ The largest design risks are split ownership of queue and transcript state, canc
 
 **Scenario** — SDK code calls `getEntry()` and changes the content of an already appended user message. The returned entry is the indexed object and the store retains the original message by reference. Future projections and the live agent can see the changed content, while reopening the file yields the old content. Event delivery also exposes the same finalized object, and extension interception explicitly mutates it in place before persistence to keep the copies synchronized.
 
-**Better-pi** should store immutable finalized records and require an explicit edit to change any later projection.
+**Notagent-lite** should store immutable finalized records and require an explicit edit to change any later projection.
 
 ## Unverified suspicions
 
 - Virtual routing can evaluate compaction against the routed model's window while reading settings for the selected virtual model and resolving a model again for the summary. The effect depends on router and configuration contracts. This audit did not establish that a specific supported route violates those contracts. See `coding-agent/src/core/agent-session.ts:609–626,832–838,876–907,3267–3281`.
 - A wide tool schema or image-heavy turn can make the character heuristic diverge substantially from provider tokenization. The direction and magnitude depend on the adapter, so no universal error bound is claimed. See `coding-agent/src/core/compaction/compaction.ts:276–345`.
 
-## Design rules for better-pi
+## Design rules for notagent-lite
 
 - Give each run one owner for state transitions, including preflight, retry backoff, cancellation, and settlement.
 - Give queued inputs stable IDs and explicit reservation, cancellation, and commit semantics.

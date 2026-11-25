@@ -23,7 +23,7 @@ afterEach(async () => {
 });
 
 export async function temporaryDirectory() {
-	const cwd = await mkdtemp(join(tmpdir(), "bpi-rpc-"));
+	const cwd = await mkdtemp(join(tmpdir(), "nal-rpc-"));
 	cleanup.push(() => rm(cwd, { recursive: true, force: true }));
 	return cwd;
 }

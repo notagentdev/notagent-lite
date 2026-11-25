@@ -3,7 +3,7 @@ import {
 	type AutocompleteProvider,
 	type AutocompleteSuggestions,
 	fuzzyFilter,
-} from "@better-pi/tui";
+} from "@notagent-lite/tui";
 import { sanitizeLine, sanitizeText } from "../text/sanitize.ts";
 
 type Awaitable<T> = T | Promise<T>;

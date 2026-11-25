@@ -9,7 +9,7 @@ import type { ShellBackend } from "../../src/tools/index.ts";
 export function workspace() {
 	let directory: string;
 	beforeEach(async () => {
-		directory = await mkdtemp(join(tmpdir(), "bpi-hooks-"));
+		directory = await mkdtemp(join(tmpdir(), "nal-hooks-"));
 	});
 	afterEach(async () => {
 		await rm(directory, { recursive: true, force: true });
@@ -26,9 +26,9 @@ export const backend: ShellBackend = {
 	version: process.version,
 	run: (script, options) =>
 		windows
-			? spawnOwned(shell, ["/d", "/c", "%BPI_HOOK_TEST_COMMAND%"], {
+			? spawnOwned(shell, ["/d", "/c", "%NOTAGENT_LITE_HOOK_TEST_COMMAND%"], {
 					...options,
-					env: { ...(options.env ?? process.env), BPI_HOOK_TEST_COMMAND: script },
+					env: { ...(options.env ?? process.env), NOTAGENT_LITE_HOOK_TEST_COMMAND: script },
 				})
 			: spawnOwned(shell, ["-c", script], options),
 };

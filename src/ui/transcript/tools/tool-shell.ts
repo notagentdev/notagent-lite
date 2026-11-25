@@ -1,4 +1,4 @@
-import { Image, imageFallback } from "@better-pi/tui";
+import { Image, imageFallback } from "@notagent-lite/tui";
 import { dotHeading } from "../../primitives/dot.ts";
 import { BODY_COLUMN, toolHeader } from "../../primitives/tool-header.ts";
 import { appendRows, blankRow, indentLines, textRows } from "../../text/layout.ts";

@@ -1,4 +1,4 @@
-import { stripTerminalSequences, type Terminal, visibleWidth } from "@better-pi/tui";
+import { stripTerminalSequences, type Terminal, visibleWidth } from "@notagent-lite/tui";
 import { expect } from "vitest";
 import { createBuiltinTheme } from "../../src/config/theme/load.ts";
 import type { Theme } from "../../src/config/theme/theme.ts";

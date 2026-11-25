@@ -54,7 +54,7 @@ async function interactiveFixture(...args: Parameters<typeof fixture>) {
 
 it("starts interactively without asking, saving or showing a skipped notice for an empty project", async () => {
 	const f = await interactiveFixture();
-	await mkdir(join(f.cwd, ".bpi"));
+	await mkdir(join(f.cwd, ".notagent-lite"));
 	await mkdir(join(f.cwd, ".pi"));
 	const result = f.launch();
 	const ui = await f.ready;
@@ -129,25 +129,25 @@ it("prints the cause when an actual settings write makes interactive cleanup fai
 });
 
 const conventional: readonly { name: string; parts: readonly string[]; directory: boolean; contents?: string }[] = [
-	{ name: "project settings", parts: [".bpi", "settings.json"], directory: false, contents: "{}" },
+	{ name: "project settings", parts: [".notagent-lite", "settings.json"], directory: false, contents: "{}" },
 	{
 		name: "project packages configured in settings",
-		parts: [".bpi", "settings.json"],
+		parts: [".notagent-lite", "settings.json"],
 		directory: false,
 		contents: '{"packages":["./package"]}',
 	},
-	{ name: "project hooks", parts: [".bpi", "hooks.json"], directory: false, contents: "[]" },
-	{ name: "bpi extensions", parts: [".bpi", "extensions"], directory: true },
+	{ name: "project hooks", parts: [".notagent-lite", "hooks.json"], directory: false, contents: "[]" },
+	{ name: "notagent-lite extensions", parts: [".notagent-lite", "extensions"], directory: true },
 	{ name: "pi extensions", parts: [".pi", "extensions"], directory: true },
-	{ name: "bpi skills", parts: [".bpi", "skills"], directory: true },
+	{ name: "notagent-lite skills", parts: [".notagent-lite", "skills"], directory: true },
 	{ name: "pi skills", parts: [".pi", "skills"], directory: true },
-	{ name: "bpi prompt templates", parts: [".bpi", "prompts"], directory: true },
+	{ name: "notagent-lite prompt templates", parts: [".notagent-lite", "prompts"], directory: true },
 	{ name: "pi prompt templates", parts: [".pi", "prompts"], directory: true },
-	{ name: "project themes", parts: [".bpi", "themes"], directory: true },
-	{ name: "the project system prompt", parts: [".bpi", "SYSTEM.md"], directory: false, contents: "Prompt" },
+	{ name: "project themes", parts: [".notagent-lite", "themes"], directory: true },
+	{ name: "the project system prompt", parts: [".notagent-lite", "SYSTEM.md"], directory: false, contents: "Prompt" },
 	{
 		name: "the project append system prompt",
-		parts: [".bpi", "APPEND_SYSTEM.md"],
+		parts: [".notagent-lite", "APPEND_SYSTEM.md"],
 		directory: false,
 		contents: "Append",
 	},
@@ -225,7 +225,7 @@ it("loads the user's own .agents skills without making them a project trust gate
 
 it("initializes once after declining trust, shows the skipped notice and still supports explicit attachments", async () => {
 	const f = await interactiveFixture([fauxAssistantMessage("Attachment received")]);
-	await save(join(f.cwd, ".bpi", "prompts", "gated.md"), "Gated text");
+	await save(join(f.cwd, ".notagent-lite", "prompts", "gated.md"), "Gated text");
 	await save(join(f.cwd, "project-input.txt"), "project attachment");
 	const initialize = vi.spyOn(SessionRuntime.prototype, "initialize");
 	const started = vi.fn();
@@ -261,10 +261,10 @@ it.each(["startup", "reload"] as const)(
 	"loads the trusted project theme before the %s session_start handler",
 	async (reason) => {
 		const f = await interactiveFixture([fauxAssistantMessage("Skill accepted")]);
-		const theme = join(f.cwd, ".bpi", "themes", "trusted.json");
+		const theme = join(f.cwd, ".notagent-lite", "themes", "trusted.json");
 		await save(theme, JSON.stringify({ ...DARK_THEME, name: "trusted-only" }));
 		await save(
-			join(f.cwd, ".bpi", "skills", "fixture-skill", "SKILL.md"),
+			join(f.cwd, ".notagent-lite", "skills", "fixture-skill", "SKILL.md"),
 			"---\nname: fixture-skill\ndescription: Help\n---\n",
 		);
 		if (reason === "reload") await new TrustStore(f.agentDir).setProjectTrust(f.cwd, false);
@@ -311,7 +311,7 @@ it.each(["startup", "reload"] as const)(
 it.each(["always", "never"] as const)("uses global %s without an interactive trust question", async (policy) => {
 	const f = await interactiveFixture();
 	await save(join(f.agentDir, "settings.json"), JSON.stringify({ defaultProjectTrust: policy }));
-	await save(join(f.cwd, ".bpi", "settings.json"), "{}");
+	await save(join(f.cwd, ".notagent-lite", "settings.json"), "{}");
 	const result = f.launch();
 	const ui = await f.ready;
 	try {
@@ -329,7 +329,7 @@ it.each(["always", "never"] as const)("uses global %s without an interactive tru
 it.each(["always", "never", "ask"] as const)("applies %s in print mode without asking or saving", async (policy) => {
 	const f = await fixture([fauxAssistantMessage("done")]);
 	await save(join(f.agentDir, "settings.json"), JSON.stringify({ defaultProjectTrust: policy }));
-	await save(join(f.cwd, ".bpi", "settings.json"), "{}");
+	await save(join(f.cwd, ".notagent-lite", "settings.json"), "{}");
 	const events = vi.fn();
 	const result = f.run([...f.baseArgs, "--offline", "--no-session", "-p", "run"], {
 		extensionFactories: [
@@ -349,7 +349,7 @@ it.each(["always", "never", "ask"] as const)("applies %s in print mode without a
 it("reports throwing trust handlers, skips undecided answers and remembers the first decisive answer", async () => {
 	const f = await fixture([fauxAssistantMessage("done")]);
 	await save(
-		join(f.cwd, ".bpi", "extensions", "project.ts"),
+		join(f.cwd, ".notagent-lite", "extensions", "project.ts"),
 		'export default (pi) => pi.on("project_trust", () => { throw Error("project handler ran"); });',
 	);
 	await save(
@@ -381,7 +381,7 @@ it("reports throwing trust handlers, skips undecided answers and remembers the f
 
 it("offers a terminal dialog to a command-line extension before the built-in trust question", async () => {
 	const f = await interactiveFixture();
-	await save(join(f.cwd, ".bpi", "hooks.json"), "[]");
+	await save(join(f.cwd, ".notagent-lite", "hooks.json"), "[]");
 	const extension = join(f.cwd, "trust.ts");
 	await save(
 		extension,
@@ -421,7 +421,7 @@ it("leaves resources that appear after an undecided startup unloaded when a relo
 	const result = f.launch();
 	const ui = await f.ready;
 	try {
-		await save(join(f.cwd, ".bpi", "prompts", "late.md"), "The late prompt");
+		await save(join(f.cwd, ".notagent-lite", "prompts", "late.md"), "The late prompt");
 		ui.terminal.enter("/reload");
 		await ui.see("Trust project resources");
 		ui.terminal.key("\x1b");
@@ -490,7 +490,7 @@ it("shows when an invocation override still governs a newly saved trust decision
 it("applies invocation and extension decisions ahead of saved trust for package listing", async () => {
 	const f = await fixture();
 	await mkdir(join(f.cwd, "local"));
-	await save(join(f.cwd, ".bpi", "settings.json"), '{"packages":["./local"]}');
+	await save(join(f.cwd, ".notagent-lite", "settings.json"), '{"packages":["./local"]}');
 	await new TrustStore(f.agentDir).setProjectTrust(f.cwd, true);
 	const deny = vi.fn(() => ({ trusted: "no" }) as const);
 	const options = {

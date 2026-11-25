@@ -41,9 +41,9 @@ const system51 = "D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe
 
 test("probes Windows PATH PowerShell first and shares the probe for the session", async () => {
 	const { checked, io, launches } = windowsDiscovery({
-		[pathPwsh]: "bpi-Core:7.6\n",
-		[standardPwsh]: "bpi-Core:7.5\n",
-		[system51]: "bpi-Desktop:5.1\n",
+		[pathPwsh]: "notagent-lite-Core:7.6\n",
+		[standardPwsh]: "notagent-lite-Core:7.5\n",
+		[system51]: "notagent-lite-Desktop:5.1\n",
 	});
 	const resolveShell = createShellResolver({}, "win32", io);
 	const first = resolveShell();
@@ -62,9 +62,9 @@ test("probes Windows PATH PowerShell first and shares the probe for the session"
 
 test("tries standard PowerShell 7 after rejecting a PATH entry with the wrong version", async () => {
 	const { checked, io } = windowsDiscovery({
-		[pathPwsh]: "bpi-Core:6.2\n",
-		[standardPwsh]: "bpi-Core:7.6\n",
-		[system51]: "bpi-Desktop:5.1\n",
+		[pathPwsh]: "notagent-lite-Core:6.2\n",
+		[standardPwsh]: "notagent-lite-Core:7.6\n",
+		[system51]: "notagent-lite-Desktop:5.1\n",
 	});
 	expect(await resolveShellBackend({}, "win32", io)).toMatchObject({ dialect: "pwsh", executable: standardPwsh });
 	expect(checked).toEqual([pathPwsh, standardPwsh]);
@@ -73,7 +73,7 @@ test("tries standard PowerShell 7 after rejecting a PATH entry with the wrong ve
 test("falls back to Windows PowerShell through Sysnative from a 32-bit process", async () => {
 	const native = system51.replace("System32", "Sysnative");
 	const { checked, io } = windowsDiscovery(
-		{ [native]: "bpi-Desktop:5.1\n", [system51]: "bpi-Desktop:5.1\n" },
+		{ [native]: "notagent-lite-Desktop:5.1\n", [system51]: "notagent-lite-Desktop:5.1\n" },
 		{ PROCESSOR_ARCHITEW6432: "AMD64" },
 		"ia32",
 	);
@@ -86,17 +86,20 @@ test("falls back to Windows PowerShell through Sysnative from a 32-bit process",
 });
 
 test("uses System32 directly for a native Windows process and never searches Bash by default", async () => {
-	const { checked, io } = windowsDiscovery({ [system51]: "bpi-Desktop:5.1\n" });
+	const { checked, io } = windowsDiscovery({ [system51]: "notagent-lite-Desktop:5.1\n" });
 	expect(await resolveShellBackend({}, "win32", io)).toMatchObject({ dialect: "powershell", executable: system51 });
 	expect(checked).toEqual([pathPwsh, standardPwsh, system51]);
-	const onlyBash = windowsDiscovery({ "D:\\bin\\bash.exe": "bpi-shell:5.2\n" });
+	const onlyBash = windowsDiscovery({ "D:\\bin\\bash.exe": "notagent-lite-shell:5.2\n" });
 	await expect(resolveShellBackend({}, "win32", onlyBash.io)).rejects.toThrow("Could not resolve shell PowerShell");
 	expect(onlyBash.checked).not.toContain("D:\\bin\\bash.exe");
 });
 
 test("honors an explicit path and does not fall through to a different executable", async () => {
 	const custom = "D:\\Shells\\custom.exe";
-	const { checked, io } = windowsDiscovery({ [custom]: "bpi-Core:7.6\n", [pathPwsh]: "bpi-Core:7.5\n" });
+	const { checked, io } = windowsDiscovery({
+		[custom]: "notagent-lite-Core:7.6\n",
+		[pathPwsh]: "notagent-lite-Core:7.5\n",
+	});
 	expect(await resolveShellBackend({ shell: "pwsh", shellPath: custom }, "win32", io)).toMatchObject({
 		dialect: "pwsh",
 		executable: custom,
@@ -111,8 +114,8 @@ test("discovers the Git for Windows installation on PATH for explicit Bash", asy
 	const gitBash = "E:\\Tools\\Git\\bin\\bash.exe";
 	const { io, launches } = windowsDiscovery({
 		[git]: "E:/Tools/Git/usr/bin/sh.exe\n",
-		[gitBash]: "bpi-shell:5.2.15\n",
-		[pathPwsh]: "bpi-Core:7.6\n",
+		[gitBash]: "notagent-lite-shell:5.2.15\n",
+		[pathPwsh]: "notagent-lite-Core:7.6\n",
 	});
 	expect(await resolveShellBackend({ shell: "bash" }, "win32", io)).toMatchObject({
 		dialect: "bash",
@@ -127,7 +130,7 @@ test("discovers the Git for Windows installation on PATH for explicit Bash", asy
 
 test("probes and runs the legacy WSL Bash launcher with the script on stdin", async () => {
 	const executable = win32.join("D:\\Windows", "System32", "bash.exe");
-	const { io, launches } = windowsDiscovery({ [executable]: "bpi-shell:5.2.9\n" });
+	const { io, launches } = windowsDiscovery({ [executable]: "notagent-lite-shell:5.2.9\n" });
 	const backend = await resolveShellBackend({ shellPath: executable }, "win32", io);
 	const child = backend.run("printf ok", { cwd: io.cwd });
 	await captureOwned(child, 100);
@@ -162,7 +165,7 @@ posixOnly("substitutes /bin/bash for the injected WSL launcher").test(
 
 posixOnly("uses POSIX shell syntax, cat, and pwd -P").suite("Local POSIX shell", () => {
 	test("runs in the requested directory, accepts stdin and applies the prefix without a startup file", async () => {
-		const directory = await mkdtemp(join(tmpdir(), "bpi-bash-test-"));
+		const directory = await mkdtemp(join(tmpdir(), "nal-bash-test-"));
 		const startup = join(directory, "startup");
 		try {
 			await writeFile(startup, "echo unwanted >&2");
@@ -177,7 +180,7 @@ posixOnly("uses POSIX shell syntax, cat, and pwd -P").suite("Local POSIX shell",
 				1024,
 			);
 			expect(result).toMatchObject({ stderr: "", outcome: { kind: "exited", code: 0 } });
-			expect(result.stdout).toMatch(/^hello 世界\n.*bpi-bash-test-/);
+			expect(result.stdout).toMatch(/^hello 世界\n.*nal-bash-test-/);
 		} finally {
 			await rm(directory, { recursive: true, force: true });
 		}

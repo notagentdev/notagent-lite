@@ -1,4 +1,4 @@
-import { type Component, type Focusable, fuzzyFilter } from "@better-pi/tui";
+import { type Component, type Focusable, fuzzyFilter } from "@notagent-lite/tui";
 import { blankRow, textRows } from "../text/layout.ts";
 import { sanitizeLine } from "../text/sanitize.ts";
 import { type DialogContext, framedRows, hintRows, keyHint, rawKeyHint, titleRows } from "./dialog-kit.ts";

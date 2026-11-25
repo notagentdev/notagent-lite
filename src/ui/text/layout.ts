@@ -1,4 +1,4 @@
-import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@better-pi/tui";
+import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@notagent-lite/tui";
 
 /** A row of `width` spaces. */
 export function blankRow(width: number): string {

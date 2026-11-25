@@ -1,4 +1,4 @@
-import { truncateToWidth } from "@better-pi/tui";
+import { truncateToWidth } from "@notagent-lite/tui";
 import type { WorkingIndicatorOptions } from "../../extensions/index.ts";
 import {
 	type AnimationDemand,

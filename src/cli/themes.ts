@@ -1,6 +1,6 @@
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { getCapabilities, getTerminalColorMode } from "@better-pi/tui";
+import { getCapabilities, getTerminalColorMode } from "@notagent-lite/tui";
 import type { SettingsManagerContract } from "../config/index.ts";
 import { loadThemeFile, type Theme } from "../ui/index.ts";
 

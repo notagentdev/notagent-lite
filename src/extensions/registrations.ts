@@ -1,4 +1,4 @@
-import type { KeyId } from "@better-pi/tui";
+import type { KeyId } from "@notagent-lite/tui";
 import type { ResourceDiagnostic } from "../resources/index.ts";
 import type { KeybindingsConfig } from "../ui/index.ts";
 import type { Extension, ExtensionShortcut, RegisteredCommand, ResolvedCommand } from "./types.ts";

@@ -9,18 +9,6 @@
  */
 
 import type {
-	AutocompleteItem,
-	AutocompleteProvider,
-	Component,
-	EditorComponent,
-	EditorTheme,
-	KeyId,
-	OverlayHandle,
-	OverlayOptions,
-	ProgramStatus,
-	TUI,
-} from "@better-pi/tui";
-import type {
 	AgentMessage,
 	AgentTool,
 	AgentToolCallOutcome,
@@ -56,6 +44,18 @@ import type {
 	TranscriptContext,
 	Usage,
 } from "@earendil-works/pi-ai";
+import type {
+	AutocompleteItem,
+	AutocompleteProvider,
+	Component,
+	EditorComponent,
+	EditorTheme,
+	KeyId,
+	OverlayHandle,
+	OverlayOptions,
+	ProgramStatus,
+	TUI,
+} from "@notagent-lite/tui";
 import type { Static, TSchema } from "typebox";
 import type { CompactionPreparation, CompactionResult } from "../compaction/index.ts";
 import type { ProjectTrustEvent, ProjectTrustHandler, Settings, SourceInfo } from "../config/index.ts";

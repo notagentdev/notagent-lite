@@ -1,6 +1,6 @@
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Text } from "@better-pi/tui";
+import { Text } from "@notagent-lite/tui";
 import type { SourceInfo } from "../config/index.ts";
 import { calculateContextTokens, type SessionEntry } from "../session/index.ts";
 

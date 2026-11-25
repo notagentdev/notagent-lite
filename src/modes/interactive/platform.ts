@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getNativeClipboard } from "@better-pi/tui";
+import { getNativeClipboard } from "@notagent-lite/tui";
 import type { ExternalEditResult } from "../../ui/index.ts";
 
 export async function runChild(
@@ -48,16 +48,24 @@ export async function editExternally(
 	signal: AbortSignal,
 	handoff: (work: () => Promise<void>) => Promise<void>,
 ): Promise<ExternalEditResult> {
-	const dir = await mkdtemp(join(tmpdir(), "better-pi-editor-"));
+	const dir = await mkdtemp(join(tmpdir(), "notagent-lite-editor-"));
 	try {
 		const file = join(dir, "draft.txt");
 		await writeFile(file, text, { mode: 0o600 });
 		const windows = process.platform === "win32";
 		await handoff(() =>
 			runChild(
-				windows ? `${command} "%BPI_INTERACTIVE_EDITOR_FILE%"` : `${command} "$BPI_INTERACTIVE_EDITOR_FILE"`,
+				windows
+					? `${command} "%NOTAGENT_LITE_INTERACTIVE_EDITOR_FILE%"`
+					: `${command} "$NOTAGENT_LITE_INTERACTIVE_EDITOR_FILE"`,
 				[],
-				{ cwd, shell: true, stdio: "inherit", env: { ...process.env, BPI_INTERACTIVE_EDITOR_FILE: file }, signal },
+				{
+					cwd,
+					shell: true,
+					stdio: "inherit",
+					env: { ...process.env, NOTAGENT_LITE_INTERACTIVE_EDITOR_FILE: file },
+					signal,
+				},
 			),
 		);
 		const edited = await readFile(file, "utf8");

@@ -7,7 +7,7 @@ import {
 	type KeyId,
 	TUI_KEYBINDINGS,
 	KeybindingsManager as TuiKeybindingsManager,
-} from "@better-pi/tui";
+} from "@notagent-lite/tui";
 import { formatKeys } from "./shared/keybinding-hints.ts";
 import type { AppKeybinding, KeybindingsManager } from "./types.ts";
 

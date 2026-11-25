@@ -10,7 +10,7 @@ type ShutdownSignal = keyof typeof exitCodes;
 // Allow the bounded taskkill attempt and session disposal before forcing exit.
 export const WINDOWS_SHUTDOWN_GRACE_MS = 10_000;
 
-const shutdownMessage = "better-pi:shutdown";
+const shutdownMessage = "notagent-lite:shutdown";
 
 function isShutdownSignal(signal: unknown): signal is ShutdownSignal {
 	return typeof signal === "string" && Object.hasOwn(exitCodes, signal);

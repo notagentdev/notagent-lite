@@ -120,7 +120,7 @@ export async function loadHooks(options: LoadHooksOptions): Promise<{
 }> {
 	const { agentDir, cwd, projectTrusted } = options;
 	const sources = [join(agentDir, "hooks.json")];
-	if (projectTrusted) sources.push(join(cwd, ".bpi", "hooks.json"));
+	if (projectTrusted) sources.push(join(cwd, ".notagent-lite", "hooks.json"));
 
 	const hooks: HookDeclaration[] = [];
 	const diagnostics: HookLoadDiagnostic[] = [];

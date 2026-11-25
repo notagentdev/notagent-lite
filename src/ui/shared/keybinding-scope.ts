@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { getKeybindings, KeybindingsManager, setKeybindings, type Terminal } from "@better-pi/tui";
+import { getKeybindings, KeybindingsManager, setKeybindings, type Terminal } from "@notagent-lite/tui";
 
 import type { KeybindingsManager as AppKeybindingsManager } from "../types.ts";
 

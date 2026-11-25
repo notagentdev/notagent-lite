@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { type Color, colorToHex, parseColor, type TerminalColorMode } from "@better-pi/tui";
+import { type Color, colorToHex, parseColor, type TerminalColorMode } from "@notagent-lite/tui";
 import type { ThemeColorValue, ThemeContract } from "../../ui/index.ts";
 import { DARK_THEME, LIGHT_THEME } from "./builtin.ts";
 import { type ResolvedColorValue, Theme, type ThemeOptions } from "./theme.ts";

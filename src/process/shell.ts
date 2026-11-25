@@ -139,13 +139,13 @@ async function discover(settings: ShellSettings, platform: NodeJS.Platform, io: 
 		try {
 			await io.access(executable, windows ? constants.F_OK : constants.X_OK);
 			const wsl = windows && dialect === "bash" && isLegacyWsl(executable, io.env);
-			const script = 'printf "bpi-%s:%s\\n" shell "$BASH_VERSION"';
+			const script = 'printf "notagent-lite-%s:%s\\n" shell "$BASH_VERSION"';
 			const result =
 				dialect !== "bash"
 					? await capture(
 							executable,
 							powerShellArgs(
-								"[Console]::WriteLine(('bpi-{0}:{1}.{2}' -f $PSVersionTable.PSEdition, $PSVersionTable.PSVersion.Major, $PSVersionTable.PSVersion.Minor))",
+								"[Console]::WriteLine(('notagent-lite-{0}:{1}.{2}' -f $PSVersionTable.PSEdition, $PSVersionTable.PSVersion.Major, $PSVersionTable.PSVersion.Minor))",
 							),
 						)
 					: wsl
@@ -154,7 +154,7 @@ async function discover(settings: ShellSettings, platform: NodeJS.Platform, io: 
 			if (result.outcome.kind === "exited" && result.outcome.code === 0 && result.outcome.drained) {
 				const identity = result.stdout.trim();
 				const edition = dialect === "bash" ? "shell" : dialect === "pwsh" ? "Core" : "Desktop";
-				const match = new RegExp(`^bpi-${edition}:(\\d+)\\.(\\d+)(?:[.(-].*)?$`).exec(identity);
+				const match = new RegExp(`^notagent-lite-${edition}:(\\d+)\\.(\\d+)(?:[.(-].*)?$`).exec(identity);
 				if (
 					match &&
 					(dialect !== "pwsh" || Number(match[1]) >= 7) &&
@@ -162,7 +162,7 @@ async function discover(settings: ShellSettings, platform: NodeJS.Platform, io: 
 				) {
 					return createBackend(dialect, executable, `${match[1]}.${match[2]}`, settings.shellCommandPrefix, host);
 				}
-				if (allowSh && identity === "bpi-shell:") {
+				if (allowSh && identity === "notagent-lite-shell:") {
 					return createBackend(dialect, executable, "unknown", settings.shellCommandPrefix, host);
 				}
 			}

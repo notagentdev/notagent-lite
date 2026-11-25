@@ -49,7 +49,7 @@ export class OutputAccumulator {
 		this.structured =
 			options.structuredMaxBytes === undefined ? undefined : new StructuredOutput(options.structuredMaxBytes);
 		this.retainedBytes = this.maxBytes + 4;
-		this.prefix = options.tempFilePrefix ?? "bpi-output";
+		this.prefix = options.tempFilePrefix ?? "notagent-lite-output";
 		this.directory = options.tempDirectory;
 	}
 

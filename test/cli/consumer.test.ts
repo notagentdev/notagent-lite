@@ -39,9 +39,9 @@ it("packs documentation and the renderer and runs an isolated npm consumer under
 			"docs/spec/hooks.md",
 			"packages/tui/PATCHES.md",
 			"packages/tui/LICENSE",
-			"node_modules/@better-pi/tui/PATCHES.md",
-			"node_modules/@better-pi/tui/dist/index.js",
-			"node_modules/@better-pi/tui/dist/index.d.ts",
+			"node_modules/@notagent-lite/tui/PATCHES.md",
+			"node_modules/@notagent-lite/tui/dist/index.js",
+			"node_modules/@notagent-lite/tui/dist/index.d.ts",
 		]),
 	);
 	expect(paths.some((path) => path.startsWith("docs/audit/"))).toBe(true);
@@ -49,7 +49,7 @@ it("packs documentation and the renderer and runs an isolated npm consumer under
 		expect(
 			paths.filter(
 				(path) =>
-					path.startsWith(`node_modules/@better-pi/tui/native/${platform}/prebuilds/`) && path.endsWith(".node"),
+					path.startsWith(`node_modules/@notagent-lite/tui/native/${platform}/prebuilds/`) && path.endsWith(".node"),
 			),
 		).toHaveLength(2);
 	}
@@ -73,16 +73,16 @@ it("packs documentation and the renderer and runs an isolated npm consumer under
 		[
 			"--input-type=module",
 			"-e",
-			'import { VERSION, getDocsPath } from "better-pi"; import { access } from "node:fs/promises"; await access(getDocsPath()); console.log(VERSION);',
+			'import { VERSION, getDocsPath } from "notagent-lite"; import { access } from "node:fs/promises"; await access(getDocsPath()); console.log(VERSION);',
 		],
 		{ cwd: consumer },
 	);
-	const packageDir = join(consumer, "node_modules", "better-pi");
+	const packageDir = join(consumer, "node_modules", "notagent-lite");
 	await access(join(packageDir, "dist", "index.d.ts"));
 	const types = join(consumer, "entry.mts");
 	await writeFile(
 		types,
-		'import { VERSION, type ExtensionAPI } from "better-pi"; export function extension(pi: ExtensionAPI) { pi.on("session_start", () => console.log(VERSION)); }',
+		'import { VERSION, type ExtensionAPI } from "notagent-lite"; export function extension(pi: ExtensionAPI) { pi.on("session_start", () => console.log(VERSION)); }',
 	);
 	await exec(
 		process.execPath,
@@ -98,12 +98,17 @@ it("packs documentation and the renderer and runs an isolated npm consumer under
 		{ cwd: consumer },
 	);
 
-	const cli = join(consumer, "node_modules", ".bin", process.platform === "win32" ? "bpi.cmd" : "bpi");
+	const cli = join(
+		consumer,
+		"node_modules",
+		".bin",
+		process.platform === "win32" ? "notagent-lite.cmd" : "notagent-lite",
+	);
 	const run = (args: string[]) => {
-		const options = { cwd: consumer, env: { ...process.env, BPI_AGENT_DIR: agentDir }, timeout: 10_000 };
+		const options = { cwd: consumer, env: { ...process.env, NOTAGENT_LITE_AGENT_DIR: agentDir }, timeout: 10_000 };
 		const child =
 			process.platform === "win32"
-				? exec("cmd.exe", ["/d", "/s", "/c", "node_modules\\.bin\\bpi.cmd", ...args], options)
+				? exec("cmd.exe", ["/d", "/s", "/c", "node_modules\\.bin\\notagent-lite.cmd", ...args], options)
 				: exec(cli, args, options);
 		child.child.stdin?.end();
 		return child;
@@ -112,7 +117,7 @@ it("packs documentation and the renderer and runs an isolated npm consumer under
 	await writeFile(
 		join(consumer, "consumer-extension.ts"),
 		`
-		import { VERSION } from "better-pi";
+		import { VERSION } from "notagent-lite";
 		import { VERSION as earendil } from "@earendil-works/pi-coding-agent";
 		import { VERSION as mario } from "@mariozechner/pi-coding-agent";
 		import { Text as EarendilText } from "@earendil-works/pi-tui";

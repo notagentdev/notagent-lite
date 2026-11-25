@@ -9,7 +9,7 @@ import { main, resolveMode } from "./main.ts";
 import { isSubcommand } from "./subcommands.ts";
 
 const outputDescriptor = 3;
-const workerMarker = "BPI_INTERNAL_OUTPUT_WORKER";
+const workerMarker = "NOTAGENT_LITE_INTERNAL_OUTPUT_WORKER";
 
 export function openModeOutput(
 	fd: number,

@@ -1,11 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import * as tui from "@better-pi/tui";
 import * as agentCore from "@earendil-works/pi-agent-core";
 import * as models from "@earendil-works/pi-ai/models";
 import * as oauth from "@earendil-works/pi-ai/oauth";
 import * as providers from "@earendil-works/pi-ai/providers/all";
+import * as tui from "@notagent-lite/tui";
 import { createJiti } from "jiti";
 import * as typebox from "typebox";
 import * as compile from "typebox/compile";
@@ -66,7 +66,7 @@ async function createImporter(entryPath: string, cwd: string) {
 		"pi-ai/oauth": oauth,
 		"pi-ai/providers/all": providers,
 	};
-	const virtualModules: Record<string, unknown> = { "better-pi": codingAgent, "@better-pi/tui": tui };
+	const virtualModules: Record<string, unknown> = { "notagent-lite": codingAgent, "@notagent-lite/tui": tui };
 	for (const scope of ["@earendil-works", "@mariozechner"]) {
 		for (const [name, module] of Object.entries(hostModules)) virtualModules[`${scope}/${name}`] = module;
 	}

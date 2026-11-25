@@ -25,7 +25,7 @@ vi.mock(import("node:fs/promises"), async (original) => {
 afterEach(() => filesystem.rename.mockReset());
 
 it("leaves the old file intact when replacement fails after writing and flushing the temporary file", async () => {
-	const dir = await mkdtemp(join(tmpdir(), "bpi-atomic-"));
+	const dir = await mkdtemp(join(tmpdir(), "nal-atomic-"));
 	try {
 		const path = join(dir, "settings.json");
 		await writeFile(path, "original");
@@ -48,7 +48,7 @@ it("leaves the old file intact when replacement fails after writing and flushing
 });
 
 it("publishes an initial file exclusively and preserves the first published content", async () => {
-	const dir = await mkdtemp(join(tmpdir(), "bpi-exclusive-"));
+	const dir = await mkdtemp(join(tmpdir(), "nal-exclusive-"));
 	try {
 		const path = join(dir, "auth.json");
 		await createFileAtomic(path, "first", { mode: 0o600 });
@@ -63,7 +63,7 @@ it("publishes an initial file exclusively and preserves the first published cont
 posixOnly("requires POSIX permission modes from chmod and stat").test(
 	"preserves the existing mode and honours an explicit private mode",
 	async () => {
-		const dir = await mkdtemp(join(tmpdir(), "bpi-atomic-mode-"));
+		const dir = await mkdtemp(join(tmpdir(), "nal-atomic-mode-"));
 		try {
 			const path = join(dir, "note");
 			const { rename } = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
@@ -84,7 +84,7 @@ posixOnly("requires POSIX permission modes from chmod and stat").test(
 );
 
 it("cleans up the temporary file when cancelled after flushing and before rename", async () => {
-	const dir = await mkdtemp(join(tmpdir(), "bpi-atomic-cancel-"));
+	const dir = await mkdtemp(join(tmpdir(), "nal-atomic-cancel-"));
 	try {
 		const path = join(dir, "note");
 		const controller = new AbortController();
@@ -112,7 +112,7 @@ it("cleans up the temporary file when cancelled after flushing and before rename
 });
 
 it("reports success when cancellation arrives after rename commits", async () => {
-	const dir = await mkdtemp(join(tmpdir(), "bpi-atomic-commit-"));
+	const dir = await mkdtemp(join(tmpdir(), "nal-atomic-commit-"));
 	try {
 		const path = join(dir, "note");
 		const controller = new AbortController();
@@ -133,7 +133,7 @@ it("reports success when cancellation arrives after rename commits", async () =>
 });
 
 it("A successful exclusive publication stays committed when temporary-name cleanup fails", async () => {
-	const dir = await mkdtemp(join(tmpdir(), "bpi-exclusive-cleanup-"));
+	const dir = await mkdtemp(join(tmpdir(), "nal-exclusive-cleanup-"));
 	try {
 		const path = join(dir, "auth.json");
 		const cleanupError = new Error("temp cleanup denied");
@@ -146,7 +146,7 @@ it("A successful exclusive publication stays committed when temporary-name clean
 });
 
 it("falls back to exclusive open when the filesystem cannot create hard links", async () => {
-	const dir = await mkdtemp(join(tmpdir(), "bpi-exclusive-fallback-"));
+	const dir = await mkdtemp(join(tmpdir(), "nal-exclusive-fallback-"));
 	try {
 		const path = join(dir, "auth.json");
 		const unsupported = Object.assign(new Error("no hard links"), { code: "ENOTSUP" });
@@ -161,7 +161,7 @@ it("falls back to exclusive open when the filesystem cannot create hard links", 
 });
 
 it("retries transient replacement failures and commits the same temporary file", async () => {
-	const dir = await mkdtemp(join(tmpdir(), "bpi-atomic-retry-"));
+	const dir = await mkdtemp(join(tmpdir(), "nal-atomic-retry-"));
 	try {
 		const path = join(dir, "settings.json");
 		await writeFile(path, "original");
@@ -189,7 +189,7 @@ it("retries transient replacement failures and commits the same temporary file",
 it.each([false, true])(
 	"cleans up after replacement retries are exhausted or cancelled (cancelled: %s)",
 	async (cancel) => {
-		const dir = await mkdtemp(join(tmpdir(), "bpi-atomic-exhausted-"));
+		const dir = await mkdtemp(join(tmpdir(), "nal-atomic-exhausted-"));
 		try {
 			const path = join(dir, "settings.json");
 			await writeFile(path, "original");

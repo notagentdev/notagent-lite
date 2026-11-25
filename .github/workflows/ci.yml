@@ -32,4 +32,4 @@ jobs:
       - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npx vitest run
       - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: npm test --workspace @better-pi/tui
+        run: npm test --workspace @notagent-lite/tui

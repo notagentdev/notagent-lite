@@ -1,4 +1,4 @@
-import { type Component, type Focusable, visibleWidth } from "@better-pi/tui";
+import { type Component, type Focusable, visibleWidth } from "@notagent-lite/tui";
 import type { SessionInfo } from "../../session/index.ts";
 import { blankRow, textRows, truncateLine } from "../text/layout.ts";
 import { shortenHome } from "../text/paths.ts";

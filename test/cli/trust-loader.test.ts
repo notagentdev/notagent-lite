@@ -39,7 +39,7 @@ it("keeps the trust probe in step with the filesystem paths the project loaders 
 	const { baseArgs, cwd, agentDir, run } = await fixture();
 	const ancestorContext = join(cwd, "AGENTS.md");
 	const workDir = join(cwd, "child");
-	const projectDir = join(workDir, ".bpi");
+	const projectDir = join(workDir, ".notagent-lite");
 	await mkdir(workDir);
 	const leafContext = join(workDir, "CLAUDE.md");
 	await mkdir(join(projectDir, "prompts"), { recursive: true });

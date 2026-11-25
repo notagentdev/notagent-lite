@@ -16,7 +16,7 @@ let agent: string;
 let auth: string;
 
 beforeEach(async () => {
-	dir = await mkdtemp(join(tmpdir(), "bpi-auth-"));
+	dir = await mkdtemp(join(tmpdir(), "nal-auth-"));
 	agent = join(dir, "agent");
 	auth = getAgentPaths(agent).auth;
 });
@@ -244,7 +244,7 @@ posixOnly("requires POSIX group and world permission bits").test(
 		try {
 			await expect(new FileCredentialStore(agent).read("fixture")).resolves.toEqual(saved);
 			expect((await stat(auth)).mode & 0o777).toBe(0o600);
-			expect(emit).toHaveBeenCalledWith(expect.stringContaining(auth), { code: "BPI_AUTH_PERMISSIONS" });
+			expect(emit).toHaveBeenCalledWith(expect.stringContaining(auth), { code: "NOTAGENT_LITE_AUTH_PERMISSIONS" });
 		} finally {
 			emit.mockRestore();
 		}
@@ -253,7 +253,7 @@ posixOnly("requires POSIX group and world permission bits").test(
 
 it("Credential helpers receive record-specific environments and report a nonzero exit safely", async () => {
 	const windows = process.platform === "win32";
-	const echo = windows ? "!Write-Output $env:BPI_TEST_TOKEN" : '!printf "%s" "$BPI_TEST_TOKEN"';
+	const echo = windows ? "!Write-Output $env:NOTAGENT_LITE_TEST_TOKEN" : '!printf "%s" "$NOTAGENT_LITE_TEST_TOKEN"';
 	const fail = windows ? "!Write-Output sensitive; exit 2" : "!printf sensitive >&2; exit 2";
 	const store = new FileCredentialStore(agent);
 	for (const [id, key] of [
@@ -261,7 +261,7 @@ it("Credential helpers receive record-specific environments and report a nonzero
 		["second", echo],
 		["failed", fail],
 	] as const) {
-		await store.modify(id, async () => ({ type: "api_key", key, env: { BPI_TEST_TOKEN: id } }));
+		await store.modify(id, async () => ({ type: "api_key", key, env: { NOTAGENT_LITE_TEST_TOKEN: id } }));
 	}
 	expect((await store.read("first"))?.key).toBe("first");
 	expect((await store.read("second"))?.key).toBe("second");

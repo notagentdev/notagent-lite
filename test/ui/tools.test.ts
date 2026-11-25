@@ -1,4 +1,4 @@
-import { Text } from "@better-pi/tui";
+import { Text } from "@notagent-lite/tui";
 import { describe, expect, it } from "vitest";
 import type { BashModeItem, ExploreEntry, ExploreItem } from "../../src/ui/transcript/items.ts";
 import { darkTheme, frame } from "./helpers.ts";

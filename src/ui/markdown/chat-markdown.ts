@@ -1,4 +1,4 @@
-import { type DefaultTextStyle, Markdown, type MarkdownOptions, Marked } from "@better-pi/tui";
+import { type DefaultTextStyle, Markdown, type MarkdownOptions, Marked } from "@notagent-lite/tui";
 import type { Theme } from "../../config/index.ts";
 import { appendRows, blankRow } from "../text/layout.ts";
 import { getMarkdownTheme } from "../theme/component-themes.ts";

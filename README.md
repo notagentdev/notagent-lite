@@ -1,8 +1,8 @@
-# better-pi
+# notagent-lite
 
-A minimal terminal coding agent in TypeScript. The binary is `bpi`.
+A minimal terminal coding agent in TypeScript. The binary is `notagent-lite`.
 
-better-pi is modelled on pi 1.6.0. It uses pi’s provider package and a fork of pi’s differential terminal
+notagent-lite is modelled on pi 1.6.0. It uses pi’s provider package and a fork of pi’s differential terminal
 renderer. It supports a subset of pi’s extension API, documented in `COMPATIBILITY.md`. Context folding,
 hooks and the chat layout follow the notagent specifications in `docs/spec/`. The design references
 pi’s audit findings in `docs/audit/`.
@@ -30,29 +30,29 @@ node dist/cli.js            # interactive
 node dist/cli.js -p "..."   # one-shot, prints the final answer
 ```
 
-From the sources, without a build of the application: `npm run build --workspace @better-pi/tui` once,
+From the sources, without a build of the application: `npm run build --workspace @notagent-lite/tui` once,
 then `node src/cli.ts`. Node 22.19 or newer. `npm pack` builds the CLI, declarations and bundled renderer.
 
 API keys come from the environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, … as in pi-ai) or from
-`bpi auth` / `/login`; they are stored in `~/.bpi/agent/auth.json`.
+`notagent-lite auth` / `/login`; they are stored in `~/.notagent-lite/agent/auth.json`.
 
 ## What it does
 
-- **Tools**: `read`, `write`, `edit`, `bash` (default set) and `grep`, `find`, `ls`, with pi-style tool names and bpi’s file and shell implementations. On Windows the shell tool is `powershell` (PowerShell 7, else Windows
+- **Tools**: `read`, `write`, `edit`, `bash` (default set) and `grep`, `find`, `ls`, with pi-style tool names and notagent-lite’s file and shell implementations. On Windows the shell tool is `powershell` (PowerShell 7, else Windows
   PowerShell 5.1); set `shellPath` in the settings to choose another shell on any platform.
 - **Run modes**: interactive, print (`-p`), JSON event stream (`--mode json`), and a subset of pi’s
   JSON Lines RPC protocol (`--mode rpc`). RPC replies to `export_html` with an unsupported error.
-- **Sessions**: an append-only JSONL tree in pi's format under `~/.bpi/agent/sessions/`; `-c` continues,
+- **Sessions**: an append-only JSONL tree in pi's format under `~/.notagent-lite/agent/sessions/`; `-c` continues,
   `-r` / `/resume` picks one, `/tree` and `/fork` branch.
 - **Context folding**: `context_fold` with a summary covers the oldest unfolded step through the newest
   finished step. A reminder names the range, and the model can fold alongside its next tool calls.
   The original work can be restored. Setting `contextFolding` (default on). See `docs/spec/context-folding.md`.
 - **Compaction** when the context window fills up, as in pi.
-- **Hooks**: shell commands in `~/.bpi/agent/hooks.json` and, for trusted projects, `.bpi/hooks.json`,
+- **Hooks**: shell commands in `~/.notagent-lite/agent/hooks.json` and, for trusted projects, `.notagent-lite/hooks.json`,
   run at lifecycle events; `PreToolUse` and `UserPromptSubmit` can refuse. See `docs/spec/hooks.md`.
-- **Extensions**: the supported pi extension API subset. Extensions are discovered in `~/.bpi/agent/extensions`,
-  `.bpi/extensions` (trusted projects), the corresponding pi directories (`~/.pi/agent/extensions`,
-  `.pi/extensions`), through `-e <path>` and through pi packages (`bpi install npm:…`). What is the same,
+- **Extensions**: the supported pi extension API subset. Extensions are discovered in `~/.notagent-lite/agent/extensions`,
+  `.notagent-lite/extensions` (trusted projects), the corresponding pi directories (`~/.pi/agent/extensions`,
+  `.pi/extensions`), through `-e <path>` and through pi packages (`notagent-lite install npm:…`). What is the same,
   what is adapted and what is absent: `COMPATIBILITY.md`.
 - **Skills and prompt templates** use pi's formats and require trust for project discovery. This
   includes `.agents/skills` in the working directory and its ancestors. The user's `~/.agents/skills`
@@ -73,7 +73,7 @@ The reasons are in `docs/ARCHITECTURE.md`; each decision names the audit finding
 - One owner per run: a prompt can be aborted from the moment it is accepted, queued input has explicit
   states, and every started tool call gets exactly one result.
 - Folding works oldest first and preserves the prompt prefix before the fold. It rejects folds that
-  would leave a larger uncached tail than they save. On Anthropic, bpi pins a cache breakpoint on
+  would leave a larger uncached tail than they save. On Anthropic, notagent-lite pins a cache breakpoint on
   the newest fold summary. The footer shows the cache hit rate (`CHR`).
 - One shell dialect per session for model tools, `!` commands, RPC Bash and hooks. Extension `exec`
   directly spawns an executable with its argument list.
@@ -93,7 +93,7 @@ The reasons are in `docs/ARCHITECTURE.md`; each decision names the audit finding
 Known limits are listed where they apply: `COMPATIBILITY.md` for the extension surface,
 `packages/tui/PATCHES.md` for the renderer fork. On Windows, the tree-kill path requires the shell’s
 root process to be running when it terminates descendants.
-In the `bpi` binary, print, JSON and RPC reserve stdout for mode output. The worker redirects console
+In the `notagent-lite` binary, print, JSON and RPC reserve stdout for mode output. The worker redirects console
 and stream writes, native writes to file descriptor 1, and inherited child stdout to stderr. Embedded
 mode APIs only redirect JavaScript console and stream writes when they acquire an output channel.
 
@@ -114,7 +114,7 @@ npx vitest run test/<module>     # the tests of one module
 npx vitest run                   # everything
 npx tsc --noEmit                 # types
 npx biome check .                # lint and format
-npm test --workspace @better-pi/tui   # the renderer fork's own suite (Node test runner)
+npm test --workspace @notagent-lite/tui   # the renderer fork's own suite (Node test runner)
 ```
 
 ## Licence

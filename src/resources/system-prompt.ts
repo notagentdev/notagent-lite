@@ -50,7 +50,7 @@ export function buildSystemPromptSections(input: SystemPromptOptions): SystemPro
 	const sections: SystemPromptSections = {
 		preamble:
 			options.customPrompt ||
-			"You are a coding assistant running inside better-pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+			"You are a coding assistant running inside notagent-lite, a coding agent harness. Help users inspect files, run commands, and modify code.",
 	};
 
 	if (!options.customPrompt) {

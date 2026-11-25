@@ -1,4 +1,4 @@
-import type { TerminalColors } from "@better-pi/tui";
+import type { TerminalColors } from "@notagent-lite/tui";
 import type { TerminalTheme } from "../types.ts";
 
 /**

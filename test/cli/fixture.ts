@@ -29,7 +29,7 @@ export function capture(delay = 0) {
 }
 
 export async function fixture(responses: FauxResponseStep[] = [], models?: FauxModelDefinition[]) {
-	const cwd = await mkdtemp(join(tmpdir(), "bpi-cli-"));
+	const cwd = await mkdtemp(join(tmpdir(), "nal-cli-"));
 	roots.add(cwd);
 	const agentDir = join(cwd, "agent");
 	const faux = fauxProvider({ provider: "cli-test", models });

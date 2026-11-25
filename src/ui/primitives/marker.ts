@@ -1,4 +1,4 @@
-import { visibleWidth } from "@better-pi/tui";
+import { visibleWidth } from "@notagent-lite/tui";
 import { blankRow, fitLine } from "../text/layout.ts";
 
 /** Column layout of a message marker for a width and output padding. */

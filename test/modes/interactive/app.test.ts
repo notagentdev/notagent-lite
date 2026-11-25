@@ -1,8 +1,8 @@
 import { EventEmitter } from "node:events";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { Text, TuiAltScreen, TuiMainScreen } from "@better-pi/tui";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { Text, TuiAltScreen, TuiMainScreen } from "@notagent-lite/tui";
 import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
 import { defineTool } from "../../../src/extensions/index.ts";
@@ -64,7 +64,7 @@ it("starts in regular mode, sends editor input, reflects model changes and shows
 	const clipboard = vi.fn<(text: string) => Promise<void>>(async () => undefined);
 	const ui = await run(runtime, { copyText: clipboard });
 	expect(ui.app.tui.mode).toBe("regular");
-	expect(ui.screen()).toMatch(/Welcome to better-pi[\s\S]+❯[\s\S]+first-model/);
+	expect(ui.screen()).toMatch(/Welcome to notagent-lite[\s\S]+❯[\s\S]+first-model/);
 	ui.terminal.key("h");
 	ui.terminal.key("i");
 	ui.terminal.key("\r");
@@ -443,7 +443,7 @@ it("stops the renderer and reports a cleanup failure when input draining rejects
 	expect(terminal.output.at(-1)).toBe("show");
 	expect(reportError).toHaveBeenCalledWith(expect.any(AggregateError));
 	expect(write).toHaveBeenCalledWith(
-		"bpi: Interactive mode cleanup failed (Terminal restoration failed (the drain failed))\n",
+		"notagent-lite: Interactive mode cleanup failed (Terminal restoration failed (the drain failed))\n",
 	);
 });
 
@@ -594,7 +594,7 @@ it.each([
 		onStop: () => undefined,
 	});
 	await session.showResumeHint(path, platform);
-	expect(terminal.output.join("")).toContain(`bpi --session ${literal}`);
+	expect(terminal.output.join("")).toContain(`notagent-lite --session ${literal}`);
 });
 
 it("renders pending write and read-only edit previews before tools execute", async () => {

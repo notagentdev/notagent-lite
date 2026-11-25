@@ -1,4 +1,4 @@
-import { type Component, type Focusable, fuzzyFilter } from "@better-pi/tui";
+import { type Component, type Focusable, fuzzyFilter } from "@notagent-lite/tui";
 import { formatTokenCount } from "../text/format.ts";
 import { blankRow, textRows } from "../text/layout.ts";
 import { sanitizeLine } from "../text/sanitize.ts";

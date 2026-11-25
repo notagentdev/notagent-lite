@@ -10,7 +10,7 @@ import {
 	spawnOwned,
 } from "./index.ts";
 
-const SCRIPT_ENV = "BPI_POWERSHELL_SCRIPT";
+const SCRIPT_ENV = "NOTAGENT_LITE_POWERSHELL_SCRIPT";
 
 export function powerShellArgs(bootstrap: string): string[] {
 	return [
@@ -26,7 +26,9 @@ export function powerShellArgs(bootstrap: string): string[] {
 }
 
 function scriptArgs(hasStdin: boolean): string[] {
-	const readStdin = hasStdin ? `$bpiStdin = [IO.File]::ReadAllLines($env:${SCRIPT_ENV} + '.stdin', $utf8)` : "";
+	const readStdin = hasStdin
+		? `$notagentLiteStdin = [IO.File]::ReadAllLines($env:${SCRIPT_ENV} + '.stdin', $utf8)`
+		: "";
 	return powerShellArgs(`
 try {
 	$utf8 = [System.Text.UTF8Encoding]::new($false)
@@ -58,12 +60,12 @@ try {
 					$nameExpression = '$null'
 				}
 				$status += @'
-$bpiCommand = __COMMAND__
-if ($bpiCommand -is [string] -and $bpiCommand) {
-	$bpiCommand = $ExecutionContext.SessionState.InvokeCommand.GetCommand($bpiCommand, [System.Management.Automation.CommandTypes]::All)
+$notagentLiteCommand = __COMMAND__
+if ($notagentLiteCommand -is [string] -and $notagentLiteCommand) {
+	$notagentLiteCommand = $ExecutionContext.SessionState.InvokeCommand.GetCommand($notagentLiteCommand, [System.Management.Automation.CommandTypes]::All)
 }
-if ($bpiCommand -is [System.Management.Automation.AliasInfo]) { $bpiCommand = $bpiCommand.ResolvedCommand }
-if ($bpiCommand -is [System.Management.Automation.ApplicationInfo] -and $LASTEXITCODE -is [int]) { exit $LASTEXITCODE }
+if ($notagentLiteCommand -is [System.Management.Automation.AliasInfo]) { $notagentLiteCommand = $notagentLiteCommand.ResolvedCommand }
+if ($notagentLiteCommand -is [System.Management.Automation.ApplicationInfo] -and $LASTEXITCODE -is [int]) { exit $LASTEXITCODE }
 '@.Replace('__COMMAND__', $nameExpression) + [char]10
 			}
 		}
@@ -79,9 +81,9 @@ if ($bpiCommand -is [System.Management.Automation.ApplicationInfo] -and $LASTEXI
 	} else {
 		$source += [string][char]10 + [char]10 + $status
 	}
-	$bpiUserScript = [scriptblock]::Create($source)
+	$notagentLiteUserScript = [scriptblock]::Create($source)
 	# A one-line invocation keeps Write-Error from pointing at bootstrap lines.
-	& ([scriptblock]::Create('${hasStdin ? "$bpiStdin | " : ""}& $bpiUserScript'))
+	& ([scriptblock]::Create('${hasStdin ? "$notagentLiteStdin | " : ""}& $notagentLiteUserScript'))
 } catch {
 	[Console]::Error.WriteLine($_.ToString())
 	exit 1
@@ -114,7 +116,7 @@ export function runPowerShell(
 	async function run(): Promise<ProcessOutcome> {
 		try {
 			if (signal.aborted) return { kind: "aborted" };
-			directory = await mkdtemp(join(tmpdir(), "bpi-powershell-"));
+			directory = await mkdtemp(join(tmpdir(), "notagent-lite-powershell-"));
 			const scriptPath = join(directory, "command.ps1");
 			const fileOptions = { flag: "wx", mode: 0o600, signal };
 			await writeFile(scriptPath, script, fileOptions);

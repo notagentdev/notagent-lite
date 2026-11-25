@@ -1,4 +1,4 @@
-import { Editor, sliceByColumn, type TUI, visibleWidth } from "@better-pi/tui";
+import { Editor, sliceByColumn, type TUI, visibleWidth } from "@notagent-lite/tui";
 import { withRendererKeybindings } from "../shared/keybinding-scope.ts";
 import type { ChatEditorTheme } from "../theme/component-themes.ts";
 import type {

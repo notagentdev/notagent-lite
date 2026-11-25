@@ -1,5 +1,5 @@
-import type { Terminal, TuiMode } from "@better-pi/tui";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type { Terminal, TuiMode } from "@notagent-lite/tui";
 import type { ProjectTrustContext } from "../../config/index.ts";
 import type { RuntimeEvent } from "../../core/index.ts";
 import type { HookDeclaration, HookLoadDiagnostic } from "../../hooks/index.ts";

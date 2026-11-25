@@ -15,7 +15,7 @@ let directory: string;
 let cwd: string;
 
 beforeEach(async () => {
-	directory = await mkdtemp(join(tmpdir(), "bpi-manager-"));
+	directory = await mkdtemp(join(tmpdir(), "nal-manager-"));
 	cwd = join(directory, "project");
 });
 
@@ -365,7 +365,7 @@ describe("session discovery", () => {
 	});
 
 	it("continues only the originating project in a shared pi directory", async () => {
-		vi.stubEnv("BPI_AGENT_DIR", join(directory, "agent"));
+		vi.stubEnv("NOTAGENT_LITE_AGENT_DIR", join(directory, "agent"));
 		const firstCwd = join(directory, "project-a", "b");
 		const secondCwd = join(directory, "project", "a-b");
 		const sessionDir = getDefaultSessionDir(firstCwd);
@@ -397,7 +397,7 @@ describe("session discovery", () => {
 
 	it("stores sessions in pi-style encoded working directories under the configured agent directory", async () => {
 		const agent = join(directory, "agent");
-		vi.stubEnv("BPI_AGENT_DIR", agent);
+		vi.stubEnv("NOTAGENT_LITE_AGENT_DIR", agent);
 		const session = SessionManager.create(cwd);
 		const encoded = resolve(cwd)
 			.replace(/^[/\\]/, "")

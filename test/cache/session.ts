@@ -37,7 +37,7 @@ export interface SimulatedSessionOptions {
  * API key, read by the real model runtime; pi-ai's own adapter builds and sends every request.
  */
 export async function simulatedSession(options: SimulatedSessionOptions) {
-	const cwd = await mkdtemp(join(tmpdir(), "bpi-cache-"));
+	const cwd = await mkdtemp(join(tmpdir(), "nal-cache-"));
 	const simulator: AnthropicSimulator = await startAnthropicSimulator({ script: options.script, stepMs: STEP_MS });
 	cleanups.push(() => rm(cwd, { recursive: true, force: true }), simulator.close);
 	await Promise.all(Object.entries(options.files).map(([name, content]) => writeFile(join(cwd, name), content)));

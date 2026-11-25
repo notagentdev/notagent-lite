@@ -44,7 +44,7 @@ interface FixtureOptions
 }
 
 export async function fixture(responses: FauxResponseStep[] = [], options: FixtureOptions = {}) {
-	const cwd = await mkdtemp(join(tmpdir(), "bpi-core-"));
+	const cwd = await mkdtemp(join(tmpdir(), "nal-core-"));
 	dirs.push(cwd);
 	const faux = fauxProvider({
 		provider: "runtime-test",

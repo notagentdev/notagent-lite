@@ -9,7 +9,7 @@ let agent: string;
 let project: string;
 
 beforeEach(async () => {
-	dir = await mkdtemp(join(tmpdir(), "bpi-trust-"));
+	dir = await mkdtemp(join(tmpdir(), "nal-trust-"));
 	agent = join(dir, "agent");
 	project = join(dir, "project");
 	await mkdir(project);

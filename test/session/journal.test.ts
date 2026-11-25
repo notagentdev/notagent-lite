@@ -21,7 +21,7 @@ let directory: string;
 let path: string;
 
 beforeEach(async () => {
-	directory = await mkdtemp(join(tmpdir(), "bpi-journal-"));
+	directory = await mkdtemp(join(tmpdir(), "nal-journal-"));
 	path = join(directory, "session.jsonl");
 });
 

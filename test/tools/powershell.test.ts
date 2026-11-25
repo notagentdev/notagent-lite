@@ -97,7 +97,7 @@ suite(available ? "PowerShell on local pwsh" : "PowerShell skipped because pwsh 
 			env: process.env,
 			cwd,
 			spawn(file, args, options) {
-				const path = options.env?.BPI_POWERSHELL_SCRIPT;
+				const path = options.env?.NOTAGENT_LITE_POWERSHELL_SCRIPT;
 				if (path !== undefined) created.push({ path, args });
 				return spawn(file, args, options);
 			},

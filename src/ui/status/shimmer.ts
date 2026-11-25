@@ -1,4 +1,4 @@
-import type { RgbColor } from "@better-pi/tui";
+import type { RgbColor } from "@notagent-lite/tui";
 
 /** One shimmer frame every 32 ms: the step at which the band moves less than one character per frame. */
 export const SHIMMER_FRAME_MS = 32;

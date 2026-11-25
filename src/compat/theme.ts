@@ -1,4 +1,4 @@
-import { CancellableLoader, Container, type Keybinding, Loader, Spacer, Text, type TUI } from "@better-pi/tui";
+import { CancellableLoader, Container, type Keybinding, Loader, Spacer, Text, type TUI } from "@notagent-lite/tui";
 import type { ThemeContract } from "../ui/index.ts";
 import {
 	createKeybindingHints,

@@ -1,13 +1,13 @@
-# better-pi architecture
+# notagent-lite architecture
 
-better-pi (`bpi`) is a minimal terminal coding agent. It is modelled on pi 1.6.0, written from scratch, and
+notagent-lite (`notagent-lite`) is a minimal terminal coding agent. It is modelled on pi 1.6.0, written from scratch, and
 organized around the findings in `docs/audit/`. It uses the following upstream components and contracts.
 
 | Taken over | From | How |
 | --- | --- | --- |
 | Provider layer | pi | npm dependency `@earendil-works/pi-ai` 1.6.0, unchanged |
 | Differential rendering | pi | `packages/tui`, a fork of `@earendil-works/pi-tui` 1.6.0 with the fixes in its `PATCHES.md` |
-| Plugin interface | pi | `src/extensions/types.ts` exposes the supported pi subset and bpi contracts described in `COMPATIBILITY.md` |
+| Plugin interface | pi | `src/extensions/types.ts` exposes the supported pi subset and notagent-lite contracts described in `COMPATIBILITY.md` |
 | Context folding, hook system, chat look | notagent | ported from the specifications in `docs/spec/` |
 
 Message, tool and event types (`AgentMessage`, `AgentTool`, `AgentEvent`, `ThinkingLevel`, …) are imported
@@ -16,10 +16,10 @@ written against. The run loop itself is our own.
 
 ## Names
 
-- Binary `bpi`. Global directory `~/.bpi/agent` (override: `BPI_AGENT_DIR`). Project directory `.bpi/`.
-- `CONFIG_DIR_NAME` is `.bpi`. Environment variables use the prefix `BPI_`.
+- Binary `notagent-lite`. Global directory `~/.notagent-lite/agent` (override: `NOTAGENT_LITE_AGENT_DIR`). Project directory `.notagent-lite/`.
+- `CONFIG_DIR_NAME` is `.notagent-lite`. Environment variables use the prefix `NOTAGENT_LITE_`.
 - For compatibility, extensions, skills and prompt templates are also discovered in pi's directories
-  (`~/.pi/agent/…`, `.pi/…`); better-pi never writes there.
+  (`~/.pi/agent/…`, `.pi/…`); notagent-lite never writes there.
 
 ## Modules
 
@@ -143,7 +143,7 @@ deadline. stdout and stderr are decoded independently; output is spooled with ba
 
 ### D6 — Machine output is a reserved channel (MODE-01…-08)
 
-In the `bpi` binary, print, JSON and RPC reserve stdout for mode output. The worker routes native
+In the `notagent-lite` binary, print, JSON and RPC reserve stdout for mode output. The worker routes native
 descriptor 1 writes and inherited child stdout to stderr. The output channel redirects JavaScript
 console and stream writes, including when the mode is embedded. Frames are
 validated before dispatch, sizes and concurrency are bounded, the exit status comes from one

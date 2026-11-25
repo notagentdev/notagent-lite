@@ -1,7 +1,7 @@
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { colorToHex } from "@better-pi/tui";
+import { colorToHex } from "@notagent-lite/tui";
 import { describe, expect, it } from "vitest";
 import { DARK_THEME, LIGHT_THEME } from "../../src/config/theme/builtin.ts";
 import {
@@ -195,7 +195,7 @@ describe("theme files", () => {
 	});
 
 	it("loads a theme file asynchronously and records its path", async () => {
-		const dir = await mkdtemp(join(tmpdir(), "bpi-theme-"));
+		const dir = await mkdtemp(join(tmpdir(), "nal-theme-"));
 		const path = join(dir, "mine.json");
 		await writeFile(path, `\uFEFF${JSON.stringify(minimal())}`);
 		const theme = await loadThemeFile(path, "truecolor");

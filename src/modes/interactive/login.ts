@@ -1,5 +1,5 @@
-import type { Component } from "@better-pi/tui";
 import type { AuthEvent, AuthPrompt, AuthType } from "@earendil-works/pi-ai";
+import type { Component } from "@notagent-lite/tui";
 import type { SessionRuntime } from "../../core/index.ts";
 import type { ExtensionUIContext } from "../../extensions/index.ts";
 import { selectInitialModel } from "../../models/index.ts";

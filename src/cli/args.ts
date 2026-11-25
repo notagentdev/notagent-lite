@@ -376,7 +376,7 @@ export function helpText(
 		({ names, value, description }) => `  ${[names, value].filter(Boolean).join(" ").padEnd(34)} ${description}`,
 	);
 	return [
-		"Usage: bpi [options] [--] [@files...] [messages...]",
+		"Usage: notagent-lite [options] [--] [@files...] [messages...]",
 		"",
 		...lines,
 		...Array.from(flags, ([name, definition]) => {

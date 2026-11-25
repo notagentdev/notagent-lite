@@ -1,4 +1,4 @@
-import { stripTerminalSequences } from "@better-pi/tui";
+import { stripTerminalSequences } from "@notagent-lite/tui";
 
 // C0 controls except tab (\t) and line feed (\n), DEL, and the C1 range.
 const CONTROL_CHARACTERS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;

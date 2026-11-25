@@ -29,7 +29,7 @@ async function inline(...inlineExtensions: InlineExtension[]) {
 }
 
 async function temporary(test: (directory: string) => Promise<void>) {
-	const directory = await mkdtemp(join(tmpdir(), "bpi-ext-"));
+	const directory = await mkdtemp(join(tmpdir(), "nal-ext-"));
 	try {
 		await test(directory);
 	} finally {
@@ -54,15 +54,15 @@ it("discovers exact precedence, prefers manifests and index.ts, and reuses the p
 		const cli = await save(project, "cli/index.ts", empty);
 		const configured = await save(base, "settings/z.ts", empty);
 		const trustedConfigured = await save(base, "settings/trusted.ts", empty);
-		const projectEntry = await save(project, ".bpi/extensions/01.ts", empty);
-		await save(project, ".bpi/extensions/.gitignore", "ignored.ts\nignored-dir/\n");
-		await save(project, ".bpi/extensions/ignored.ts", empty);
-		await save(project, ".bpi/extensions/ignored-dir/index.ts", empty);
-		await save(project, ".bpi/extensions/.hidden.ts", empty);
-		await save(project, ".bpi/extensions/node_modules/ignore/index.ts", empty);
-		await save(project, ".bpi/extensions/package/package.json", '{"pi":{"extensions":["src/main.ts"]}}');
-		await save(project, ".bpi/extensions/package/index.ts", empty);
-		const manifest = await save(project, ".bpi/extensions/package/src/main.ts", empty);
+		const projectEntry = await save(project, ".notagent-lite/extensions/01.ts", empty);
+		await save(project, ".notagent-lite/extensions/.gitignore", "ignored.ts\nignored-dir/\n");
+		await save(project, ".notagent-lite/extensions/ignored.ts", empty);
+		await save(project, ".notagent-lite/extensions/ignored-dir/index.ts", empty);
+		await save(project, ".notagent-lite/extensions/.hidden.ts", empty);
+		await save(project, ".notagent-lite/extensions/node_modules/ignore/index.ts", empty);
+		await save(project, ".notagent-lite/extensions/package/package.json", '{"pi":{"extensions":["src/main.ts"]}}');
+		await save(project, ".notagent-lite/extensions/package/index.ts", empty);
+		const manifest = await save(project, ".notagent-lite/extensions/package/src/main.ts", empty);
 		const global = await save(agentDir, "extensions/global.ts", empty);
 		const piProject = await save(project, ".pi/extensions/project.ts", empty);
 		const piGlobal = await save(piAgentDir, "extensions/index.ts", empty);
@@ -464,7 +464,7 @@ it("runs direct argv with captured output, command failures, cancellation and by
 			"a & b",
 		]),
 	).toEqual({ stdout: "a & b", stderr: "err", code: 0, killed: false, truncated: false });
-	expect(await api.exec("bpi-test-nonexistent-command-012345", [])).toMatchObject({
+	expect(await api.exec("notagent-lite-test-nonexistent-command-012345", [])).toMatchObject({
 		code: 1,
 		killed: false,
 		truncated: false,
@@ -552,7 +552,7 @@ it("shares extension imports within a trust transition and builds final registra
 		);
 		await save(
 			project,
-			".bpi/extensions/project.ts",
+			".notagent-lite/extensions/project.ts",
 			`
 			export default function (pi) {
 				pi.registerFlag("shared", { type: "string", default: "project" });
@@ -862,7 +862,7 @@ it("A configured project extension wins a collision with its auto-discovered pee
 	await temporary(async (base) => {
 		const auto = 'export default (pi) => pi.registerFlag("winner", { type: "string", default: "auto" });';
 		const configured = 'export default (pi) => pi.registerFlag("winner", { type: "string", default: "configured" });';
-		await save(base, ".bpi/extensions/auto.ts", auto);
+		await save(base, ".notagent-lite/extensions/auto.ts", auto);
 		const path = await save(base, "configured.ts", configured);
 		const loaded = await discoverAndLoadExtensions({
 			cwd: base,

@@ -1,5 +1,5 @@
 {
-	"name": "@better-pi/tui",
+	"name": "@notagent-lite/tui",
 	"version": "1.6.0",
 	"description": "Terminal UI library with differential rendering. A patched fork of @earendil-works/pi-tui 1.6.0 (MIT, Mario Zechner); the fixes are listed in PATCHES.md.",
 	"license": "MIT",

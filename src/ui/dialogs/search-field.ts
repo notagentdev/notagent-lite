@@ -1,4 +1,4 @@
-import { Input, visibleWidth } from "@better-pi/tui";
+import { Input, visibleWidth } from "@notagent-lite/tui";
 import { indentLines } from "../text/layout.ts";
 import type { DialogContext } from "./dialog-kit.ts";
 

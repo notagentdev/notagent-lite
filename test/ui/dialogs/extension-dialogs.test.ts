@@ -1,4 +1,4 @@
-import { TuiMainScreen } from "@better-pi/tui";
+import { TuiMainScreen } from "@notagent-lite/tui";
 import { describe, expect, it } from "vitest";
 import { EditorDialog, type ExternalEditResult } from "../../../src/ui/dialogs/editor-dialog.ts";
 import { InputDialog } from "../../../src/ui/dialogs/input-dialog.ts";

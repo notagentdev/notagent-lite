@@ -41,7 +41,7 @@ test("matches pi's line counts, complete head lines and UTF-8 tail boundaries", 
 });
 
 test("assembles split characters per pipe and retains the original raw byte order in the spool", async () => {
-	const directory = await mkdtemp(join(tmpdir(), "bpi-output-test-"));
+	const directory = await mkdtemp(join(tmpdir(), "nal-output-test-"));
 	try {
 		const output = new OutputAccumulator({ maxLines: 1, structuredMaxBytes: 200, tempDirectory: directory });
 		const unicode = Buffer.from("漢");
@@ -60,7 +60,7 @@ test("assembles split characters per pipe and retains the original raw byte orde
 });
 
 test("spools huge output with pipe back-pressure and retains a bounded preview", async () => {
-	const directory = await mkdtemp(join(tmpdir(), "bpi-output-test-"));
+	const directory = await mkdtemp(join(tmpdir(), "nal-output-test-"));
 	const completed = join(directory, "completed");
 	const bytes = 8 * 1024 * 1024;
 	const child = spawnOwned(
@@ -110,7 +110,7 @@ test("spools huge output with pipe back-pressure and retains a bounded preview",
 });
 
 test("reports an exclusive spooling failure and retains the tail", async () => {
-	const directory = await mkdtemp(join(tmpdir(), "bpi-output-test-"));
+	const directory = await mkdtemp(join(tmpdir(), "nal-output-test-"));
 	try {
 		const output = new OutputAccumulator({ maxLines: 1, tempDirectory: join(directory, "missing") });
 		await output.append(Buffer.from("one\ntwo"));
@@ -123,7 +123,7 @@ test("reports an exclusive spooling failure and retains the tail", async () => {
 });
 
 test("removes a partial spool if a legacy producer outruns the bounded write queue", async () => {
-	const directory = await mkdtemp(join(tmpdir(), "bpi-output-test-"));
+	const directory = await mkdtemp(join(tmpdir(), "nal-output-test-"));
 	try {
 		const output = new OutputAccumulator({ maxBytes: 10, tempDirectory: directory });
 		const chunk = Buffer.alloc(65536, 120);
@@ -141,7 +141,7 @@ test("removes a partial spool if a legacy producer outruns the bounded write que
 });
 
 test("retains the same tail as truncateTail when the first retained bytes are from a long line", async () => {
-	const directory = await mkdtemp(join(tmpdir(), "bpi-output-test-"));
+	const directory = await mkdtemp(join(tmpdir(), "nal-output-test-"));
 	try {
 		const cases = [
 			`heading ${" ".repeat(300)}\n\n`,

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Box } from "@better-pi/tui";
+import { Box } from "@notagent-lite/tui";
 import { Type } from "typebox";
 import { Compile } from "typebox/compile";
 import { Value } from "typebox/value";
@@ -90,7 +90,7 @@ describe("upstream compatibility corpus", () => {
 	let loaded: HostedLoadResult;
 
 	beforeAll(async () => {
-		cwd = await mkdtemp(join(tmpdir(), "bpi-extensions-"));
+		cwd = await mkdtemp(join(tmpdir(), "nal-extensions-"));
 		corpus = join(cwd, "examples");
 		await materialize(join(fixtures, "pi-examples"), corpus);
 		const discovery = createExtensionDiscovery({ cwd, agentDir: cwd, cliPaths: [corpus], noExtensions: true });
@@ -182,7 +182,7 @@ describe("upstream compatibility corpus", () => {
 });
 
 it("shares legacy and current modules, and creates schemas recognized by the host TypeBox", async () => {
-	const cwd = await mkdtemp(join(tmpdir(), "bpi-legacy-"));
+	const cwd = await mkdtemp(join(tmpdir(), "nal-legacy-"));
 	try {
 		const path = join(cwd, "legacy.ts");
 		await writeFile(path, await readFile(join(fixtures, "legacy.ts.fixture")));

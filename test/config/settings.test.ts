@@ -11,7 +11,7 @@ let global: string;
 let project: string;
 
 beforeEach(async () => {
-	dir = await mkdtemp(join(tmpdir(), "bpi-settings-"));
+	dir = await mkdtemp(join(tmpdir(), "nal-settings-"));
 	cwd = join(dir, "project");
 	agent = join(dir, "agent");
 	global = getAgentPaths(agent).settings;

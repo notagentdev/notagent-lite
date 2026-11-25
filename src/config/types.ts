@@ -1,6 +1,6 @@
-import type { ScrollViewScrollbar, TerminalCapabilities, WheelScrollLines } from "@better-pi/tui";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { ScrollViewScrollbar, TerminalCapabilities, WheelScrollLines } from "@notagent-lite/tui";
 import type { ExtensionMode, ExtensionUIContext, LoadExtensionsResult } from "../extensions/index.ts";
 
 export interface CompactionModelOverride {

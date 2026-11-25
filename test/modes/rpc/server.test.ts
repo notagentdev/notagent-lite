@@ -484,7 +484,7 @@ it("rejects HTML export through a directory alias without touching the journal",
 		id: "export",
 		command: "export_html",
 		success: false,
-		error: "HTML export is not available in better-pi.",
+		error: "HTML export is not available in notagent-lite.",
 	});
 	expect(await readFile(file)).toEqual(before);
 });

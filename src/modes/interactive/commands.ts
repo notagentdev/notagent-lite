@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import type { Component } from "@better-pi/tui";
+import type { Component } from "@notagent-lite/tui";
 import { CompactionUnavailableError, type SessionRuntime } from "../../core/index.ts";
 import type { ExtensionUIContext } from "../../extensions/index.ts";
 import type { HookDeclaration } from "../../hooks/index.ts";
@@ -400,7 +400,7 @@ export function createCommands(host: CommandHost) {
 							.join("\n"),
 					),
 			},
-			quit: { description: "Quit better-pi", run: host.quit },
+			quit: { description: "Quit notagent-lite", run: host.quit },
 		}),
 	);
 

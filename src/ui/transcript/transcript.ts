@@ -1,4 +1,4 @@
-import type { IncrementalComponent } from "@better-pi/tui";
+import type { IncrementalComponent } from "@notagent-lite/tui";
 import type { Theme } from "../../config/index.ts";
 import { type AnimationDemand, type FrameClock, mergeDemand, NO_ANIMATION } from "../status/scheduler.ts";
 import { blankRow, fitLines } from "../text/layout.ts";

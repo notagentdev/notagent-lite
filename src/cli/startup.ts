@@ -68,7 +68,7 @@ export async function createModels(
 ): Promise<ModelRuntime> {
 	const { args, agentDir, env, modelOptions = {} } = startup;
 	const provider = explicitProvider(startup);
-	const offline = args.offline || env.BPI_OFFLINE === "1";
+	const offline = args.offline || env.NOTAGENT_LITE_OFFLINE === "1";
 	const configValues = { cwd, env, shell };
 	const models = await ModelRuntime.create({
 		agentDir,
@@ -108,7 +108,7 @@ function configuredExtensions(settings: SettingsManager, cwd: string, agentDir: 
 		}));
 	}
 	return [
-		...entries(settings.getProjectSettings().extensions, resolve(cwd, ".bpi"), "project"),
+		...entries(settings.getProjectSettings().extensions, resolve(cwd, ".notagent-lite"), "project"),
 		...entries(settings.getGlobalSettings().extensions, agentDir, "user"),
 	];
 }
@@ -132,7 +132,7 @@ async function discoverExtensionsFor(
 		cwd,
 		agentDir,
 		settingsManager: settings,
-		offline: args.offline || env.BPI_OFFLINE === "1",
+		offline: args.offline || env.NOTAGENT_LITE_OFFLINE === "1",
 	});
 	const { resources: packages, diagnostics } =
 		args.noExtensions && (preTrust || (startup.mode !== "interactive" && args.noSkills && args.noPromptTemplates))
@@ -145,7 +145,7 @@ async function discoverExtensionsFor(
 		modelRuntime: models,
 		resolveFlag: (name, flag) => parseArgs(argv, new Map([[name, flag]])).unknownFlags.get(name),
 		codingAgentEntry: fileURLToPath(
-			import.meta.url.endsWith(".ts") ? new URL("../index.ts", import.meta.url) : import.meta.resolve("better-pi"),
+			import.meta.url.endsWith(".ts") ? new URL("../index.ts", import.meta.url) : import.meta.resolve("notagent-lite"),
 		),
 		cliPaths: absolutePaths(args.extensions, startup.cwd),
 		settingsPaths: [

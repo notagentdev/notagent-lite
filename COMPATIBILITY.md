@@ -1,11 +1,11 @@
 # Pi extension compatibility
 
-The bpi loader maps both `@earendil-works/pi-coding-agent` and
-`@mariozechner/pi-coding-agent` to the bpi package entry. Current and legacy
+The notagent-lite loader maps both `@earendil-works/pi-coding-agent` and
+`@mariozechner/pi-coding-agent` to the notagent-lite package entry. Current and legacy
 pi-ai, pi-agent-core, pi-tui and TypeBox specifiers use the host’s modules.
 The table covers the 157 value exports in pi 1.6.0. “Adapter” includes cases
-where bpi exposes its native implementation with a caller-visible difference.
-TypeScript consumers use the bpi declarations for host-specific types. The pi `questionnaire.ts`
+where notagent-lite exposes its native implementation with a caller-visible difference.
+TypeScript consumers use the notagent-lite declarations for host-specific types. The pi `questionnaire.ts`
 example needs to handle an unavailable `custom<T>()` result before reading its fields.
 
 ## Package exports
@@ -15,19 +15,19 @@ example needs to handle an unavailable `custom<T>()` result before reading its f
 | `AgentSession` | not available (pi’s session service ownership, event contract, and replacement lifecycle differ from SessionRuntime) |
 | `AgentSessionRuntime` | not available (pi’s SDK service and replacement contract is unavailable) |
 | `ArminComponent` | not available (there is no equivalent public UI component) |
-| `AssistantMessageComponent` | not available (assistant rows are rendered by bpi’s transcript) |
-| `BashExecutionComponent` | not available (shell rows are rendered by bpi’s transcript) |
+| `AssistantMessageComponent` | not available (assistant rows are rendered by notagent-lite’s transcript) |
+| `BashExecutionComponent` | not available (shell rows are rendered by notagent-lite’s transcript) |
 | `BorderedLoader` | adapter (difference: uses the active theme for hints and supports omitting the explicit theme) |
-| `BranchSummaryMessageComponent` | not available (branch summaries are rendered by bpi’s transcript) |
+| `BranchSummaryMessageComponent` | not available (branch summaries are rendered by notagent-lite’s transcript) |
 | `buildContextEntries` | adapter (difference: validates branch and checkpoint structure) |
-| `buildSessionContext` | adapter (difference: uses bpi’s validated branch projection) |
-| `buildSessionProjection` | adapter (difference: uses bpi’s validated branch projection and supports context folds) |
+| `buildSessionContext` | adapter (difference: uses notagent-lite’s validated branch projection) |
+| `buildSessionProjection` | adapter (difference: uses notagent-lite’s validated branch projection and supports context folds) |
 | `calculateContextTokens` | same |
-| `collectEntriesForBranchSummary` | adapter (difference: uses bpi’s branch traversal contract) |
-| `compact` | adapter (difference: uses bpi’s validated checkpoint requirement and failure diagnostics) |
-| `CompactionSummaryMessageComponent` | not available (compaction summaries are rendered by bpi’s transcript) |
-| `CONFIG_DIR_NAME` | adapter (difference: .bpi) |
-| `convertToLlm` | adapter (difference: normalizes context using bpi’s message projection rules) |
+| `collectEntriesForBranchSummary` | adapter (difference: uses notagent-lite’s branch traversal contract) |
+| `compact` | adapter (difference: uses notagent-lite’s validated checkpoint requirement and failure diagnostics) |
+| `CompactionSummaryMessageComponent` | not available (compaction summaries are rendered by notagent-lite’s transcript) |
+| `CONFIG_DIR_NAME` | adapter (difference: .notagent-lite) |
+| `convertToLlm` | adapter (difference: normalizes context using notagent-lite’s message projection rules) |
 | `convertToPng` | not available (image conversion is internal to the tools module) |
 | `copyToClipboard` | not available (the coding-agent clipboard helper and its platform fallbacks are unavailable; the TUI exposes its native clipboard API) |
 | `createAgentSession` | not available (the pi SDK defaults and resource, tool, service, and session replacement options require a separate SDK layer) |
@@ -38,75 +38,75 @@ example needs to handle an unavailable `custom<T>()` result before reading its f
 | `createBashToolDefinition` | adapter (difference: backend is selected on first execute and descriptions become backend-specific when resolved) |
 | `createCodemodeExtension` | not available (code mode is absent) |
 | `createCodingTools` | adapter (difference: uses PowerShell on Windows and bash elsewhere) |
-| `createEditTool` | adapter (difference: uses atomic writes with bpi’s edit and output handling) |
-| `createEditToolDefinition` | adapter (difference: uses atomic writes with bpi’s edit and output handling) |
+| `createEditTool` | adapter (difference: uses atomic writes with notagent-lite’s edit and output handling) |
+| `createEditToolDefinition` | adapter (difference: uses atomic writes with notagent-lite’s edit and output handling) |
 | `createEventBus` | same |
-| `createExtensionRuntime` | adapter (difference: returns the bpi hosted runtime and its registration state) |
-| `createFindTool` | adapter (difference: uses bpi’s local filesystem walker by default) |
-| `createFindToolDefinition` | adapter (difference: uses bpi’s local filesystem walker by default) |
+| `createExtensionRuntime` | adapter (difference: returns the notagent-lite hosted runtime and its registration state) |
+| `createFindTool` | adapter (difference: uses notagent-lite’s local filesystem walker by default) |
+| `createFindToolDefinition` | adapter (difference: uses notagent-lite’s local filesystem walker by default) |
 | `createGrepTool` | adapter (difference: probes for ripgrep on first execute and falls back to the JavaScript engine) |
 | `createGrepToolDefinition` | adapter (difference: probes for ripgrep on first execute and falls back to the JavaScript engine) |
 | `createLocalBashOperations` | adapter (difference: resolves a local shell on first execution and accepts an explicit backend) |
 | `createLocalPowerShellOperations` | adapter (difference: resolves PowerShell on first execution and accepts an explicit backend) |
-| `createLsTool` | adapter (difference: uses bpi’s listing and truncation pipeline) |
-| `createLsToolDefinition` | adapter (difference: uses bpi’s listing and truncation pipeline) |
-| `createMcpExtension` | not available (the MCP registry is available and bpi omits a built-in connector) |
+| `createLsTool` | adapter (difference: uses notagent-lite’s listing and truncation pipeline) |
+| `createLsToolDefinition` | adapter (difference: uses notagent-lite’s listing and truncation pipeline) |
+| `createMcpExtension` | not available (the MCP registry is available and notagent-lite omits a built-in connector) |
 | `createPowerShellTool` | adapter (difference: backend is selected on first execute and descriptions become backend-specific when resolved) |
 | `createPowerShellToolDefinition` | adapter (difference: backend is selected on first execute and descriptions become backend-specific when resolved) |
-| `createReadOnlyTools` | adapter (difference: uses bpi’s file tools and lazy grep discovery) |
-| `createReadTool` | adapter (difference: supports bpi’s paged reads, image handling and structured output) |
-| `createReadToolDefinition` | adapter (difference: supports bpi’s paged reads, image handling and structured output) |
+| `createReadOnlyTools` | adapter (difference: uses notagent-lite’s file tools and lazy grep discovery) |
+| `createReadTool` | adapter (difference: supports notagent-lite’s paged reads, image handling and structured output) |
+| `createReadToolDefinition` | adapter (difference: supports notagent-lite’s paged reads, image handling and structured output) |
 | `createSyntheticSourceInfo` | same |
 | `createToolSearchExtension` | not available (the tool-search extension is absent) |
-| `createWriteTool` | adapter (difference: uses atomic writes and bpi’s structured output) |
-| `createWriteToolDefinition` | adapter (difference: uses atomic writes and bpi’s structured output) |
+| `createWriteTool` | adapter (difference: uses atomic writes and notagent-lite’s structured output) |
+| `createWriteToolDefinition` | adapter (difference: uses atomic writes and notagent-lite’s structured output) |
 | `CredentialSynchronizationError` | not available (the model runtime reports credential synchronization diagnostics through its own contract) |
 | `CURRENT_SESSION_VERSION` | same |
-| `CustomEditor` | adapter (difference: uses bpi’s prompt glyph, keybindings and editor presentation) |
-| `CustomMessageComponent` | not available (custom messages are rendered by bpi’s transcript) |
+| `CustomEditor` | adapter (difference: uses notagent-lite’s prompt glyph, keybindings and editor presentation) |
+| `CustomMessageComponent` | not available (custom messages are rendered by notagent-lite’s transcript) |
 | `DEFAULT_COMPACTION_SETTINGS` | same |
 | `DEFAULT_MAX_BYTES` | same |
 | `DEFAULT_MAX_LINES` | same |
-| `DefaultPackageManager` | not available (bpi package management has different constructor inputs, operations and results) |
-| `DefaultResourceLoader` | not available (bpi resolves extensions and themes separately from its text resource loader) |
+| `DefaultPackageManager` | not available (notagent-lite package management has different constructor inputs, operations and results) |
+| `DefaultResourceLoader` | not available (notagent-lite resolves extensions and themes separately from its text resource loader) |
 | `defineTool` | same |
 | `detectSupportedImageMimeTypeFromFile` | not available (image metadata probing is internal to the tools module) |
-| `discoverAndLoadExtensions` | adapter (difference: takes the bpi discovery and loader options object and returns a hosted result) |
-| `DynamicBorder` | adapter (difference: defaults to the active bpi theme) |
-| `estimateTokens` | adapter (difference: uses bpi’s request token estimates) |
-| `ExtensionEditorComponent` | not available (bpi’s editor dialog takes a different host and options) |
-| `ExtensionInputComponent` | not available (bpi’s input dialog takes a different host and options) |
-| `ExtensionRunner` | adapter (difference: bpi’s constructor and host bindings are specific to its generation model) |
-| `ExtensionSelectorComponent` | not available (bpi’s selector dialog takes a different host and options) |
-| `findCutPoint` | adapter (difference: uses bpi’s retained turn and tool-call boundaries) |
+| `discoverAndLoadExtensions` | adapter (difference: takes the notagent-lite discovery and loader options object and returns a hosted result) |
+| `DynamicBorder` | adapter (difference: defaults to the active notagent-lite theme) |
+| `estimateTokens` | adapter (difference: uses notagent-lite’s request token estimates) |
+| `ExtensionEditorComponent` | not available (notagent-lite’s editor dialog takes a different host and options) |
+| `ExtensionInputComponent` | not available (notagent-lite’s input dialog takes a different host and options) |
+| `ExtensionRunner` | adapter (difference: notagent-lite’s constructor and host bindings are specific to its generation model) |
+| `ExtensionSelectorComponent` | not available (notagent-lite’s selector dialog takes a different host and options) |
+| `findCutPoint` | adapter (difference: uses notagent-lite’s retained turn and tool-call boundaries) |
 | `findTurnStartIndex` | adapter (difference: uses the validated session projection) |
-| `FooterComponent` | not available (bpi’s footer uses a different state and rendering contract) |
+| `FooterComponent` | not available (notagent-lite’s footer uses a different state and rendering contract) |
 | `formatDimensionNote` | not available (image note formatting is internal to the read tool) |
 | `formatReadLineRange` | same |
 | `formatSize` | same |
-| `formatSkillsForPrompt` | adapter (difference: uses bpi’s skill instructions and supports PowerShell) |
-| `generateBranchSummary` | adapter (difference: uses bpi’s summary streaming, cancellation and usage accounting) |
+| `formatSkillsForPrompt` | adapter (difference: uses notagent-lite’s skill instructions and supports PowerShell) |
+| `generateBranchSummary` | adapter (difference: uses notagent-lite’s summary streaming, cancellation and usage accounting) |
 | `generateDiffString` | not available (the edit tool’s diff generator has no public tools-module entry) |
-| `generateSummary` | adapter (difference: uses bpi’s compaction streaming and error handling) |
-| `generateSummaryWithUsage` | adapter (difference: returns bpi’s summary usage and attempt details) |
+| `generateSummary` | adapter (difference: uses notagent-lite’s compaction streaming and error handling) |
+| `generateSummaryWithUsage` | adapter (difference: returns notagent-lite’s summary usage and attempt details) |
 | `generateUnifiedPatch` | not available (the edit tool’s patch generator has no public tools-module entry) |
-| `getAgentDir` | adapter (difference: uses BPI_AGENT_DIR or ~/.bpi/agent) |
-| `getDocsPath` | adapter (difference: resolves bpi’s docs directory in the repository and the installed package) |
-| `getExamplesPath` | not available (the bpi package has no examples directory) |
+| `getAgentDir` | adapter (difference: uses NOTAGENT_LITE_AGENT_DIR or ~/.notagent-lite/agent) |
+| `getDocsPath` | adapter (difference: resolves notagent-lite’s docs directory in the repository and the installed package) |
+| `getExamplesPath` | not available (the notagent-lite package has no examples directory) |
 | `getLanguageFromPath` | same |
-| `getLastAssistantUsage` | adapter (difference: uses bpi’s token accounting to skip empty usage) |
+| `getLastAssistantUsage` | adapter (difference: uses notagent-lite’s token accounting to skip empty usage) |
 | `getLatestCompactionEntry` | adapter (difference: returns the latest compaction from the supplied entries) |
-| `getMarkdownTheme` | adapter (difference: uses bpi’s active theme and syntax highlighting) |
-| `getPackageDir` | adapter (difference: resolves the bpi package root) |
-| `getPowerShellConfig` | not available (shell selection and probing are asynchronous in bpi) |
-| `getReadmePath` | not available (the bpi package entry does not export a README path helper) |
-| `getSelectListTheme` | adapter (difference: uses bpi’s active theme) |
-| `getSettingsListTheme` | adapter (difference: uses bpi’s active theme) |
-| `getShellConfig` | not available (shell selection and probing are asynchronous in bpi) |
-| `hasTrustRequiringProjectResources` | not available (bpi probes project paths asynchronously and does not export pi's synchronous function) |
-| `highlightCode` | adapter (difference: uses the active bpi theme and bpi syntax highlighting) |
+| `getMarkdownTheme` | adapter (difference: uses notagent-lite’s active theme and syntax highlighting) |
+| `getPackageDir` | adapter (difference: resolves the notagent-lite package root) |
+| `getPowerShellConfig` | not available (shell selection and probing are asynchronous in notagent-lite) |
+| `getReadmePath` | not available (the notagent-lite package entry does not export a README path helper) |
+| `getSelectListTheme` | adapter (difference: uses notagent-lite’s active theme) |
+| `getSettingsListTheme` | adapter (difference: uses notagent-lite’s active theme) |
+| `getShellConfig` | not available (shell selection and probing are asynchronous in notagent-lite) |
+| `hasTrustRequiringProjectResources` | not available (notagent-lite probes project paths asynchronously and does not export pi's synchronous function) |
+| `highlightCode` | adapter (difference: uses the active notagent-lite theme and notagent-lite syntax highlighting) |
 | `initTheme` | not available (the interactive host owns theme discovery and application; the synchronous theme-file loading and watcher API is absent) |
-| `InteractiveMode` | not available (bpi’s interactive app takes a SessionRuntime and has a different constructor and run contract) |
+| `InteractiveMode` | not available (notagent-lite’s interactive app takes a SessionRuntime and has a different constructor and run contract) |
 | `isBashToolResult` | same |
 | `isEditToolResult` | same |
 | `isFindToolResult` | same |
@@ -116,56 +116,56 @@ example needs to handle an unavailable `custom<T>()` result before reading its f
 | `isReadToolResult` | same |
 | `isToolCallEventType` | same |
 | `isWriteToolResult` | same |
-| `keyHint` | adapter (difference: uses active bpi theme and TUI keybindings) |
-| `keyText` | adapter (difference: uses bpi’s current TUI keybindings) |
-| `loadProjectContextFiles` | adapter (difference: asynchronous bpi discovery applies project trust to the working directory and ancestor context files) |
-| `loadSkills` | adapter (difference: returns a promise and uses bpi’s resource discovery) |
+| `keyHint` | adapter (difference: uses active notagent-lite theme and TUI keybindings) |
+| `keyText` | adapter (difference: uses notagent-lite’s current TUI keybindings) |
+| `loadProjectContextFiles` | adapter (difference: asynchronous notagent-lite discovery applies project trust to the working directory and ancestor context files) |
+| `loadSkills` | adapter (difference: returns a promise and uses notagent-lite’s resource discovery) |
 | `loadSkillsFromDir` | adapter (difference: returns a promise) |
-| `LoginDialogComponent` | not available (bpi’s login dialog uses a different flow and component contract) |
-| `main` | not available (the bpi command uses a different CLI contract and has no public CLI module entry point) |
+| `LoginDialogComponent` | not available (notagent-lite’s login dialog uses a different flow and component contract) |
+| `main` | not available (the notagent-lite command uses a different CLI contract and has no public CLI module entry point) |
 | `migrateSessionEntries` | not available (session migrations are owned by the journal decoder and are applied through parseSessionEntries or SessionManager) |
-| `ModelRegistry` | adapter (difference: the bpi registry uses its own model runtime, with asynchronous availability and auth operations) |
-| `ModelRuntime` | adapter (difference: uses bpi’s provider catalog and credential lifecycle) |
-| `ModelSelectorComponent` | not available (bpi’s model selector takes different options and callbacks) |
-| `OAuthSelectorComponent` | not available (bpi’s login selector takes different options and callbacks) |
-| `parseArgs` | not available (bpi has a different CLI and has no public CLI parser entry point) |
-| `parseFrontmatter` | adapter (difference: normalizes BOM and line endings, and uses bpi’s YAML parser) |
+| `ModelRegistry` | adapter (difference: the notagent-lite registry uses its own model runtime, with asynchronous availability and auth operations) |
+| `ModelRuntime` | adapter (difference: uses notagent-lite’s provider catalog and credential lifecycle) |
+| `ModelSelectorComponent` | not available (notagent-lite’s model selector takes different options and callbacks) |
+| `OAuthSelectorComponent` | not available (notagent-lite’s login selector takes different options and callbacks) |
+| `parseArgs` | not available (notagent-lite has a different CLI and has no public CLI parser entry point) |
+| `parseFrontmatter` | adapter (difference: normalizes BOM and line endings, and uses notagent-lite’s YAML parser) |
 | `parseSessionEntries` | adapter (difference: validates journal structure and migrates decoded older entries) |
-| `parseSkillBlock` | adapter (difference: uses bpi’s skill markup parsing) |
-| `prepareBranchEntries` | adapter (difference: uses bpi’s validated summary suffix and evidence accounting) |
-| `ProjectTrustStore` | not available (bpi uses asynchronous trust operations through its settings and trust store) |
-| `rawKeyHint` | adapter (difference: uses the active bpi theme) |
-| `readStoredCredential` | not available (bpi reads and validates credentials through an asynchronous store) |
-| `renderDiff` | adapter (difference: uses bpi diff colors and uses the optional file path for syntax highlighting) |
+| `parseSkillBlock` | adapter (difference: uses notagent-lite’s skill markup parsing) |
+| `prepareBranchEntries` | adapter (difference: uses notagent-lite’s validated summary suffix and evidence accounting) |
+| `ProjectTrustStore` | not available (notagent-lite uses asynchronous trust operations through its settings and trust store) |
+| `rawKeyHint` | adapter (difference: uses the active notagent-lite theme) |
+| `readStoredCredential` | not available (notagent-lite reads and validates credentials through an asynchronous store) |
+| `renderDiff` | adapter (difference: uses notagent-lite diff colors and uses the optional file path for syntax highlighting) |
 | `resizeImage` | not available (image resizing is internal to the tools module) |
-| `resolveCliModel` | adapter (difference: bpi resolution returns a promise) |
-| `resolveModelScopeWithDiagnostics` | adapter (difference: uses bpi’s asynchronous available-model catalog) |
-| `RpcClient` | adapter (difference: speaks bpi’s RPC protocol) |
-| `runPrintMode` | adapter (difference: takes a bpi SessionRuntime and OneShotOptions) |
-| `runRpcMode` | adapter (difference: takes a bpi SessionRuntime and RpcModeOptions) |
-| `serializeConversation` | adapter (difference: uses bpi’s compaction evidence formatting) |
-| `sessionEntryToContextMessages` | adapter (difference: uses bpi’s journal-driven message projection) |
+| `resolveCliModel` | adapter (difference: notagent-lite resolution returns a promise) |
+| `resolveModelScopeWithDiagnostics` | adapter (difference: uses notagent-lite’s asynchronous available-model catalog) |
+| `RpcClient` | adapter (difference: speaks notagent-lite’s RPC protocol) |
+| `runPrintMode` | adapter (difference: takes a notagent-lite SessionRuntime and OneShotOptions) |
+| `runRpcMode` | adapter (difference: takes a notagent-lite SessionRuntime and RpcModeOptions) |
+| `serializeConversation` | adapter (difference: uses notagent-lite’s compaction evidence formatting) |
+| `sessionEntryToContextMessages` | adapter (difference: uses notagent-lite’s journal-driven message projection) |
 | `SessionManager` | adapter (difference: open, continueRecent, fork and journal writes are asynchronous. create and inMemory return synchronously) |
-| `SessionSelectorComponent` | not available (bpi’s session selector takes different options and callbacks) |
-| `SettingsManager` | adapter (difference: uses bpi settings, defaults, paths and asynchronous named loading and flushing) |
-| `SettingsSelectorComponent` | not available (bpi’s settings selector takes different options and callbacks) |
+| `SessionSelectorComponent` | not available (notagent-lite’s session selector takes different options and callbacks) |
+| `SettingsManager` | adapter (difference: uses notagent-lite settings, defaults, paths and asynchronous named loading and flushing) |
+| `SettingsSelectorComponent` | not available (notagent-lite’s settings selector takes different options and callbacks) |
 | `shouldCompact` | adapter (difference: clamps the context threshold at zero) |
-| `ShowImagesSelectorComponent` | not available (bpi controls image display through settings) |
-| `SkillInvocationMessageComponent` | not available (skill rows are rendered by bpi’s transcript) |
-| `stripFrontmatter` | adapter (difference: normalizes BOM and line endings, and uses bpi’s YAML parser) |
-| `Theme` | adapter (difference: uses bpi’s resolved token constructor, palette and terminal color support) |
-| `ThemeSelectorComponent` | not available (bpi’s theme selector takes different options and callbacks) |
-| `ThinkingSelectorComponent` | not available (bpi’s thinking selector takes different options and callbacks) |
-| `ToolExecutionComponent` | not available (tools are rendered by bpi’s transcript and extension rendering hooks) |
-| `TreeSelectorComponent` | not available (bpi’s tree selector takes different options and callbacks) |
+| `ShowImagesSelectorComponent` | not available (notagent-lite controls image display through settings) |
+| `SkillInvocationMessageComponent` | not available (skill rows are rendered by notagent-lite’s transcript) |
+| `stripFrontmatter` | adapter (difference: normalizes BOM and line endings, and uses notagent-lite’s YAML parser) |
+| `Theme` | adapter (difference: uses notagent-lite’s resolved token constructor, palette and terminal color support) |
+| `ThemeSelectorComponent` | not available (notagent-lite’s theme selector takes different options and callbacks) |
+| `ThinkingSelectorComponent` | not available (notagent-lite’s thinking selector takes different options and callbacks) |
+| `ToolExecutionComponent` | not available (tools are rendered by notagent-lite’s transcript and extension rendering hooks) |
+| `TreeSelectorComponent` | not available (notagent-lite’s tree selector takes different options and callbacks) |
 | `truncateHead` | same |
 | `truncateLine` | same |
 | `truncateTail` | same |
 | `truncateToVisualLines` | adapter (difference: a zero line cap returns no lines, including in the default tail mode) |
-| `UserMessageComponent` | not available (user messages are rendered by bpi’s transcript) |
-| `UserMessageSelectorComponent` | not available (bpi’s user-message selector takes different options and callbacks) |
-| `VERSION` | adapter (difference: reports the bpi package version) |
-| `VIRTUAL_MODEL_STATE_ENTRY` | not available (bpi’s virtual model state uses the session runtime’s own persistence contract) |
+| `UserMessageComponent` | not available (user messages are rendered by notagent-lite’s transcript) |
+| `UserMessageSelectorComponent` | not available (notagent-lite’s user-message selector takes different options and callbacks) |
+| `VERSION` | adapter (difference: reports the notagent-lite package version) |
+| `VIRTUAL_MODEL_STATE_ENTRY` | not available (notagent-lite’s virtual model state uses the session runtime’s own persistence contract) |
 | `withFileMutationQueue` | same |
 | `wrapRegisteredTool` | same |
 | `wrapRegisteredTools` | same |
@@ -179,13 +179,13 @@ sets the active theme. The pi 1.6.0 package entry does not export its internal
 
 Tool factories return synchronously. Their `execute(toolCallId, params,
 signal, onUpdate, ctx)` methods forward cancellation, progress and tool
-context to the bpi implementation. File tools use the supplied context’s
+context to the notagent-lite implementation. File tools use the supplied context’s
 working directory when available. Shell and grep backend resolution is
 cached per tool. Explicit backends and custom operations bypass discovery.
 Grep uses the local filesystem even when its optional metadata operations
 are overridden.
 
-bpi’s default tool renderers live in its interactive transcript. The tool
+notagent-lite’s default tool renderers live in its interactive transcript. The tool
 definitions from the entry supply execution and metadata. Extensions can
 supply their own `renderCall` and `renderResult`, or use the
 `registerToolRenderer` hooks.
@@ -199,20 +199,20 @@ native descriptor 1, and inherited child stdout to stderr. The embedded output c
 JavaScript console and stream writes. RPC implements the command subset exposed by its client
 schema and returns an unsupported error for `export_html`.
 
-| Members or events | bpi behavior |
+| Members or events | notagent-lite behavior |
 | --- | --- |
 | `appendEntry`, `setLabel`, `setSessionName`, `setThinkingLevel` | Keep their void signatures. Writes are asynchronous and ordered. A read immediately after the call can still reflect the prior journal state. `session_info_changed` is emitted after the name change is committed. |
 | `message_end` | The policy hook can replace the message before it is written. Session subscribers see the final message after the journal commit. A failed or cancelled commit closes an announced message with `uncommitted: true`, including in JSON and RPC. |
-| `session_start`, `session_shutdown`, `newSession`, `switchSession`, `fork`, `reload` | bpi prepares the proposed generation before retiring the outgoing generation. A staging failure leaves the old generation active. The new session_start runs after handover and outgoing shutdown. Bound actions and captured UI functions are guarded when their generation retires. A previously obtained `sessionManager` is the underlying journal object and follows that object’s lifetime. |
+| `session_start`, `session_shutdown`, `newSession`, `switchSession`, `fork`, `reload` | notagent-lite prepares the proposed generation before retiring the outgoing generation. A staging failure leaves the old generation active. The new session_start runs after handover and outgoing shutdown. Bound actions and captured UI functions are guarded when their generation retires. A previously obtained `sessionManager` is the underlying journal object and follows that object’s lifetime. |
 | Notification events such as `agent_start`, `agent_end`, `agent_settled`, and streaming updates | Delivery is detached from the run scheduler. Handlers of one emission run in extension order. Policy hooks such as `input`, `tool_call`, `message_end` and `session_before_*` are awaited. |
 | `registerMcpServer`, `unregisterMcpServer`, `getMcpServers`, `mcp_servers_change` | The owner-scoped registry accepts configurations and reports changes. Connecting to servers or registering their tools requires an extension. |
-| `cache_warming_decision` | The event type is accepted. It never fires because bpi has no cache warmer. |
+| `cache_warming_decision` | The event type is accepted. It never fires because notagent-lite has no cache warmer. |
 | `ui_prompt_start`, `ui_prompt_end` | Prompt notifications are emitted by bound UI contexts. The print and JSON no-op UI emits neither event. |
-| `ctx.ui.theme` and TUI theme helpers | Interactive mode supplies the selected bpi theme. Print and JSON use a no-op UI. RPC uses wire requests for the supported UI operations. In print, JSON and RPC, `custom<T>()` skips the factory and resolves to `undefined`. |
+| `ctx.ui.theme` and TUI theme helpers | Interactive mode supplies the selected notagent-lite theme. Print and JSON use a no-op UI. RPC uses wire requests for the supported UI operations. In print, JSON and RPC, `custom<T>()` skips the factory and resolves to `undefined`. |
 | RPC `export_html` | Returns a correlated error stating that HTML export is unavailable. |
 | RPC history and request IDs | Use `get_entries` with `since` and `limit`, or `get_messages` with `offset` and `limit`, to page through large histories. Overlapping requests require unique IDs. |
 | `--export` | The CLI reports that export is unsupported. HTML export and session sharing are absent. |
-| Package configuration and self-update | Edit package resource filters in `settings.json`. Use `bpi update --extensions` for packages or `bpi update --models` for model catalogs. |
+| Package configuration and self-update | Edit package resource filters in `settings.json`. Use `notagent-lite update --extensions` for packages or `notagent-lite update --models` for model catalogs. |
 | `auth print-bearer-token` | The CLI returns an error. Stored OAuth bearer tokens have no command-line export. |
 
 Code mode, tool search, llama.cpp management, telemetry, self-update, and
@@ -220,9 +220,9 @@ bug reporting are absent.
 
 ## Directory discovery
 
-- bpi’s global configuration and defaults are under `~/.bpi/agent`, or
-  `BPI_AGENT_DIR` when set. Project configuration is under `.bpi/`.
-- bpi also reads extensions, skills and prompt templates from
+- notagent-lite’s global configuration and defaults are under `~/.notagent-lite/agent`, or
+  `NOTAGENT_LITE_AGENT_DIR` when set. Project configuration is under `.notagent-lite/`.
+- notagent-lite also reads extensions, skills and prompt templates from
   `~/.pi/agent/{extensions,skills,prompts}` and
   `.pi/{extensions,skills,prompts}`. Project discovery is subject to trust.
   These are read-only compatibility locations.
@@ -235,7 +235,7 @@ bug reporting are absent.
   receive `project_trust` before any saved decision or global `defaultProjectTrust` policy. Projects
   without gated resources use the closest saved decision or stay undecided. `/trust` saves a choice
   and reloads the session generation.
-- Theme files come from bpi theme locations, configured paths, packages, or
+- Theme files come from notagent-lite theme locations, configured paths, packages, or
   extension discovery. The credential store also supports explicit import
   from `~/.pi/agent/auth.json`.
 

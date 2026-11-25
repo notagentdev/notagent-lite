@@ -1,4 +1,4 @@
-import type { Keybinding, KeybindingsManager } from "@better-pi/tui";
+import type { Keybinding, KeybindingsManager } from "@notagent-lite/tui";
 import type { KeybindingHints, Theme } from "../types.ts";
 
 export interface KeyTextOptions {

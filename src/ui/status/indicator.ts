@@ -1,4 +1,4 @@
-import type { RgbColor } from "@better-pi/tui";
+import type { RgbColor } from "@notagent-lite/tui";
 import type { Theme, UiColor } from "../../config/index.ts";
 import { formatLiveDuration, formatPreciseDuration } from "../text/format.ts";
 import { blankRow, fitLine, textRows, wrapText } from "../text/layout.ts";

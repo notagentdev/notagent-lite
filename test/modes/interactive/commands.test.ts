@@ -1,5 +1,5 @@
-import { Text } from "@better-pi/tui";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { Text } from "@notagent-lite/tui";
 import { afterEach, expect, it, vi } from "vitest";
 import { fixture } from "../../core/fixture.ts";
 import { start } from "./harness.ts";

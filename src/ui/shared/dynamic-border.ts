@@ -1,4 +1,4 @@
-import type { Component } from "@better-pi/tui";
+import type { Component } from "@notagent-lite/tui";
 
 /** A horizontal rule of `─` across the full width, in the given colour. */
 export class DynamicBorder implements Component {

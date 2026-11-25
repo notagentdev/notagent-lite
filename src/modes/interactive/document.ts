@@ -1,4 +1,4 @@
-import { type Component, type IncrementalComponent, isIncrementalComponent } from "@better-pi/tui";
+import { type Component, type IncrementalComponent, isIncrementalComponent } from "@notagent-lite/tui";
 import type { Transcript } from "../../ui/index.ts";
 
 /** The fullscreen layout reads a leaf's height and indexes only the visible lines. */

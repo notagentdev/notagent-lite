@@ -313,7 +313,7 @@ The first `settledRows` rows must match the previous frame at that width. Return
 the current rows starting at `settledRows` in `tail`. An unchanged component can
 return its row count and an empty tail.
 
-Import `IncrementalComponent` and `isIncrementalComponent` from `@better-pi/tui`.
+Import `IncrementalComponent` and `isIncrementalComponent` from `@notagent-lite/tui`.
 Implement `render(width)` to return the whole document and establish the baseline
 for the next incremental call. After `invalidate()` or a width change, an incremental
 call without a new baseline returns `settledRows: 0` and the whole document. Main-screen

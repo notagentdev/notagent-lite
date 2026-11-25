@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
-import { Container, getKeybindings, setKeybindings, Text, TuiMainScreen } from "@better-pi/tui";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { Container, getKeybindings, setKeybindings, Text, TuiMainScreen } from "@notagent-lite/tui";
 import { expect, it, vi } from "vitest";
 import * as entry from "../../src/index.ts";
 import { resolveShellBackend } from "../../src/tools/index.ts";
@@ -218,7 +218,7 @@ it("uses supplied shell operations without discovering a backend", async () => {
 });
 
 it("runs all file tools through the extension execute signature", async () => {
-	const root = await mkdtemp(join(tmpdir(), "bpi-entry-tools-"));
+	const root = await mkdtemp(join(tmpdir(), "nal-entry-tools-"));
 	try {
 		const cwd = join(root, "workspace");
 		await mkdir(cwd);

@@ -9,7 +9,7 @@
  *
  * Token estimate (deterministic, stated): a block counts ceil(n / 4) tokens, n being the UTF-16 length of its
  * content: the text of a text block, the joined texts of a tool_result, name + compact JSON input of a tool_use,
- * the compact JSON of a tool declaration, 4800 per image. This is the same rule better-pi's own estimate uses
+ * the compact JSON of a tool declaration, 4800 per image. This is the same rule notagent-lite's own estimate uses
  * (`src/session/tokens.ts`), so differences between what the fold tool reports and what is billed here come
  * from which blocks are re-sent, plus at most one token of rounding per block, never from a tokenizer.
  *

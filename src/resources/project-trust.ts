@@ -7,20 +7,20 @@ import { isMissing, projectAgentsSkillPaths, SYSTEM_PROMPT_FILES } from "./disco
 
 /** Conventional project entry points. Configured paths and packages enter through settings.json. */
 export async function getProjectTrustPaths(cwd: string, agentDir = getAgentDir()): Promise<string[]> {
-	const bpi = getProjectPaths(cwd);
+	const notagentLite = getProjectPaths(cwd);
 	const [, pi] = getPiCompatibilityPaths({ cwd });
 	const [agentSkills, context] = await Promise.all([
 		projectAgentsSkillPaths(resolve(cwd), homedir()),
 		getProjectContextPaths(cwd, agentDir),
 	]);
 	return [
-		bpi.settings,
-		bpi.hooks,
-		bpi.extensions,
-		bpi.skills,
-		bpi.prompts,
-		bpi.themes,
-		...Object.values(SYSTEM_PROMPT_FILES).map((name) => join(bpi.dir, name)),
+		notagentLite.settings,
+		notagentLite.hooks,
+		notagentLite.extensions,
+		notagentLite.skills,
+		notagentLite.prompts,
+		notagentLite.themes,
+		...Object.values(SYSTEM_PROMPT_FILES).map((name) => join(notagentLite.dir, name)),
 		pi.extensions,
 		pi.skills,
 		pi.prompts,

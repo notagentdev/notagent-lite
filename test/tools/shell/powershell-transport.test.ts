@@ -49,12 +49,12 @@ it.skipIf(!realShell)("preserves byte-exact stdin for a native program invoked b
 
 it.skipIf(!realShell)("renders PowerShell errors as plain text at the user command", async () => {
 	if (!realShell) throw new Error("PowerShell 7 is required");
-	const script = "Write-Error 'boom'\nGet-Item -LiteralPath './bpi-missing'\n";
+	const script = "Write-Error 'boom'\nGet-Item -LiteralPath './notagent-lite-missing'\n";
 	const result = await captureOwned(realShell.run(script, { cwd: cwd() }), 2048);
 	expect(result.outcome).toMatchObject({ kind: "exited", code: 1 });
 	expect(result.stderr).toContain("Write-Error: boom");
-	expect(result.stderr).toContain("Get-Item -LiteralPath './bpi-missing'");
-	expect(result.stderr).not.toMatch(/\x1b|[Ss]cript[Bb]lock|\$bpiUserScript/);
+	expect(result.stderr).toContain("Get-Item -LiteralPath './notagent-lite-missing'");
+	expect(result.stderr).not.toMatch(/\x1b|[Ss]cript[Bb]lock|\$notagentLiteUserScript/);
 });
 
 it.skipIf(!realShell)("runs Unicode command values through one configured Windows PowerShell backend", async () => {

@@ -44,7 +44,7 @@ test("The default prompt orders sections and preserves the tool and guideline or
 		"cwd",
 		"custom_notice",
 	]);
-	expect(sections.preamble).toContain("inside better-pi");
+	expect(sections.preamble).toContain("inside notagent-lite");
 	expect(sections.tools).toBe(
 		"<tools>\n- powershell: Execute PowerShell commands\n- read: Read\n- grep: Search\n\nAdditional tools may be available.\n</tools>",
 	);

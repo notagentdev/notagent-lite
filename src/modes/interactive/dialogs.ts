@@ -7,7 +7,7 @@ import {
 	type ProgramStatus,
 	type TuiAltScreen,
 	type TuiMainScreen,
-} from "@better-pi/tui";
+} from "@notagent-lite/tui";
 import type { AnimationDemand } from "../../ui/index.ts";
 
 export type DisposableComponent = Component & { dispose?(): void };

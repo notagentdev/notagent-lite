@@ -1,4 +1,4 @@
-import type { Component, Focusable } from "@better-pi/tui";
+import type { Component, Focusable } from "@notagent-lite/tui";
 import type { SessionTreeNode } from "../../session/index.ts";
 import { blankRow, fitLine, textRows } from "../text/layout.ts";
 import { sanitizeLine } from "../text/sanitize.ts";

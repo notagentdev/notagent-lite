@@ -1,4 +1,4 @@
-import type { Component, Image } from "@better-pi/tui";
+import type { Component, Image } from "@notagent-lite/tui";
 import { ChatMarkdown, type MarkdownStyle } from "../markdown/chat-markdown.ts";
 
 /** The components an extension renderer returned for one tool row, kept for `lastComponent` and shared state. */

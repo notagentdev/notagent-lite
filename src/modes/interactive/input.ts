@@ -1,5 +1,5 @@
-import { type EditorComponent, getNativeClipboard } from "@better-pi/tui";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import { type EditorComponent, getNativeClipboard } from "@notagent-lite/tui";
 import type { QueuedInput, SessionRuntime } from "../../core/index.ts";
 import type { AppKeybinding } from "../../ui/index.ts";
 import { type AppKeybindingsManager, CustomEditor, type ExternalEditResult } from "../../ui/index.ts";

@@ -21,7 +21,7 @@ import type {
 import { parseOutput } from "./validate-output.ts";
 
 export interface RpcClientOptions {
-	/** Run this CLI module with Node. When omitted, use the bpi entry point shipped with the client. */
+	/** Run this CLI module with Node. When omitted, use the notagent-lite entry point shipped with the client. */
 	cliPath?: string;
 	cwd?: string;
 	env?: Record<string, string>;

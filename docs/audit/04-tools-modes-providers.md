@@ -319,7 +319,7 @@ Production session construction supplies its own stream function that calls `Mod
 - Remote config and extension re-registration are asynchronous. Exact stale publication behavior when several `ModelRuntime.refresh()` calls race requires a fixture that delays the config reads and provider publication. The availability snapshot has generation checks, so stale availability is not assumed.
 - Server-side OAuth rotation that completes just as its HTTP request times out can strand an old refresh token even with a correct local lock. Provider behavior and the recovery path must be checked per provider.
 
-## Design rules for better-pi
+## Design rules for notagent-lite
 
 - Keep the seven tool schemas explicit and align validation, output and documentation.
 - Preserve literal paths. Try normalization heuristics only as explicit fallbacks.

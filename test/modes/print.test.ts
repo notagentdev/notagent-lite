@@ -119,7 +119,7 @@ describe("print mode through main", () => {
 		const { baseArgs, cwd, agentDir, run } = await fixture(
 			Array.from({ length: 3 }, () => fauxAssistantMessage("result")),
 		);
-		const extensions = join(cwd, ".bpi", "extensions");
+		const extensions = join(cwd, ".notagent-lite", "extensions");
 		await mkdir(extensions, { recursive: true });
 		await writeFile(join(extensions, "test.ts"), 'export default () => console.log("project extension loaded");');
 		const args = [...baseArgs, "--no-session", "prompt"];

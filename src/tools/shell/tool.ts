@@ -239,7 +239,10 @@ function define(
 		async execute(toolCallId, { command, timeout }, signal?, onUpdate?, ctx?) {
 			const timeoutMs = timeoutInMilliseconds(timeout);
 			const spawn = spawnContext(command, cwd, options, ctx);
-			const output = new OutputAccumulator({ tempFilePrefix: `bpi-${name}`, structuredMaxBytes: STRUCTURED_MAX_BYTES });
+			const output = new OutputAccumulator({
+				tempFilePrefix: `notagent-lite-${name}`,
+				structuredMaxBytes: STRUCTURED_MAX_BYTES,
+			});
 			const started = performance.now();
 			let lastUpdate = -Infinity;
 			let dirty = false;

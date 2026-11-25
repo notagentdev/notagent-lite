@@ -8,7 +8,7 @@ let dir: string;
 const windows = process.platform === "win32";
 
 beforeEach(async () => {
-	dir = await mkdtemp(join(tmpdir(), "bpi-value-"));
+	dir = await mkdtemp(join(tmpdir(), "nal-value-"));
 });
 
 afterEach(async () => {

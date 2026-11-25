@@ -16,7 +16,7 @@ let store: string;
 let events: PackageProgressEvent[];
 
 beforeEach(async () => {
-	dir = await mkdtemp(join(tmpdir(), "bpi package test "));
+	dir = await mkdtemp(join(tmpdir(), "notagent-lite package test "));
 	cwd = join(dir, "project");
 	agentDir = join(dir, "agent");
 	store = join(agentDir, "packages");
@@ -464,7 +464,7 @@ it("Reuses a legacy Git checkout only when its origin matches the full transport
 	const actual = "https://example.org/team/repo.git";
 	const conflicting = "ssh://other@example.org/team/repo.git";
 	await write(join(legacy, "extensions", "main.ts"), "legacy fixture");
-	await write(join(dirname(legacy), ".bpi-package.json"), '{"revision":"existing"}');
+	await write(join(dirname(legacy), ".notagent-lite-package.json"), '{"revision":"existing"}');
 	await command("git", ["init"], legacy);
 	await command("git", ["remote", "add", "origin", actual], legacy);
 	settingsManager.setPackages([conflicting, actual]);
