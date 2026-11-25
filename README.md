@@ -97,6 +97,20 @@ In the `notagent-lite` binary, print, JSON and RPC reserve stdout for mode outpu
 and stream writes, native writes to file descriptor 1, and inherited child stdout to stderr. Embedded
 mode APIs only redirect JavaScript console and stream writes when they acquire an output channel.
 
+## Run from the checkout
+
+`./start.sh` runs the program from the sources of this checkout, without a build; every argument is
+passed on. On Windows use `start.ps1` or `start.cmd`. With `--no-env` the script first removes the
+model providers' credential variables from the environment, to try the program without keys:
+
+```sh
+./start.sh                 # interactive
+./start.sh -p "question"   # one answer
+./start.sh --no-env        # without provider keys from the environment
+```
+
+The built program (`npm run build`, then `node dist/cli.js` or `npm link`) is what a release ships.
+
 ## MCP, code mode and tool search
 
 Put an `mcpServers` object in the agent directory’s `mcp.json` or in a trusted project’s

@@ -2,3 +2,5 @@
 * text=auto eol=lf
 # Preserve native prebuild bytes.
 *.node -text !eol
+# Batch files need CRLF line endings for the Windows command interpreter.
+*.cmd text eol=crlf
