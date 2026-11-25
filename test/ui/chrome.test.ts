@@ -76,7 +76,7 @@ describe("footer", () => {
 		backgroundShells: 0,
 	};
 
-	it("draws the stats row of the specification at W = 80", () => {
+	it("labels the last request cache rate in the stats row at W = 80", () => {
 		const [row] = new Footer(theme, state).render(80);
 		expect(frame([row ?? ""])).toEqual([
 			"  ↑12k ↓1.4k R45k W3.1k CHR92.1% $0.042 6.1%/200k   claude-sonnet-4-5 • medium",
@@ -89,7 +89,7 @@ describe("footer", () => {
 		expect(row?.length).toBe(88);
 	});
 
-	it("leaves out zero counts and the cost on subscriptions, and shows ? after a compaction", () => {
+	it("shows zero context before a response and unknown context after a compaction", () => {
 		const fresh: FooterState = {
 			...state,
 			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 },
@@ -98,7 +98,9 @@ describe("footer", () => {
 			contextPercent: undefined,
 			model: undefined,
 		};
-		expect(frame(new Footer(theme, fresh).render(40))).toEqual([`  ?/200k${" ".repeat(22)}no-model`]);
+		expect(frame(new Footer(theme, fresh).render(40))[0]).toContain("0.0%/200k");
+		expect(frame(new Footer(theme, { ...fresh, contextWindow: 0 }).render(40))[0]).toContain("0.0%/0");
+		expect(frame(new Footer(theme, { ...state, contextPercent: undefined }).render(80))[0]).toContain("?/200k");
 	});
 
 	it("colours the context figure from 70 % and 90 %", () => {

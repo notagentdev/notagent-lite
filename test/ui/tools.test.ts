@@ -111,6 +111,18 @@ describe("bash tool", () => {
 		);
 	});
 
+	it("renders the shell tool's truncation notice once", () => {
+		const details = {
+			fullOutputPath: "/tmp/out.log",
+			truncation: { truncated: true, truncatedBy: "lines", outputLines: 1, totalLines: 3, maxBytes: 51200 },
+		};
+		const notice = "[Showing lines 3-3 of 3. Full output: /tmp/out.log]";
+		const item = tool("bash", { command: "x" }, { result: textResult(`tail\n\n${notice}`, false, details) });
+		const screen = frame(renderAlone(item, 90)).join("\n");
+		expect(screen).toContain(notice);
+		expect(screen.match(/Full output:/g)).toHaveLength(1);
+	});
+
 	it("uses the call's own timeout, and shows only the elapsed time without one", () => {
 		const own = tool("bash", { command: "x", timeout: 90 }, { status: "running", startedAt: 0 });
 		expect(frame(renderAlone(own, 60, { now: 2000 }))[1]).toBe("● Bash ($ x) [2s / 1m 30s]");

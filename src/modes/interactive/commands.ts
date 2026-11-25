@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import type { Component } from "@better-pi/tui";
-import type { SessionRuntime } from "../../core/index.ts";
+import { CompactionUnavailableError, type SessionRuntime } from "../../core/index.ts";
 import type { ExtensionUIContext } from "../../extensions/index.ts";
 import type { HookDeclaration } from "../../hooks/index.ts";
 import { getResourceCommands } from "../../resources/index.ts";
@@ -12,12 +12,15 @@ import {
 	createUserMessageSelector,
 	type DialogContext,
 	InputDialog,
+	ListSelector,
+	lastRequestCacheHitRate,
 	type ModelOption,
 	ModelSelector,
 	SessionSelector,
 	SettingsSelector,
 	TreeSelector,
 } from "../../ui/index.ts";
+import type { InteractiveProjectTrust } from "./index.ts";
 import { authCommands } from "./login.ts";
 import type { Notices } from "./notices.ts";
 import { messageText } from "./transcript-feed.ts";
@@ -42,6 +45,7 @@ interface CommandHost {
 	previewTheme(name: string): void;
 	toggleThinking(hide: boolean): void;
 	signal: AbortSignal;
+	projectTrust?: InteractiveProjectTrust;
 }
 
 interface Command {
@@ -95,6 +99,11 @@ export function createCommands(host: CommandHost) {
 		else if (args) throw new Error(`Unsupported thinking level: ${args}`);
 	};
 
+	const refreshSwitchedSession = async () => {
+		await host.refreshSession();
+		if (!runtime.model) notices.noModel();
+	};
+
 	const resume = async () => {
 		const session = runtime.sessionManager;
 		const cwd = session.getCwd();
@@ -121,7 +130,7 @@ export function createCommands(host: CommandHost) {
 		);
 		if (!selected) return;
 		const result = await runtime.switchSession(selected);
-		if (!result.cancelled) await host.refreshSession();
+		if (!result.cancelled) await refreshSwitchedSession();
 	};
 
 	const fork = async () => {
@@ -147,14 +156,12 @@ export function createCommands(host: CommandHost) {
 		if (result.editorText !== undefined) ui.setEditorText(result.editorText);
 	};
 
-	const tree = async () => {
-		const session = runtime.sessionManager;
-		const roots = session.getTree();
-		if (!roots.length) return notices.show("The session tree is empty.");
-		const id = await choose<string>((done) => {
+	const chooseTreeEntry = (session: SessionManager, initialSelectedId?: string) =>
+		choose<string>((done) => {
 			const selector = new TreeSelector(host.context(), {
-				roots,
+				roots: session.getTree(),
 				currentLeafId: session.getLeafId(),
+				initialSelectedId,
 				homeDir: homedir(),
 				initialFilter: runtime.settingsManager.getTreeFilterMode(),
 				onSelect: done,
@@ -181,11 +188,49 @@ export function createCommands(host: CommandHost) {
 			});
 			return selector;
 		});
-		if (!id) return;
-		const result = await runtime.navigateTree(id);
-		if (result.cancelled) return;
-		host.replay();
-		if (result.editorText !== undefined) ui.setEditorText(result.editorText);
+	const summaryChoices = ["No summary", "Summarize", "Summarize with custom prompt"] as const;
+	const chooseSummary = () =>
+		choose<(typeof summaryChoices)[number]>(
+			(done) =>
+				new ListSelector(host.context(), {
+					title: "Summarize branch?",
+					items: summaryChoices,
+					label: (choice) => choice,
+					onSelect: done,
+					onCancel: () => done(),
+				}),
+		);
+
+	const tree = async () => {
+		const session = runtime.sessionManager;
+		if (!session.getTree().length) return notices.show("The session tree is empty.");
+		let selectedId: string | undefined;
+		while (runtime.sessionManager === session && !host.signal.aborted) {
+			const id = await chooseTreeEntry(session, selectedId);
+			if (!id || runtime.sessionManager !== session) return;
+			if (id === session.getLeafId()) return notices.show("Already at this point");
+			selectedId = id;
+			let options: Parameters<SessionRuntime["navigateTree"]>[1];
+			if (!runtime.settingsManager.getBranchSummarySkipPrompt()) {
+				const choice = await chooseSummary();
+				if (choice === undefined) continue;
+				if (choice === "Summarize with custom prompt") {
+					const customInstructions = await choose<string>(
+						(done) => new InputDialog(host.context(), { title: "Custom summarization instructions", onDone: done }),
+					);
+					if (customInstructions === undefined) continue;
+					options = { summarize: true, customInstructions };
+				} else {
+					options = { summarize: choice === "Summarize" };
+				}
+			}
+			if (runtime.sessionManager !== session || host.signal.aborted) return;
+			const result = options === undefined ? await runtime.navigateTree(id) : await runtime.navigateTree(id, options);
+			if (result.cancelled) return;
+			host.replay();
+			if (result.editorText !== undefined) ui.setEditorText(result.editorText);
+			return;
+		}
 	};
 
 	const name = async (args: string) => {
@@ -208,13 +253,21 @@ export function createCommands(host: CommandHost) {
 	const session = () => {
 		const stats = runtime.getSessionStats();
 		const { tokens, cacheHitRate } = stats;
+		const latest = runtime.sessionManager
+			.getBranch()
+			.findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
+		const latestRate =
+			latest?.type === "message" && latest.message.role === "assistant"
+				? lastRequestCacheHitRate(latest.message.usage)
+				: undefined;
 		notices.show(
 			[
 				`Session ${stats.sessionId}${runtime.sessionName ? ` (${runtime.sessionName})` : ""}`,
 				stats.sessionFile ?? "In-memory session",
 				`${stats.userMessages} user, ${stats.assistantMessages} assistant, ${stats.toolCalls} tool calls, ${stats.toolResults} tool results`,
 				`Tokens: ${tokens.input} input, ${tokens.output} output, ${tokens.cacheRead} cache read, ${tokens.cacheWrite} cache write, ${tokens.total} total`,
-				`Cache hit rate: ${cacheHitRate === null ? "unavailable" : `${(100 * cacheHitRate).toFixed(1)}%`} · Cost: $${stats.cost.toFixed(3)}`,
+				`Session cache hit rate: ${formatCacheRate(cacheHitRate === null ? undefined : 100 * cacheHitRate)}`,
+				`Last request cache hit rate: ${formatCacheRate(latestRate)} · Cost: $${stats.cost.toFixed(3)}`,
 			].join("\n"),
 		);
 	};
@@ -308,7 +361,7 @@ export function createCommands(host: CommandHost) {
 				description: "Start a new session",
 				run: async () => {
 					const result = await runtime.newSession();
-					if (!result.cancelled) await host.refreshSession();
+					if (!result.cancelled) await refreshSwitchedSession();
 				},
 			},
 			resume: { description: "Resume a session", run: resume },
@@ -317,7 +370,12 @@ export function createCommands(host: CommandHost) {
 			compact: {
 				description: "Compact context, optionally with instructions",
 				run: async (args: string) => {
-					await runtime.compact(args || undefined);
+					try {
+						await runtime.compact(args || undefined);
+					} catch (error) {
+						if (!(error instanceof CompactionUnavailableError)) throw error;
+						notices.show(error.message);
+					}
 				},
 			},
 			name: { description: "Name the session", run: name },
@@ -331,15 +389,7 @@ export function createCommands(host: CommandHost) {
 			copy: { description: "Copy the last assistant answer", run: host.copy },
 			hotkeys: {
 				description: "Show active keybindings",
-				run: () => {
-					const keys = host.context().keybindings;
-					notices.show(
-						Object.entries(keys.getEffectiveConfig())
-							.filter(([, assigned]) => assigned?.length)
-							.map(([id, assigned]) => `${id}  ${Array.isArray(assigned) ? assigned.join("/") : assigned}`)
-							.join("\n"),
-					);
-				},
+				run: () => notices.show(host.context().keybindings.formatHotkeys()),
 			},
 			help: {
 				description: "Show available commands",
@@ -353,6 +403,38 @@ export function createCommands(host: CommandHost) {
 			quit: { description: "Quit better-pi", run: host.quit },
 		}),
 	);
+
+	const projectTrust = host.projectTrust;
+	if (projectTrust)
+		definitions.set("trust", {
+			description: "Show or change project trust",
+			async run() {
+				const session = runtime.sessionManager;
+				const choices = await projectTrust.options(session.getCwd());
+				const selected = await choose<(typeof choices)[number]>(
+					(done) =>
+						new ListSelector(host.context(), {
+							title: "Project trust",
+							subtitle: projectTrust.status(),
+							items: choices,
+							label: ({ label }) => label,
+							onSelect: done,
+							onCancel: () => done(),
+						}),
+					host.signal,
+				);
+				if (!selected || runtime.sessionManager !== session) return;
+				host.signal.throwIfAborted();
+				const path = await selected.save();
+				try {
+					await host.reload();
+				} catch (error) {
+					notices.show(`Saved project trust for ${path}. Use /reload to retry applying it.`);
+					throw error;
+				}
+				notices.show(`Saved project trust for ${path}. Current decision: ${projectTrust.status()}.`);
+			},
+		});
 
 	function list(): ChatCommand[] {
 		const commands = new Map<string, ChatCommand>();
@@ -388,4 +470,8 @@ export function createCommands(host: CommandHost) {
 				: undefined;
 		},
 	};
+}
+
+function formatCacheRate(percent: number | undefined): string {
+	return percent === undefined ? "unavailable" : `${percent.toFixed(1)}%`;
 }

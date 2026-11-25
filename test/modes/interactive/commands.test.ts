@@ -49,9 +49,11 @@ it("opens the model, thinking, settings and theme selectors and applies their ch
 	ui.terminal.key("\r");
 	await vi.waitFor(() => expect(settings.getThemeSetting()).toMatch(/^(light|dark)$/));
 	ui.terminal.enter("/hotkeys");
-	await ui.see("app.tools.expand");
+	await ui.see("Clear editor");
+	expect(ui.screen()).not.toContain("app.");
 	ui.terminal.enter("/session");
-	await ui.see("Cache hit rate: unavailable");
+	await ui.see("Session cache hit rate: unavailable");
+	await ui.see("Last request cache hit rate: unavailable");
 	ui.terminal.enter("/reload");
 	await ui.see("Configuration and resources reloaded.");
 	await ui.quit();
@@ -100,6 +102,8 @@ it("names, resumes, navigates, forks and starts a new session through the editor
 	await ui.see("Session tree");
 	ui.terminal.key("\x1b[A");
 	ui.terminal.key("\x1b[A");
+	ui.terminal.key("\r");
+	await ui.see("Summarize branch?");
 	ui.terminal.key("\r");
 	await vi.waitFor(() => expect(runtime.sessionManager.getLeafId()).toBe(earlier));
 	expect(ui.screen()).not.toContain("Later primary answer");
@@ -226,3 +230,207 @@ it("updates provider counts in the same footer when a live catalog adds and remo
 	expect(readCount?.()).toBe(1);
 	await ui.quit();
 });
+
+it.each(["summarize", "skip", "custom"] as const)("navigates the tree with the %s summary choice", async (choice) => {
+	const { runtime, session } = await fixture([fauxAssistantMessage("First"), fauxAssistantMessage("Second")], {
+		settings: { branchSummary: { skipPrompt: choice === "skip" } },
+	});
+	await runtime.prompt("First prompt");
+	const earlier = session.getLeafId();
+	await runtime.prompt("Second prompt");
+	const navigate = vi
+		.spyOn(runtime, "navigateTree")
+		.mockResolvedValue({ cancelled: false, editorText: undefined, summaryEntry: undefined });
+	const ui = await run(runtime);
+	ui.terminal.enter("/tree");
+	await ui.see("Session tree");
+	ui.terminal.key("\r");
+	await ui.see("Already at this point");
+	expect(navigate).not.toHaveBeenCalled();
+
+	ui.terminal.enter("/tree");
+	await ui.see("Session tree");
+	ui.terminal.key("\x1b[A");
+	ui.terminal.key("\x1b[A");
+	ui.terminal.key("\r");
+	if (choice === "skip") {
+		await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith(earlier));
+		expect(ui.screen()).not.toContain("Summarize branch?");
+	} else {
+		await ui.see("Summarize branch?");
+		ui.terminal.key("\x1b");
+		await ui.see("Session tree");
+		expect(navigate).not.toHaveBeenCalled();
+		ui.terminal.key("\r");
+		await ui.see("Summarize branch?");
+		ui.terminal.key("\x1b[B");
+		if (choice === "custom") ui.terminal.key("\x1b[B");
+		ui.terminal.key("\r");
+		if (choice === "custom") {
+			await ui.see("Custom summarization instructions");
+			ui.terminal.key("\x1b");
+			await ui.see("Session tree");
+			expect(navigate).not.toHaveBeenCalled();
+			ui.terminal.key("\r");
+			await ui.see("Summarize branch?");
+			ui.terminal.key("\x1b[B");
+			ui.terminal.key("\x1b[B");
+			ui.terminal.key("\r");
+			await ui.see("Custom summarization instructions");
+			ui.terminal.enter("Preserve decisions");
+		}
+		await vi.waitFor(() =>
+			expect(navigate).toHaveBeenCalledWith(
+				earlier,
+				choice === "custom" ? { summarize: true, customInstructions: "Preserve decisions" } : { summarize: true },
+			),
+		);
+	}
+	await ui.quit();
+});
+
+it("reports exhaustion once after three retries", async () => {
+	const error = "503 service unavailable";
+	const { runtime, faux } = await fixture(
+		Array.from({ length: 4 }, () => fauxAssistantMessage([], { stopReason: "error", errorMessage: error })),
+		{ settings: { retry: { enabled: true, maxRetries: 3, baseDelayMs: 1 } } },
+	);
+	const ui = await run(runtime);
+	ui.terminal.enter("Retry this");
+	await vi.waitFor(() => expect(faux.state.callCount).toBe(4));
+	await vi.waitFor(() => expect(runtime.isIdle).toBe(true));
+	const lines = ui
+		.screen()
+		.split("\n")
+		.map((line) => line.trim());
+	expect(lines.filter((line) => line === `Error: Retry failed after 3 attempts: ${error}`)).toHaveLength(1);
+	expect(lines.filter((line) => line === `Error: ${error}`)).toHaveLength(4);
+	await ui.quit();
+});
+
+it("restores the original draft and clipboard attachment when a prompt hook denies submission", async () => {
+	const { runtime, faux } = await fixture([fauxAssistantMessage("Image received")], {
+		models: [{ id: "vision", input: ["text", "image"] }],
+		hooks: [
+			{
+				event: "UserPromptSubmit",
+				source: "test hook",
+				timeout_ms: 2000,
+				command:
+					'let text = ""; process.stdin.on("data", chunk => text += chunk); process.stdin.on("end", () => { if (JSON.parse(text).prompt === "denied request") console.log(JSON.stringify({hook_output:{decision:"deny",reason:"Fixture hook denied the prompt"}})); });',
+			},
+		],
+	});
+	const image = { type: "image" as const, mimeType: "image/png", data: "aW1hZ2U=" };
+	const ui = await run(runtime, { pasteImage: async () => image });
+	ui.terminal.key("\x16");
+	await ui.see("Image attached");
+	ui.terminal.enter("denied request");
+	await ui.see("Fixture hook denied the prompt");
+	await ui.see(/\n❯ denied request\s*\n/);
+	expect(runtime.messages.some(({ role }) => role === "user")).toBe(false);
+	expect(faux.state.callCount).toBe(0);
+
+	ui.terminal.key("\x15");
+	ui.terminal.enter("allowed request");
+	await ui.see("Image received");
+	const submitted = runtime.messages.find(({ role }) => role === "user");
+	if (submitted?.role !== "user") throw new Error("Expected the retried prompt in the journal");
+	expect(submitted.content).toContainEqual(image);
+	await ui.quit();
+});
+
+it("shows rebound shortcuts by purpose and keeps dialog shortcuts under the dialog name", async () => {
+	const { runtime } = await fixture();
+	const ui = await run(runtime, {
+		readKeybindings: () => ({ "app.clear": "ctrl+u", "app.tree.editLabel": "ctrl+b", "app.session.tree": "ctrl+j" }),
+	});
+	ui.terminal.enter("/hotkeys");
+	await ui.see(/Ctrl\+U\s+Clear editor/);
+	const screen = ui.screen();
+	expect(screen).toMatch(/Sessions\n[^\n]*Ctrl\+J\s+Open session tree/);
+	expect(screen).toMatch(/Session tree \(\/tree\)[\s\S]*Ctrl\+B\s+Edit tree label/);
+	expect(screen).not.toMatch(/\b(?:app|tui)\./);
+	await ui.quit();
+});
+
+it("explains when the selected model cannot reason", async () => {
+	const { runtime } = await fixture([], { models: [{ id: "plain", reasoning: false }] });
+	const ui = await run(runtime);
+	ui.terminal.key("\x1b[Z");
+	await ui.see("This model does not support thinking.");
+	await ui.quit();
+});
+
+it("offers login from an empty model selector and starts with zero context when no model is set", async () => {
+	const { runtime } = await fixture([], { model: undefined });
+	vi.spyOn(runtime.modelRuntime, "getAvailable").mockResolvedValue([]);
+	const ui = await run(runtime);
+	expect(ui.screen()).toContain("0.0%/0");
+	ui.terminal.enter("/model");
+	await ui.see("No models available. Use /login to add provider credentials.");
+	ui.terminal.key("\x1b");
+	await ui.quit();
+});
+
+it("reports the session cache hit rate and the current branch's last request rate separately", async () => {
+	const { runtime, session } = await fixture();
+	const first = fauxAssistantMessage("First");
+	await session.appendMessage({
+		...first,
+		usage: { ...first.usage, input: 100, cacheRead: 0, cacheWrite: 0 },
+	});
+	const second = fauxAssistantMessage("Second");
+	const earlier = await session.appendMessage({
+		...second,
+		usage: { ...second.usage, input: 10, cacheRead: 80, cacheWrite: 10 },
+	});
+	const third = fauxAssistantMessage("Other branch");
+	await session.appendMessage({
+		...third,
+		usage: { ...third.usage, input: 100, cacheRead: 0, cacheWrite: 0 },
+	});
+	await runtime.navigateTree(earlier);
+	const ui = await run(runtime);
+	await ui.see("CHR80.0%");
+	ui.terminal.enter("/session");
+	await ui.see("Session cache hit rate: 26.7%");
+	await ui.see("Last request cache hit rate: 80.0%");
+	await ui.quit();
+});
+
+it.each([false, true])(
+	"shows an informational notice when manual compaction is unavailable (compacted: %s)",
+	async (compacted) => {
+		const { runtime, session } = await fixture();
+		const message = compacted ? "Already compacted" : "Nothing to compact (session too small)";
+		if (compacted) await session.appendCompaction("Previous checkpoint", null, 100);
+		const ui = await run(runtime);
+		ui.terminal.enter("/compact");
+		await ui.see(message);
+		expect(ui.screen()).not.toContain(`Error: ${message}`);
+		await ui.quit();
+	},
+);
+
+it.each(["new", "resume"] as const)(
+	"warns when /%s switches to a session without an available model",
+	async (command) => {
+		const { runtime, models } = await fixture([fauxAssistantMessage("Saved answer")], { persist: true });
+		await runtime.prompt("Save this session");
+		await runtime.setSessionName("Saved session");
+		if (command === "resume") await runtime.newSession();
+
+		const ui = await run(runtime);
+		expect(runtime.model).toBeDefined();
+		vi.spyOn(models, "getModel").mockReturnValue(undefined);
+		ui.terminal.enter(`/${command}`);
+		if (command === "resume") {
+			await ui.see("Saved session");
+			ui.terminal.key("\r");
+		}
+		await vi.waitFor(() => expect(runtime.model).toBeUndefined());
+		await ui.see("Warning: No model selected. Use /model to select a model or /login to configure credentials.");
+		await ui.quit();
+	},
+);

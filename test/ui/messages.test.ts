@@ -287,3 +287,8 @@ describe("notices", () => {
 		expect(frame(renderAlone(item, 60))).toEqual(["", "", "* Compacting context... (escape to cancel)"]);
 	});
 });
+
+it("keeps wrapped code aligned under the fence indent while it streams", () => {
+	const item = assistant([{ type: "text", text: "```ts\nabcdefghijklmnop" }], { streaming: true });
+	expect(frame(renderAlone(item, 12))).toEqual(["", "⠿ ```ts", "    abcdefg", "    hijklmn", "    op", "  ```"]);
+});

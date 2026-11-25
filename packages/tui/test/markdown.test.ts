@@ -30,6 +30,18 @@ function stripAnsi(line: string): string {
 }
 
 describe("Markdown component", () => {
+	it("keeps every wrapped code row aligned with the code block indent", () => {
+		const markdown = new Markdown("```ts\nabcdefghijklmnop\n```", 1, 0, defaultMarkdownTheme);
+		const rows = markdown.render(12);
+		assert.ok(rows.every((row) => visibleWidth(row) === 12));
+		assert.deepStrictEqual(rows.map((line) => stripAnsi(line).trimEnd()), [
+			" ```ts",
+			"   abcdefgh",
+			"   ijklmnop",
+			" ```",
+		]);
+	});
+
 	describe("Transforms", () => {
 		it("caches transformed Markdown by source and available width", () => {
 			const calls: Array<{ source: string; availableWidth: number }> = [];
@@ -398,7 +410,7 @@ describe("Markdown component", () => {
 
 			const lines = markdown.render(24).map((line) => stripAnsi(line).trimEnd());
 
-			assert.deepStrictEqual(lines, ["- ```ts", "    alpha beta gamma", "  delta epsilon zeta", "  ```"]);
+			assert.deepStrictEqual(lines, ["- ```ts", "    alpha beta gamma", "    delta epsilon zeta", "  ```"]);
 		});
 	});
 

@@ -55,17 +55,19 @@ export class StreamingFence {
 		if (this.width === width && this.rendered === this.lines.length && this.renderedTail === this.tail) return 0;
 		const padding = Math.min(paddingX, Math.max(0, Math.floor((width - 1) / 2)));
 		const margin = " ".repeat(padding);
-		const append = (line: string) => {
-			const formatted = wrapTextWithAnsi(line, Math.max(1, width - padding * 2)).map(
-				(row) => margin + row + margin + " ".repeat(Math.max(0, width - visibleWidth(row) - padding * 2)),
-			);
-			for (const row of formatted) rows.push(row);
+		const contentWidth = Math.max(1, width - padding * 2);
+		const append = (line: string, indentWidth = 0) => {
+			const indent = " ".repeat(Math.min(indentWidth, contentWidth - 1));
+			for (const row of wrapTextWithAnsi(line, contentWidth - indent.length)) {
+				const padded = margin + indent + row + margin;
+				rows.push(padded + " ".repeat(Math.max(0, width - visibleWidth(padded))));
+			}
 		};
 		const appendCode = (raw: string) => {
 			const expanded = raw.replace(/\r$/, "").replace(/\t/g, "   ");
 			const line = this.stripIndent ? expanded.replace(this.stripIndent, "") : expanded;
 			const highlighted = highlightCode(theme, line, this.language);
-			append(`  ${highlighted[0] ?? ""}`);
+			append(highlighted[0] ?? "", 2);
 		};
 		let characters = 0;
 		if (this.width !== width || this.stableRows === undefined) {

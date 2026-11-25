@@ -86,15 +86,24 @@ export function createInput(host: InputHost) {
 					? await resolveAttachments(text, runtime.sessionManager.getCwd(), signal)
 					: { text, images: [] };
 				if (signal.aborted) return;
+				let accepted = false;
 				void runtime
-					.prompt(resolved.text, { streamingBehavior: mode, images: [...images, ...resolved.images] })
+					.prompt(resolved.text, {
+						streamingBehavior: mode,
+						images: [...images, ...resolved.images],
+						preflightResult: () => {
+							accepted = true;
+						},
+					})
 					.catch((error: unknown) => {
-						if (!signal.aborted) host.notices.error(error);
+						if (signal.aborted) return;
+						if (!accepted) restore([{ text: raw, images }]);
+						host.notices.error(error);
 					})
 					.finally(host.changed);
 			} catch (error) {
 				if (signal.aborted) return;
-				restore([{ text, images }]);
+				restore([{ text: raw, images }]);
 				throw error;
 			}
 		};
@@ -177,7 +186,14 @@ export function createInput(host: InputHost) {
 			}),
 		"app.tools.expand": host.toggleExpanded,
 		"app.thinking.toggle": host.toggleThinking,
-		"app.thinking.cycle": () => launch(() => runtime.cycleThinkingLevel()),
+		"app.thinking.cycle": () =>
+			launch(() => {
+				if (runtime.model && !runtime.supportsThinking()) {
+					host.notices.show("This model does not support thinking.");
+					return;
+				}
+				return runtime.cycleThinkingLevel();
+			}),
 		"app.model.select": () => command("model"),
 		"app.model.cycleForward": () => launch(() => runtime.cycleModel("forward")),
 		"app.model.cycleBackward": () => launch(() => runtime.cycleModel("backward")),

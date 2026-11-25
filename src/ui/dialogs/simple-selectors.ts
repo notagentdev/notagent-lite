@@ -105,37 +105,6 @@ export function createLoginSelector(ctx: DialogContext, options: LoginSelectorOp
 	});
 }
 
-/** How far the user trusts the project in the working directory. */
-export type TrustChoice = "session" | "remember" | "deny";
-
-const TRUST_CHOICES: readonly { readonly choice: TrustChoice; readonly label: string }[] = [
-	{ choice: "session", label: "Yes, for this session" },
-	{ choice: "remember", label: "Yes, and remember this project" },
-	{ choice: "deny", label: "No" },
-];
-
-export interface TrustPromptOptions {
-	readonly cwd: string;
-	readonly onSelect: (choice: TrustChoice) => void;
-	/** Dismissing the prompt; the host treats it as no trust. */
-	readonly onCancel: () => void;
-}
-
-/** The trust prompt: trust the project's extensions, hooks and settings for this session, remember it, or not. */
-export function createTrustPrompt(
-	ctx: DialogContext,
-	options: TrustPromptOptions,
-): ListSelector<(typeof TRUST_CHOICES)[number]> {
-	return new ListSelector(ctx, {
-		title: "Trust this project?",
-		subtitle: options.cwd,
-		items: TRUST_CHOICES,
-		label: (entry) => entry.label,
-		onSelect: (entry) => options.onSelect(entry.choice),
-		onCancel: options.onCancel,
-	});
-}
-
 /** A user message on the active path, to fork from. */
 export interface ForkCandidate {
 	readonly entryId: string;

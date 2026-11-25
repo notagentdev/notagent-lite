@@ -6,9 +6,7 @@ import {
 	createLoginSelector,
 	createThemeSelector,
 	createThinkingSelector,
-	createTrustPrompt,
 	createUserMessageSelector,
-	type TrustChoice,
 } from "../../../src/ui/dialogs/simple-selectors.ts";
 import { expectExactWidth, frame, WIDTHS } from "../helpers.ts";
 import { dialogContext, KEY, typeText } from "./dialog-helpers.ts";
@@ -163,26 +161,6 @@ describe("list selectors", () => {
 		expect(rowsWith(selector.render(60), "configured")).toEqual([" →   OpenAI  not configured"]);
 	});
 
-	it("asks for project trust with three choices", () => {
-		const choices: TrustChoice[] = [];
-		const prompt = createTrustPrompt(dialogContext(), {
-			cwd: "/work/demo",
-			onSelect: (choice) => choices.push(choice),
-			onCancel: () => undefined,
-		});
-		expect(frame(prompt.render(60)).slice(2, 8)).toEqual([
-			" Trust this project?",
-			" /work/demo",
-			"",
-			" →   Yes, for this session",
-			"     Yes, and remember this project",
-			"     No",
-		]);
-		prompt.handleInput(KEY.down);
-		prompt.handleInput(KEY.enter);
-		expect(choices).toEqual(["remember"]);
-	});
-
 	it("starts the fork selector on the latest user message", () => {
 		const chosen: string[] = [];
 		const selector = createUserMessageSelector(dialogContext(), {
@@ -274,10 +252,6 @@ describe("width", () => {
 			const models = [{ provider: long, id: long, name: long, contextWindow: 1000, reasoning: true }];
 			expectExactWidth(
 				new ModelSelector(ctx, { models, onSelect: () => undefined, onCancel: () => undefined }).render(width),
-				width,
-			);
-			expectExactWidth(
-				createTrustPrompt(ctx, { cwd: long, onSelect: () => undefined, onCancel: () => undefined }).render(width),
 				width,
 			);
 			const login = new LoginDialog(ctx, { providerName: long, hyperlinks: false, onCancel: () => undefined });

@@ -19,7 +19,13 @@ export {
 	validateThemeJson,
 } from "../config/index.ts";
 export { CustomEditor, PROMPT_GLYPH, scrollBorder } from "./chrome/custom-editor.ts";
-export { Footer, type FooterPrompt, type FooterState, type FooterUsage } from "./chrome/footer.ts";
+export {
+	Footer,
+	type FooterPrompt,
+	type FooterState,
+	type FooterUsage,
+	lastRequestCacheHitRate,
+} from "./chrome/footer.ts";
 export { PendingMessages, type PendingMessagesState } from "./chrome/pending-messages.ts";
 export { StartupHeader, type StartupInfo } from "./chrome/startup-header.ts";
 export {
@@ -50,15 +56,12 @@ export {
 	createLoginSelector,
 	createThemeSelector,
 	createThinkingSelector,
-	createTrustPrompt,
 	createUserMessageSelector,
 	type ForkCandidate,
 	type LoginProvider,
 	type LoginSelectorOptions,
 	type ThemeSelectorOptions,
 	type ThinkingSelectorOptions,
-	type TrustChoice,
-	type TrustPromptOptions,
 	type UserMessageSelectorOptions,
 } from "./dialogs/simple-selectors.ts";
 export { layoutTree, TREE_FILTERS, type TreeFilter, type TreeRow } from "./dialogs/tree-model.ts";

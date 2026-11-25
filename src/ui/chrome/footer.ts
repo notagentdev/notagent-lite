@@ -109,10 +109,11 @@ export class Footer implements Component {
 		if (usage.output !== 0) parts.push(`↓${formatTokenCount(usage.output)}`);
 		if (usage.cacheRead !== 0) parts.push(`R${formatTokenCount(usage.cacheRead)}`);
 		if (usage.cacheWrite !== 0) parts.push(`W${formatTokenCount(usage.cacheWrite)}`);
-		const rate = cacheHitRate(state.latestPrompt);
+		const rate = lastRequestCacheHitRate(state.latestPrompt);
 		if ((usage.cacheRead > 0 || usage.cacheWrite > 0) && rate !== undefined) parts.push(`CHR${rate.toFixed(1)}%`);
 		if (!state.subscription && usage.cost !== 0) parts.push(`$${usage.cost.toFixed(3)}`);
-		const percent = state.contextPercent;
+		const hasMeasuredUsage = usage.input + usage.output + usage.cacheRead + usage.cacheWrite > 0;
+		const percent = state.contextPercent ?? (state.contextWindow === 0 || !hasMeasuredUsage ? 0 : undefined);
 		const window = formatTokenCount(state.contextWindow);
 		const context = percent === undefined ? `?/${window}` : `${percent.toFixed(1)}%/${window}`;
 		if (percent !== undefined && percent > 90) parts.push(theme.fg("error", context));
@@ -148,7 +149,7 @@ export class Footer implements Component {
 }
 
 /** cacheRead / (input + cacheRead + cacheWrite) of the latest prompt, in percent. */
-function cacheHitRate(prompt: FooterPrompt | undefined): number | undefined {
+export function lastRequestCacheHitRate(prompt: FooterPrompt | undefined): number | undefined {
 	if (prompt === undefined) return undefined;
 	const total = prompt.input + prompt.cacheRead + prompt.cacheWrite;
 	return total > 0 ? (prompt.cacheRead / total) * 100 : undefined;

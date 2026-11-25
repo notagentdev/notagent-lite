@@ -3,7 +3,7 @@ import markedCjkFriendly from "marked-cjk-friendly";
 import { renderLatex } from "../latex.ts";
 import { getCapabilities, hyperlink, isImageLine } from "../terminal-image.ts";
 import type { Component } from "../tui.ts";
-import { applyBackgroundToLine, cjkPunctuationRegex, flattenLines, visibleWidth, wrapTextWithAnsi } from "../utils.ts";
+import { applyBackgroundToLine, cjkPunctuationRegex, flattenLines, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "../utils.ts";
 
 const STRICT_STRIKETHROUGH_REGEX = /^(~~)(?=[^\s~])((?:\\.|[^\\])*?(?:\\.|[^\s~\\]))\1(?=[^~]|$)/;
 
@@ -643,7 +643,11 @@ export class Markdown implements Component {
 			}
 
 			case "code": {
-				const indent = this.theme.codeBlockIndent ?? "  ";
+				const indent = truncateToWidth(this.theme.codeBlockIndent ?? "  ", Math.max(0, width - 1), "");
+				const codeWidth = Math.max(1, width - visibleWidth(indent));
+				const appendCode = (line: string) => {
+					for (const row of wrapTextWithAnsi(line, codeWidth)) lines.push(indent + row);
+				};
 				lines.push(this.theme.codeBlockBorder(`\`\`\`${token.lang || ""}`));
 				if (this.theme.highlightCode) {
 					const key = `${token.lang ?? ""}\0${token.text}`;
@@ -653,13 +657,13 @@ export class Markdown implements Component {
 						this.blockHighlightedCode?.set(key, highlighted);
 					}
 					for (const hlLine of highlighted) {
-						lines.push(`${indent}${hlLine}`);
+						appendCode(hlLine);
 					}
 				} else {
 					// Split code by newlines and style each line
 					const codeLines = token.text.split("\n");
 					for (const codeLine of codeLines) {
-						lines.push(`${indent}${this.theme.codeBlock(codeLine)}`);
+						appendCode(this.theme.codeBlock(codeLine));
 					}
 				}
 				lines.push(this.theme.codeBlockBorder("```"));

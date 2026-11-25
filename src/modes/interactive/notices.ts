@@ -37,8 +37,8 @@ export class Notices {
 		else this.show(errorText(error), "error");
 	}
 
-	trust(trusted: boolean): void {
-		this.show(trusted ? "Project trusted." : "Project-local resources skipped because this project is untrusted.");
+	noModel(): void {
+		this.show("No model selected. Use /model to select a model or /login to configure credentials.", "warning");
 	}
 
 	hookDeclaration(diagnostic: HookLoadDiagnostic): void {
@@ -104,7 +104,13 @@ export class Notices {
 				);
 				break;
 			case "auto_retry_end":
-				if (!event.success && event.finalError) this.show(event.finalError, "error");
+				if (!event.success && event.finalError) {
+					const text =
+						event.finalError === "Retry cancelled"
+							? event.finalError
+							: `Retry failed after ${event.attempt} attempts: ${event.finalError}`;
+					this.show(text, "error");
+				}
 				break;
 			case "compaction_end":
 				if (event.errorMessage && event.reason !== "manual") this.show(event.errorMessage, "failure");

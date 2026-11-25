@@ -28,8 +28,8 @@ export function appKeybindingDefinitions(platform: KeybindingPlatform): Record<A
 	const windows = usesWindowsKeybindings(platform);
 	const mac = platform.os === "darwin";
 	return {
-		"app.interrupt": { defaultKeys: "escape", description: "Cancel or abort" },
-		"app.clear": { defaultKeys: "ctrl+c", description: "Clear editor" },
+		"app.interrupt": { defaultKeys: "escape", description: "Cancel completion or interrupt the current operation" },
+		"app.clear": { defaultKeys: "ctrl+c", description: "Clear editor (press twice to exit)" },
 		"app.exit": { defaultKeys: "ctrl+d", description: "Exit when editor is empty" },
 		"app.suspend": { defaultKeys: platform.os === "win32" ? [] : "ctrl+z", description: "Suspend to background" },
 		"app.thinking.cycle": { defaultKeys: "shift+tab", description: "Cycle thinking level" },
@@ -73,7 +73,7 @@ export function appKeybindingDefinitions(platform: KeybindingPlatform): Record<A
 			defaultKeys: "ctrl+backspace",
 			description: "Delete session when query is empty",
 		},
-		"app.models.save": { defaultKeys: "ctrl+s", description: "Save model selection" },
+		"app.models.save": { defaultKeys: "ctrl+s", description: "Save selected model as default" },
 		"app.models.enableAll": { defaultKeys: "ctrl+a", description: "Enable all models" },
 		"app.models.clearAll": { defaultKeys: "ctrl+x", description: "Clear all models" },
 		"app.models.toggleProvider": { defaultKeys: "ctrl+p", description: "Toggle all models for provider" },
@@ -228,6 +228,60 @@ export function parseKeybindingsConfig(raw: unknown, definitions: KeybindingDefi
 	return { config, problems };
 }
 
+const editorKeys = Object.keys(TUI_KEYBINDINGS).filter((id) => id.startsWith("tui.editor."));
+const fullscreenKeys = Object.keys(TUI_KEYBINDINGS).filter((id) => id.startsWith("tui.altScreen."));
+const selectionKeys = Object.keys(TUI_KEYBINDINGS).filter((id) => id.startsWith("tui.select."));
+const treeKeys = [
+	"app.tree.foldOrUp",
+	"app.tree.unfoldOrDown",
+	"app.tree.editLabel",
+	"app.tree.toggleLabelTimestamp",
+	"app.tree.filter.default",
+	"app.tree.filter.noTools",
+	"app.tree.filter.userOnly",
+	"app.tree.filter.labeledOnly",
+	"app.tree.filter.all",
+	"app.tree.filter.cycleForward",
+	"app.tree.filter.cycleBackward",
+];
+
+const HOTKEY_GROUPS: readonly (readonly [title: string, actions: readonly string[]])[] = [
+	["Editing", [...editorKeys, "tui.input.newLine", "tui.input.tab", "app.clipboard.pasteImage", "app.editor.external"]],
+	["Sending and queueing", ["tui.input.submit", "app.message.followUp", "app.message.dequeue"]],
+	["Interrupting and leaving", ["app.interrupt", "app.clear", "app.exit", "app.suspend"]],
+	[
+		"Models and thinking",
+		["app.model.select", "app.model.cycleForward", "app.model.cycleBackward", "app.thinking.cycle"],
+	],
+	["Sessions", ["app.session.new", "app.session.tree", "app.session.fork", "app.session.resume"]],
+	["Display", ["app.tools.expand", "app.thinking.toggle", "app.message.copy"]],
+	["Fullscreen display", fullscreenKeys],
+	["Select model (/model)", [...selectionKeys, "tui.input.tab", "app.models.save"]],
+	[
+		"Resume session (/resume)",
+		[
+			...selectionKeys,
+			"tui.input.tab",
+			"app.session.toggleSort",
+			"app.session.toggleNamedFilter",
+			"app.session.togglePath",
+		],
+	],
+	["Session tree (/tree)", [...selectionKeys, ...treeKeys]],
+	["Thinking level (/thinking)", selectionKeys],
+	["Settings (/settings)", selectionKeys],
+	["Theme (/theme)", selectionKeys],
+	["Fork from message (/fork)", selectionKeys],
+	["Summarize branch?", selectionKeys],
+];
+
+const HOTKEY_DESCRIPTIONS: Readonly<Record<string, string>> = {
+	"tui.editor.yank": "Paste the most recently deleted text",
+	"tui.editor.yankPop": "Cycle through deleted text after pasting",
+	"tui.input.tab": "Complete a path or command",
+	"tui.input.submit": "Send message or queue it as steering while busy",
+};
+
 export interface AppKeybindingsOptions {
 	readonly platform: KeybindingPlatform;
 	/** Returns the current parsed content of `keybindings.json` (undefined when there is none); `reload()` calls it. */
@@ -263,6 +317,29 @@ export class AppKeybindingsManager extends TuiKeybindingsManager implements Keyb
 
 	getEffectiveConfig(): KeybindingsConfig {
 		return this.getResolvedBindings();
+	}
+
+	/** A reference for the editor and active application controls, using the current key assignments. */
+	formatHotkeys(): string {
+		const effective = this.getEffectiveConfig();
+		return HOTKEY_GROUPS.flatMap(([title, actions]) => {
+			const lines = actions.flatMap((id) => {
+				const assigned = effective[id];
+				if (!assigned?.length) return [];
+				const keys = formatKeys(Array.isArray(assigned) ? assigned : [assigned], {
+					capitalize: true,
+					macOS: this.platform.os === "darwin",
+				});
+				const description =
+					id === "tui.input.tab" && title === "Select model (/model)"
+						? "Switch between scoped and all models"
+						: id === "tui.input.tab" && title === "Resume session (/resume)"
+							? "Switch between current directory and all sessions"
+							: (HOTKEY_DESCRIPTIONS[id] ?? this.definitionsById[id]?.description);
+				return description ? [`${keys}  ${description}`] : [];
+			});
+			return lines.length ? [[title, ...lines].join("\n")] : [];
+		}).join("\n\n");
 	}
 
 	/** Why entries of the user's file were not applied. */

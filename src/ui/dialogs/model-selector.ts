@@ -111,7 +111,13 @@ export class ModelSelector implements Component, Focusable {
 			...scopeLine,
 			...this.search.render(this.ctx, width),
 			blankRow(width),
-			...this.list.render(this.ctx, width, "No matching models"),
+			...this.list.render(
+				this.ctx,
+				width,
+				this.all.length === 0 && this.scoped.length === 0
+					? "No models available. Use /login to add provider credentials."
+					: "No matching models",
+			),
 			blankRow(width),
 			...hintRows(hints, width),
 		]);

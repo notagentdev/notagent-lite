@@ -48,7 +48,15 @@ function timeoutSeconds(item: ToolItem, ctx: RenderContext): number | undefined 
 
 function outputRows(item: ToolItem, ctx: RenderContext, width: number): string[] {
 	const { theme } = ctx;
-	const output = resultText(item.result).trim();
+	const text = resultText(item.result).trim();
+	const fallbackWarning = truncationWarning(item);
+	// The shell tool also includes the notice in its model-facing text.
+	const embeddedWarning = fallbackWarning
+		? /\n\n(\[Showing (?:lines \d+-\d+ of \d+|last [^\n]+ starting at line \d+)[^\n]*?\. (?:Full output: |Could not save the full output)[^\n]*\])$/.exec(
+				text,
+			)
+		: null;
+	const output = embeddedWarning ? text.slice(0, embeddedWarning.index) : text;
 	const visual =
 		output === "" ? [] : output.split("\n").flatMap((line) => wrapRows(theme.fg("toolOutput", line), width));
 	const rows: string[] = [];
@@ -59,7 +67,7 @@ function outputRows(item: ToolItem, ctx: RenderContext, width: number): string[]
 	} else {
 		appendRows(rows, visual);
 	}
-	const warning = truncationWarning(item);
+	const warning = embeddedWarning?.[1] ?? fallbackWarning;
 	if (warning !== undefined) appendRows(rows, wrapRows(theme.fg("warning", warning), width));
 	const timing = timingText(item, ctx.frame.now);
 	if (timing !== undefined) rows.push(theme.fg("muted", `(${timing})`));
