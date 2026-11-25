@@ -1,4 +1,5 @@
 export { createNoopUI } from "./context.ts";
+export { withinExtensionDeadline } from "./deadline.ts";
 export type {
 	DiscoveredExtension,
 	ExtensionDiscoveryOptions,

@@ -1,18 +1,10 @@
-import {
-	CancellableLoader,
-	Container,
-	getKeybindings,
-	type Keybinding,
-	Loader,
-	Spacer,
-	Text,
-	type TUI,
-} from "@better-pi/tui";
+import { CancellableLoader, Container, type Keybinding, Loader, Spacer, Text, type TUI } from "@better-pi/tui";
 import type { ThemeContract } from "../ui/index.ts";
 import {
 	createKeybindingHints,
 	getEditorTheme as editorTheme,
 	getActiveTheme,
+	getHostKeybindings,
 	getLanguageFromPath,
 	highlightCode as highlight,
 	liveTheme,
@@ -100,7 +92,7 @@ export function highlightCode(code: string, language?: string): string[] {
 }
 
 function hints() {
-	return createKeybindingHints(liveTheme, getKeybindings(), process.platform === "darwin");
+	return createKeybindingHints(liveTheme, getHostKeybindings(), process.platform === "darwin");
 }
 
 export function keyText(keybinding: Keybinding): string {

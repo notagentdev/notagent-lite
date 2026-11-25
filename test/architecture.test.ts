@@ -24,7 +24,7 @@ function staticSpecifier(source: unknown): string | undefined {
 		return value.cooked;
 }
 
-function* dependencies(value: unknown): Generator<{ specifier: string; typeOnly: boolean }> {
+function* dependencies(value: unknown): Generator<{ specifier: string | undefined; typeOnly: boolean }> {
 	if (Array.isArray(value)) {
 		for (const child of value) yield* dependencies(child);
 		return;
@@ -32,7 +32,7 @@ function* dependencies(value: unknown): Generator<{ specifier: string; typeOnly:
 	if (typeof value !== "object" || value === null) return;
 	if ("source" in value) {
 		const specifier = staticSpecifier(value.source);
-		if (specifier?.startsWith("."))
+		if (specifier?.startsWith(".") || ("type" in value && value.type === "ImportExpression" && specifier === undefined))
 			yield {
 				specifier,
 				typeOnly:
@@ -68,17 +68,39 @@ it("enforces the documented value layers and public module entry points across s
 			violations.push(`${file} belongs to an undocumented module`);
 			continue;
 		}
-		const path = join(root, file);
-		const ast = parseAst(await readFile(path, "utf8"), { lang: "ts" });
-		for (const { specifier, typeOnly } of dependencies(ast)) {
-			const destination = relative(root, resolve(dirname(path), specifier));
-			const [target] = destination.split(sep);
-			if (target === segments[0]) continue;
-			const to = target && layers.get(target);
-			if (destination !== join(target ?? "", "index.ts") || !to || (!typeOnly && to <= from)) {
-				violations.push(`${file} → ${specifier}`);
-			}
-		}
+		violations.push(...importViolations(file, await readFile(join(root, file), "utf8"), layers, from));
 	}
 	expect(violations).toEqual([]);
+});
+
+function importViolations(file: string, source: string, layers: ReadonlyMap<string, number>, from: number): string[] {
+	const path = join(root, file);
+	const violations: string[] = [];
+	for (const { specifier, typeOnly } of dependencies(parseAst(source, { lang: "ts" }))) {
+		if (specifier === undefined) {
+			// The extension loader imports an explicitly supplied file URL, including in a consumer install.
+			if (file !== join("extensions", "loader.ts")) violations.push(`${file} → unresolved dynamic import`);
+			continue;
+		}
+		const destination = relative(root, resolve(dirname(path), specifier));
+		const [target] = destination.split(sep);
+		if (target === file.split(sep)[0]) continue;
+		const to = target && layers.get(target);
+		if (destination !== join(target ?? "", "index.ts") || !to || (!typeOnly && to <= from))
+			violations.push(`${file} → ${specifier}`);
+	}
+	return violations;
+}
+
+it("rejects forbidden value edges and unresolved imports while allowing public type edges", () => {
+	const file = join("agent", "mutation.ts");
+	const layers = new Map([
+		["ui", 3],
+		["agent", 7],
+	]);
+	expect(importViolations(file, 'import("../" + "ui/index.ts")', layers, 7)).toEqual([
+		`${file} → unresolved dynamic import`,
+	]);
+	expect(importViolations(file, 'import "../ui/index.ts"', layers, 7)).toEqual([`${file} → ../ui/index.ts`]);
+	expect(importViolations(file, 'import type { Theme } from "../ui/index.ts"', layers, 7)).toEqual([]);
 });

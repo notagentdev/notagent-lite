@@ -1,7 +1,8 @@
-import { type DefaultTextStyle, Markdown, type MarkdownOptions } from "@better-pi/tui";
+import { type DefaultTextStyle, Markdown, type MarkdownOptions, Marked } from "@better-pi/tui";
 import type { Theme } from "../../config/index.ts";
 import { appendRows, blankRow } from "../text/layout.ts";
 import { getMarkdownTheme } from "../theme/component-themes.ts";
+import { openStreamingFence, type StreamingFence } from "./streaming-fence.ts";
 import { formatJsonAnswer, normalizeHeadings } from "./transform.ts";
 
 /** How a markdown slot is drawn. */
@@ -48,6 +49,10 @@ export class ChatMarkdown {
 	private chunks: Chunk[] = [];
 	private committedPrefix = "";
 	private tail: Chunk | undefined;
+	private fence?: StreamingFence;
+	private fencePrefix?: Chunk;
+	private fenceBase?: number;
+	private previousFenceText = "";
 	private frameWidth?: number;
 	private renderedChunks = 0;
 	private settledRows = 0;
@@ -67,15 +72,34 @@ export class ChatMarkdown {
 		if (width !== this.frameWidth) {
 			this.frameWidth = width;
 			this.renderedChunks = this.settledRows = 0;
+			this.rows.length = 0;
+			this.fenceBase = undefined;
 		}
-		this.rows.length = this.settledRows;
+		if (!this.fence || this.renderedChunks < this.chunks.length) this.rows.length = this.settledRows;
+		const previousRenderedChunks = this.renderedChunks;
 		while (this.renderedChunks < this.chunks.length) {
 			const chunk = this.chunks[this.renderedChunks++];
 			if (!chunk) break;
 			appendRows(this.rows, this.renderChunk(chunk, width));
 			this.rows.push(blankRow(width));
 		}
-		this.settledRows = this.rows.length;
+		if (!this.fence || this.renderedChunks !== previousRenderedChunks) this.settledRows = this.rows.length;
+		if (this.fence) {
+			if (this.fenceBase === undefined) {
+				this.rows.length = this.settledRows;
+				if (this.fencePrefix) {
+					appendRows(this.rows, this.renderChunk(this.fencePrefix, width));
+					this.rows.push(blankRow(width));
+				}
+				this.fenceBase = this.rows.length;
+			}
+			const characters = this.fence.render(this.rows, this.fenceBase, width, this.style.paddingX, theme);
+			if (characters) {
+				this.stats.chunkRenders++;
+				this.stats.sourceCharacters += characters;
+			}
+			return this.rows;
+		}
 		const tailRows = this.tail ? this.renderChunk(this.tail, width) : [];
 		if (tailRows.length === 0 && this.rows.length > 0) return this.rows.slice(0, -1);
 		appendRows(this.rows, tailRows);
@@ -84,14 +108,33 @@ export class ChatMarkdown {
 
 	private update(theme: Theme, text: string, streaming: boolean): void {
 		if (this.theme !== theme || !text.startsWith(this.committedPrefix)) this.reset(theme);
+		if (this.fence && (!streaming || !text.startsWith(this.previousFenceText))) this.fence = undefined;
+		if (this.fence?.update(text)) {
+			this.previousFenceText = text;
+			return;
+		}
+		this.fence = undefined;
+		this.fencePrefix = undefined;
+		this.fenceBase = undefined;
+		this.previousFenceText = "";
 		const json = this.style.jsonAnswers ? formatJsonAnswer(text, streaming) : undefined;
 		if (json !== undefined) {
 			if (this.chunks.length > 0) this.reset(theme);
 			this.setTail(theme, json);
 			return;
 		}
-		if (!this.style.defaultStyle?.(theme).bgColor) this.commitParagraphs(theme, text);
-		this.setTail(theme, text.slice(this.committedPrefix.length));
+		if (!this.style.defaultStyle?.(theme).bgColor) this.commitParagraphs(theme, text, streaming);
+		if (this.fence) return;
+		const start = this.committedPrefix.length;
+		if (streaming && !this.style.defaultStyle?.(theme).bgColor) {
+			const offset = trailingFenceOffset(text.slice(start));
+			if (offset !== undefined && this.startFence(text, start + offset)) {
+				const prefix = text.slice(start, start + offset).trimEnd();
+				if (prefix) this.fencePrefix = this.createChunk(theme, prefix);
+				return;
+			}
+		}
+		this.setTail(theme, text.slice(start));
 	}
 
 	private reset(theme: Theme): void {
@@ -99,13 +142,18 @@ export class ChatMarkdown {
 		this.chunks = [];
 		this.committedPrefix = "";
 		this.tail = undefined;
+		this.fence = undefined;
+		this.fencePrefix = undefined;
+		this.fenceBase = undefined;
+		this.previousFenceText = "";
 		this.rows = [];
 		this.renderedChunks = this.settledRows = 0;
 	}
 
-	private commitParagraphs(theme: Theme, text: string): void {
+	private commitParagraphs(theme: Theme, text: string, streaming: boolean): void {
 		for (;;) {
 			const start = this.committedPrefix.length;
+			if (streaming && this.startFence(text, start)) return;
 			const end = closedBlock(text, start);
 			if (end === undefined) return;
 			const paragraph = text.slice(start, end);
@@ -114,6 +162,15 @@ export class ChatMarkdown {
 			this.chunks.push(this.createChunk(theme, paragraph));
 			this.committedPrefix = text.slice(0, next);
 		}
+	}
+
+	private startFence(text: string, start: number): boolean {
+		const fence = openStreamingFence(text, start);
+		if (!fence?.update(text)) return false;
+		this.fence = fence;
+		this.previousFenceText = text;
+		this.tail = undefined;
+		return true;
 	}
 
 	private setTail(theme: Theme, source: string): void {
@@ -154,6 +211,15 @@ export class ChatMarkdown {
 		}
 		return chunk.lines;
 	}
+}
+
+/** Check block ownership once before caching a fence after a structural prefix. */
+function trailingFenceOffset(source: string): number | undefined {
+	if (!/\n\n {0,3}(?:`{3,}|~{3,})/.test(source)) return;
+	const token = new Marked().lexer(source).at(-1);
+	if (token?.type !== "code" || !source.endsWith(token.raw)) return;
+	const offset = source.length - token.raw.length;
+	if (offset && source.slice(offset - 2, offset) === "\n\n") return offset;
 }
 
 /** A complete paragraph that renders the same alone as within the whole text. */

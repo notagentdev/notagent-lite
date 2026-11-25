@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { AgentTool, AgentToolCall, AgentToolCallOutcome } from "@earendil-works/pi-agent-core";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import type { AfterToolContext, RunHost } from "../agent/index.ts";
 import type { ExecuteToolOptions, ToolCallEvent, ToolResultEvent } from "../extensions/index.ts";
 import type { Generation } from "./generation.ts";
+import { awaitPolicy } from "./policy.ts";
 import { errorText } from "./retry.ts";
 
 type Result = AgentToolCallOutcome["result"];
@@ -30,7 +32,7 @@ export async function beforeTool(
 	parent?: string,
 ): Promise<Awaited<ReturnType<NonNullable<RunHost["beforeToolCall"]>>>> {
 	const event: ToolCallEvent = { type: "tool_call", ...fields(toolCall, args, parent) };
-	const policy = await generation.extensions.emitToolCall(event);
+	const policy = await awaitPolicy(() => generation.extensions.emitToolCall(event), signal);
 	if (policy?.block) return { block: true, reason: policy.reason, terminate: policy.terminate };
 	if (typeof args === "object" && args !== null) {
 		for (const name of Object.keys(args)) if (!Object.hasOwn(event.input, name)) Reflect.deleteProperty(args, name);
@@ -38,15 +40,20 @@ export async function beforeTool(
 	}
 	signal.throwIfAborted();
 	const verdict = await generation.hook({ event: "PreToolUse", ...hookFields(toolCall, args) }, signal);
-	if (verdict?.status !== "completed") return undefined;
-	if (verdict.decision === "deny") return { block: true, reason: verdict.reason };
-	if (verdict.decision === "ask") {
+	if (verdict?.status === "completed" && verdict.decision === "deny")
+		return { block: true, reason: verdict.reason, terminate: true };
+	if (verdict?.status === "completed" && verdict.decision === "ask") {
 		const reason = verdict.reason ?? `Approval needed: ${toolCall.name}`;
 		const approved =
 			generation.extensions.hasUI() &&
-			(await generation.extensions.getUIContext().confirm("Allow tool execution?", reason, { signal }));
-		if (!approved) return { block: true, reason };
+			(await awaitPolicy(
+				() => generation.extensions.getUIContext().confirm("Allow tool execution?", reason, { signal }),
+				signal,
+			));
+		if (!approved) return { block: true, reason, terminate: true };
 	}
+	if ((toolCall.name === "write" || toolCall.name === "edit") && !isDeepStrictEqual(args, toolCall.arguments))
+		generation.events.emit({ type: "tool_execution_args", toolCallId: toolCall.id, toolName: toolCall.name, args });
 	return undefined;
 }
 
@@ -55,6 +62,7 @@ export async function afterTool(
 	toolCall: AgentToolCall,
 	args: unknown,
 	result: Result,
+	signal: AbortSignal,
 	parent?: string,
 ): Promise<Awaited<ReturnType<NonNullable<RunHost["afterToolCall"]>>>> {
 	const event: ToolResultEvent = {
@@ -66,7 +74,7 @@ export async function afterTool(
 		usage: result.usage,
 		structuredContent: result.structuredContent,
 	};
-	const changed = await generation.extensions.emitToolResult(event);
+	const changed = await awaitPolicy(() => generation.extensions.emitToolResult(event), signal);
 	generation.observeHook(
 		{
 			event: (changed?.isError ?? event.isError) ? "PostToolUseFailure" : "PostToolUse",
@@ -138,7 +146,7 @@ export async function nestedTool(
 				durationMs = Math.round(performance.now() - started);
 			}
 			if (!signal.aborted) {
-				const changed = await afterTool(generation, toolCall, input, result, parent);
+				const changed = await afterTool(generation, toolCall, input, result, signal, parent);
 				if (changed) result = { ...result, ...changed };
 			}
 		}
@@ -153,8 +161,8 @@ export async function nestedTool(
 export function toolHooks(generation: Generation): Pick<RunHost, "beforeToolCall" | "afterToolCall"> {
 	return {
 		beforeToolCall: ({ toolCall, args }, signal) => beforeTool(generation, toolCall, args, signal),
-		afterToolCall: ({ toolCall, args, result, isError }: AfterToolContext) =>
-			afterTool(generation, toolCall, args, { ...result, isError }),
+		afterToolCall: ({ toolCall, args, result, isError }: AfterToolContext, signal) =>
+			afterTool(generation, toolCall, args, { ...result, isError }, signal),
 	};
 }
 

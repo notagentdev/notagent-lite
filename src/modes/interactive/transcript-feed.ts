@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, AssistantMessageEvent, Usage } from "@earendil-works/pi-ai";
 import type { RuntimeEvent, SessionRuntime } from "../../core/index.ts";
@@ -160,6 +161,9 @@ export class TranscriptFeed {
 					this.message(event.message, this.id("message"));
 					this.chargeMessage(event.message);
 				}
+				break;
+			case "tool_execution_args":
+				this.updateToolArguments(event.toolCallId, event.args);
 				break;
 			case "tool_execution_start":
 			case "tool_execution_update":
@@ -388,8 +392,9 @@ export class TranscriptFeed {
 	private showEditPreview(item: ToolItem): void {
 		const { toolCallId, args } = item;
 		const signal = this.previewLifetime.signal;
-		void this.startEditPreview(toolCallId, args).then((editPreview) => {
-			if (signal.aborted) return;
+		const preview = this.startEditPreview(toolCallId, args);
+		void preview.then((editPreview) => {
+			if (signal.aborted || this.editPreviews.get(toolCallId) !== preview) return;
 			const current = this.tools.get(toolCallId);
 			if (!current || current.id !== item.id || current.status === "success") return;
 			this.putTool({ ...current, editPreview });
@@ -399,7 +404,7 @@ export class TranscriptFeed {
 	private call(id: string, name: string, args: unknown, complete: boolean): ToolItem {
 		const prior = this.tools.get(id);
 		if (prior?.argsComplete) return prior;
-		const values = toolArgs(args);
+		const values = name === "edit" ? structuredClone(toolArgs(args)) : toolArgs(args);
 		const item: ToolItem = {
 			kind: "tool",
 			id: prior?.id ?? this.id("tool"),
@@ -424,6 +429,24 @@ export class TranscriptFeed {
 		this.putTool(item);
 		if (name === "edit" && complete && !this.replaying && !item.renderers?.renderCall) this.showEditPreview(item);
 		return item;
+	}
+
+	private updateToolArguments(id: string, input: unknown): void {
+		const previous = this.tools.get(id);
+		if (!previous) return;
+		const args = toolArgs(input);
+		if (isDeepStrictEqual(args, previous.args)) return;
+		this.editPreviews.delete(id);
+		const item: ToolItem = {
+			...previous,
+			args,
+			argsComplete: true,
+			editPreview: undefined,
+			writePreview:
+				previous.toolName === "write" && typeof args.content === "string" ? writePreviewLines(args.content) : undefined,
+		};
+		this.putTool(item);
+		if (item.toolName === "edit" && !item.renderers?.renderCall) this.showEditPreview(item);
 	}
 
 	private toolEvent(event: ToolEvent): void {

@@ -5,6 +5,7 @@ import type { StreamOptions } from "../models/index.ts";
 import { type BuildSystemPromptOptions, buildSystemPrompt } from "../resources/index.ts";
 import type { BashExecutionMessage } from "../session/index.ts";
 import type { Generation } from "./generation.ts";
+import { awaitPolicy } from "./policy.ts";
 
 function bashText(message: BashExecutionMessage): string {
 	let text = `Ran \`${message.command}\`\n`;
@@ -94,12 +95,14 @@ export function streamRequest(
 			const pinned = generation.folding ? pinFoldFrontier(payload, physical.api) : payload;
 			const changed = await options.onPayload?.(pinned, physical);
 			const input = changed === undefined ? pinned : changed;
-			const replacement = await runner.emitBeforeProviderRequest(input);
+			const replacement = await awaitPolicy(() => runner.emitBeforeProviderRequest(input), options.signal);
 			options.signal?.throwIfAborted();
 			return replacement === undefined ? input : replacement;
 		},
-		transformHeaders: async (headers) =>
-			runner.emitBeforeProviderHeaders((await options.transformHeaders?.(headers)) ?? headers),
+		transformHeaders: async (headers) => {
+			const input = (await options.transformHeaders?.(headers)) ?? headers;
+			return awaitPolicy(() => runner.emitBeforeProviderHeaders(input), options.signal);
+		},
 		onResponse: async (response, physical) => {
 			generation.notifyExtension({
 				type: "after_provider_response",

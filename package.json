@@ -19,6 +19,10 @@
 		"dist",
 		"README.md",
 		"COMPATIBILITY.md",
+		"NOTICE",
+		"docs",
+		"packages/tui/PATCHES.md",
+		"packages/tui/LICENSE",
 		"LICENSE"
 	],
 	"engines": {
@@ -27,7 +31,11 @@
 	"workspaces": [
 		"packages/*"
 	],
+	"bundleDependencies": [
+		"@better-pi/tui"
+	],
 	"scripts": {
+		"prepack": "npm run build",
 		"dev": "node src/cli.ts",
 		"build": "npm run build --workspace @better-pi/tui && tsc -p tsconfig.build.json && node --input-type=module -e \"import { chmodSync } from 'node:fs'; chmodSync('dist/cli.js', 0o755);\"",
 		"typecheck": "tsc --noEmit",
@@ -55,6 +63,7 @@
 		"@biomejs/biome": "2.6.9",
 		"@types/node": "22.19.19",
 		"@types/proper-lockfile": "4.1.4",
+		"rolldown": "1.2.19",
 		"typescript": "7.0.2",
 		"vitest": "5.1.1"
 	}

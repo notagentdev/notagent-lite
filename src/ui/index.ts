@@ -85,6 +85,7 @@ export {
 	formatKeyText,
 	type KeyTextOptions,
 } from "./shared/keybinding-hints.ts";
+export { getHostKeybindings, keyboundTerminal, withHostKeybindings } from "./shared/keybinding-scope.ts";
 export {
 	type CompactionReason,
 	type IndicatorOptions,

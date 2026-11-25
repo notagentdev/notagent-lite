@@ -1,15 +1,17 @@
 import { dirname, isAbsolute, resolve } from "node:path";
 import type { ResourceExtensionPaths } from "../resources/index.ts";
 import type { Generation } from "./generation.ts";
+import { awaitPolicy } from "./policy.ts";
 
 type ExtensionPath = { path: string; extensionPath: string };
 
 export async function discoverResources(
 	generation: Generation,
 	reason: "startup" | "reload",
+	signal: AbortSignal,
 ): Promise<ResourceExtensionPaths> {
 	if (!generation.extensions.hasHandlers("resources_discover")) return {};
-	const paths = await generation.extensions.emitResourcesDiscover(generation.cwd, reason);
+	const paths = await awaitPolicy(() => generation.extensions.emitResourcesDiscover(generation.cwd, reason), signal);
 	const owned = ({ path, extensionPath }: ExtensionPath) => {
 		const baseDir = isAbsolute(extensionPath) ? dirname(extensionPath) : generation.cwd;
 		return {

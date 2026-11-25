@@ -5,12 +5,10 @@ import {
 	type Component,
 	Container,
 	getCapabilities,
-	getKeybindings,
 	isFocusable,
 	matchesKey,
 	ProcessTerminal,
 	ScrollView,
-	setKeybindings,
 	TruncatedText,
 	TuiAltScreen,
 	TuiMainScreen,
@@ -34,6 +32,7 @@ import {
 	type FooterState,
 	getActiveTheme,
 	getEditorTheme,
+	keyboundTerminal,
 	mergeDemand,
 	NO_ANIMATION,
 	PendingMessages,
@@ -45,6 +44,7 @@ import {
 	type Theme,
 	Transcript,
 	type TrustChoice,
+	withHostKeybindings,
 } from "../../ui/index.ts";
 import { findFiles } from "./attachments.ts";
 import { createCommands } from "./commands.ts";
@@ -108,12 +108,12 @@ export class InteractiveApp {
 	private ran = false;
 	private demand = NO_ANIMATION;
 	private keyConfig: unknown;
-	private providerCount = 0;
 	private shortcuts: ReturnType<SessionRuntime["extensionRunner"]["getShortcuts"]> = new Map();
 	private programStatus = "";
 	private focused = true;
 	private readonly cleanupErrors: unknown[] = [];
 	private readonly failures: unknown[] = [];
+	private providerCount = 0;
 	private themeLoad = 0;
 	private themeChoice = 0;
 	private acceptingInput = false;
@@ -128,7 +128,14 @@ export class InteractiveApp {
 		this.trackedLeaf = this.session.getLeafId();
 		this.generation = runtime.extensionRunner;
 		const settings = runtime.settingsManager;
-		const terminal = options.terminal ?? new ProcessTerminal();
+		this.keys = new AppKeybindingsManager({
+			platform: {
+				os: options.platform ?? process.platform,
+				wsl: Boolean(process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP),
+			},
+			readUserConfig: () => (options.readKeybindings ? options.readKeybindings() : this.keyConfig),
+		});
+		const terminal = keyboundTerminal(options.terminal ?? new ProcessTerminal(), this.keys);
 		const mode = options.tuiMode ?? settings.getSettings().tuiMode ?? "regular";
 		const clipboard = options.copyText ?? copyText;
 		this.tui =
@@ -143,13 +150,7 @@ export class InteractiveApp {
 					})
 				: new TuiMainScreen(terminal, settings.getShowHardwareCursor());
 		this.tui.setClearOnShrink(settings.getClearOnShrink());
-		this.keys = new AppKeybindingsManager({
-			platform: {
-				os: options.platform ?? process.platform,
-				wsl: Boolean(process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP),
-			},
-			readUserConfig: () => (options.readKeybindings ? options.readKeybindings() : this.keyConfig),
-		});
+
 		this.themes = new Themes(settings, options.themes);
 		this.theme = this.themes.selected(settings) ?? this.themes.fallback();
 		this.scheduler = new AnimationScheduler<ReturnType<typeof setTimeout>>(
@@ -355,7 +356,7 @@ export class InteractiveApp {
 			},
 			footerData: {
 				getGitBranch: () => this.branch ?? null,
-				getAvailableProviderCount: () => this.providerCount,
+				getAvailableProviderCount: () => this.availableProviderCount(),
 				getExtensionStatuses: () => new Map(this.extension.statuses),
 				onBranchChange: (callback) => {
 					this.footerListeners.add(callback);
@@ -654,7 +655,12 @@ export class InteractiveApp {
 		void this.runtime
 			.waitForIdle()
 			.then(async () => {
-				if (this.generation === generation && !this.lifetime.signal.aborted) await this.loadThemes();
+				if (
+					this.generation === generation &&
+					!this.lifetime.signal.aborted &&
+					this.runtime.extensionResourcePaths.themePaths?.length
+				)
+					await this.loadThemes(false);
 			})
 			.catch((error: unknown) => {
 				if (this.generation !== generation || this.lifetime.signal.aborted) return;
@@ -878,9 +884,13 @@ export class InteractiveApp {
 		this.shortcuts = this.runtime.extensionRunner.getShortcuts(this.keys.getEffectiveConfig());
 	}
 
+	private availableProviderCount(): number {
+		return new Set(this.runtime.modelRuntime.getAvailableSnapshot().map(({ provider }) => provider)).size;
+	}
+
 	private refreshProviders(): void {
-		const count = new Set(this.runtime.modelRuntime.getAvailableSnapshot().map(({ provider }) => provider)).size;
-		this.providerCount = count;
+		this.providerCount = this.availableProviderCount();
+
 		this.refreshFooter();
 		this.changed();
 	}
@@ -1042,12 +1052,14 @@ export class InteractiveApp {
 		}
 	}
 
-	async run(): Promise<number> {
+	run(): Promise<number> {
+		return withHostKeybindings(this.keys, () => this.runHost());
+	}
+
+	private async runHost(): Promise<number> {
 		if (this.ran) throw new Error("An interactive app can only run once");
 		this.ran = true;
-		const previousKeys = getKeybindings();
 		const previousTheme = getActiveTheme();
-		setKeybindings(this.keys);
 		setActiveTheme(this.theme);
 		const fatal = (error: unknown) => {
 			if (!this.failures.includes(error)) this.failures.push(error);
@@ -1071,16 +1083,24 @@ export class InteractiveApp {
 		process.on("unhandledRejection", fatal);
 		let exitCode = 1;
 		const unsubscribe = this.runtime.subscribe((event) => {
-			try {
-				this.runtimeEvent(event);
-			} catch (error) {
-				fatal(error);
-			}
+			withHostKeybindings(this.keys, () => {
+				try {
+					this.runtimeEvent(event);
+				} catch (error) {
+					fatal(error);
+				}
+			});
 		});
 		try {
 			this.options.onSignalHandoff?.();
 			this.runtime.bindExtensions({
 				uiContext: this.extension.ui,
+				beforeSessionStart: async () => {
+					if (this.runtime.extensionRunner === this.generation) return;
+					this.syncGeneration();
+					await this.loadThemes();
+				},
+				runExtension: (run) => withHostKeybindings(this.keys, run),
 				mode: "tui",
 				shutdownHandler: () => this.quit.resolve(0),
 			});
@@ -1148,7 +1168,6 @@ export class InteractiveApp {
 				unbindSignals();
 				process.off("uncaughtException", fatal);
 				process.off("unhandledRejection", fatal);
-				setKeybindings(previousKeys);
 				setActiveTheme(previousTheme);
 			}
 		}

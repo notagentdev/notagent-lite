@@ -7,6 +7,7 @@ import type { AgentSessionEvent } from "./types.ts";
 export type RuntimeEvent =
 	| Exclude<AgentSessionEvent, { type: "message_end" }>
 	| (Extract<AgentSessionEvent, { type: "message_end" }> & { readonly uncommitted?: true })
+	| { type: "tool_execution_args"; toolCallId: string; toolName: string; args: unknown }
 	| { type: "resource_diagnostic"; diagnostic: ResourceDiagnostic }
 	| { type: "hook_load_diagnostic"; diagnostic: HookLoadDiagnostic }
 	| { type: "extension_error"; error: ExtensionError }

@@ -8,6 +8,7 @@ import { runCompaction } from "./compaction-control.ts";
 import type { CreateSessionRuntimeOptions } from "./create.ts";
 import { applyReminder, measureContext } from "./fold-host.ts";
 import type { Generation } from "./generation.ts";
+import { awaitPolicy } from "./policy.ts";
 import { convertToLlm, requestTranscript, streamRequest } from "./request.ts";
 import { toolHooks } from "./tool-execution.ts";
 
@@ -119,7 +120,7 @@ export class SessionRunHost implements RunHost {
 		if (!selected) throw new Error("No model selected");
 		generation.applyPendingFolding();
 		const system = generation.runSystem ?? generation.system;
-		const transcript = await this.prepareTranscript(system, selection?.messages);
+		const transcript = await this.prepareTranscript(signal, system, selection?.messages);
 		const reason = this.failed ? "retry" : this.requestIndex === 0 ? "user" : "continuation";
 		const failed = this.failed;
 		const context: Context = { messages: convertToLlm(transcript) };
@@ -139,7 +140,7 @@ export class SessionRunHost implements RunHost {
 				this.physicalThinkingLevel = thinkingLevel;
 				let sending = request;
 				if (await this.ownMaintenance(applyReminder(generation, model.contextWindow, signal)))
-					sending = { messages: convertToLlm(await this.prepareTranscript(system, selection?.messages)) };
+					sending = { messages: convertToLlm(await this.prepareTranscript(signal, system, selection?.messages)) };
 				const hasContextTransforms =
 					generation.extensions.hasHandlers("context") || generation.extensions.hasHandlers("context_with_system");
 				const measure = (context: Context) => {
@@ -161,7 +162,7 @@ export class SessionRunHost implements RunHost {
 					}
 					this.compactionLeaf = generation.session.getLeafId();
 					if (compacted) {
-						sending = { messages: convertToLlm(await this.prepareTranscript(system, selection?.messages)) };
+						sending = { messages: convertToLlm(await this.prepareTranscript(signal, system, selection?.messages)) };
 						if (exceedsBudget(sending)) throw new Error("Request still exceeds the context budget after compaction");
 					}
 				}
@@ -178,13 +179,13 @@ export class SessionRunHost implements RunHost {
 		};
 	}
 
-	private prepareTranscript(system: Generation["system"], override?: readonly AgentMessage[]) {
+	private prepareTranscript(signal: AbortSignal, system: Generation["system"], override?: readonly AgentMessage[]) {
 		const messages = requestTranscript(
 			system,
 			override ?? this.generation.project().messages,
 			this.generation.runSystem !== undefined,
 		);
-		return this.generation.extensions.emitContext(messages);
+		return awaitPolicy(() => this.generation.extensions.emitContext(messages), signal);
 	}
 
 	stream = (model: Parameters<RunHost["stream"]>[0], context: Context, options: StreamOptions) =>
@@ -247,7 +248,7 @@ export class SessionRunHost implements RunHost {
 			if (!candidate || signal.aborted) return undefined;
 			if (candidate.role === "user") await generation.recoverInterruptedToolsWithinWriter(signal);
 			if (signal.aborted) return undefined;
-			const finalized = await generation.finalize(candidate);
+			const finalized = await generation.finalize(candidate, signal);
 			if (signal.aborted) return undefined;
 			const committed = await generation.queue.admit(reservation, id, () => generation.appendFinalized(finalized));
 			if (!committed) return undefined;

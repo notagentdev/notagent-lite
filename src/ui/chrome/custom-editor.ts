@@ -1,4 +1,5 @@
 import { Editor, sliceByColumn, type TUI, visibleWidth } from "@better-pi/tui";
+import { withRendererKeybindings } from "../shared/keybinding-scope.ts";
 import type { ChatEditorTheme } from "../theme/component-themes.ts";
 import type {
 	AppKeybinding,
@@ -65,7 +66,7 @@ export class CustomEditor extends Editor implements CustomEditorContract {
 			this.isShowingAutocomplete() &&
 			(keys.matches(data, "tui.select.pageUp") || keys.matches(data, "tui.select.pageDown"))
 		) {
-			super.handleInput(data);
+			withRendererKeybindings(keys, () => super.handleInput(data));
 			return;
 		}
 		if (keys.matches(data, "app.clipboard.pasteImage")) {
@@ -75,7 +76,7 @@ export class CustomEditor extends Editor implements CustomEditorContract {
 		if (keys.matches(data, "app.interrupt")) {
 			const handler = this.onEscape ?? this.actionHandlers.get("app.interrupt");
 			if (!this.isShowingAutocomplete() && handler) handler();
-			else super.handleInput(data);
+			else withRendererKeybindings(keys, () => super.handleInput(data));
 			return;
 		}
 		if (keys.matches(data, "app.exit") && this.getText().length === 0) {
@@ -84,7 +85,7 @@ export class CustomEditor extends Editor implements CustomEditorContract {
 		}
 		// Explicit history bindings take precedence over app actions while the editor is focused.
 		if (keys.matches(data, "tui.editor.historyPrevious") || keys.matches(data, "tui.editor.historyNext")) {
-			super.handleInput(data);
+			withRendererKeybindings(keys, () => super.handleInput(data));
 			return;
 		}
 		for (const [action, handler] of this.actionHandlers) {
@@ -93,7 +94,7 @@ export class CustomEditor extends Editor implements CustomEditorContract {
 				return;
 			}
 		}
-		super.handleInput(data);
+		withRendererKeybindings(keys, () => super.handleInput(data));
 	}
 
 	protected override renderTopBorder(width: number, hiddenLineCount: number): string {

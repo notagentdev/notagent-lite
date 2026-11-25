@@ -162,6 +162,8 @@ export interface AgentSessionConfig {
 
 export interface ExtensionBindings {
 	uiContext?: ExtensionUIContext;
+	beforeSessionStart?: () => Promise<void>;
+	runExtension?: <T>(run: () => T) => T;
 	mode?: ExtensionMode;
 	commandContextActions?: ExtensionCommandContextActions;
 	abortHandler?: () => void;

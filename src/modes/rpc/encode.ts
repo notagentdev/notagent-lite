@@ -1,3 +1,5 @@
+import { types } from "node:util";
+
 export const maxRpcResponseBytes = 16 * 1024 * 1024;
 
 class ResponseTooLarge extends Error {}
@@ -36,19 +38,28 @@ export function encodeResponse(record: object, limit = maxRpcResponseBytes): str
 	const stack: {
 		value: object;
 		fields: Iterator<readonly [string | undefined, unknown]>;
+		index: number;
 		close: "]" | "}";
 		first: boolean;
 	}[] = [];
 	function* fields(value: object): Generator<readonly [string | undefined, unknown]> {
 		if (Array.isArray(value)) {
-			for (let index = 0; index < value.length; index++) yield [undefined, value[index]];
+			const length = value.length;
+			for (let index = 0; index < length; index++) yield [undefined, value[index]];
 			return;
 		}
-		for (const key in value) {
-			if (!Object.hasOwn(value, key)) continue;
-			const field: unknown = Reflect.get(value, key);
-			if (field !== undefined && typeof field !== "function" && typeof field !== "symbol") yield [key, field];
+		for (const key of Object.keys(value)) yield [key, Reflect.get(value, key)];
+	}
+	function normalize(value: unknown, key: string): unknown {
+		if ((typeof value === "object" && value !== null) || typeof value === "function" || typeof value === "bigint") {
+			const toJSON: unknown = typeof value === "bigint" ? Object(value).toJSON : Reflect.get(value, "toJSON");
+			if (typeof toJSON === "function") value = Reflect.apply(toJSON, value, [key]);
 		}
+		if (types.isNumberObject(value)) return Number(value);
+		if (types.isStringObject(value)) return String(value);
+		if (types.isBooleanObject(value)) return Boolean.prototype.valueOf.call(value);
+		if (types.isBigIntObject(value)) return BigInt.prototype.valueOf.call(value);
+		return value;
 	}
 	const write = (value: unknown): void => {
 		if (typeof value === "string") {
@@ -63,10 +74,10 @@ export function encodeResponse(record: object, limit = maxRpcResponseBytes): str
 		ancestors.add(value);
 		const isArray = Array.isArray(value);
 		put(isArray ? "[" : "{");
-		stack.push({ value, fields: fields(value), close: isArray ? "]" : "}", first: true });
+		stack.push({ value, fields: fields(value), close: isArray ? "]" : "}", first: true, index: 0 });
 	};
 	try {
-		write(record);
+		write(normalize(record, ""));
 		for (let parent = stack.at(-1); parent; parent = stack.at(-1)) {
 			const field = parent.fields.next();
 			if (field.done) {
@@ -75,9 +86,12 @@ export function encodeResponse(record: object, limit = maxRpcResponseBytes): str
 				stack.pop();
 				continue;
 			}
+			const [key, raw] = field.value;
+			const value = normalize(raw, key ?? String(parent.index++));
+			if (key !== undefined && (value === undefined || typeof value === "function" || typeof value === "symbol"))
+				continue;
 			if (!parent.first) put(",");
 			parent.first = false;
-			const [key, value] = field.value;
 			if (key !== undefined) {
 				writeString(key);
 				put(":");

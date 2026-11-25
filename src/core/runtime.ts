@@ -11,6 +11,7 @@ import { bindExtensionActions } from "./extension-bindings.ts";
 import { measureContext } from "./fold-host.ts";
 import { Generation } from "./generation.ts";
 import { PromptInput, type PromptPreflight } from "./input.ts";
+import { awaitPolicy, ExtensionPolicyTimeout } from "./policy.ts";
 import { runPromptLoop } from "./prompt-run.ts";
 import { discoverResources } from "./resources.ts";
 import { SessionOperations } from "./session-ops.ts";
@@ -67,6 +68,7 @@ export class SessionRuntime {
 	}
 
 	private bindMode(generation: Generation, bindings: ExtensionBindings): void {
+		generation.extensions.setExecutionScope(bindings.runExtension);
 		if (bindings.uiContext || bindings.mode) generation.extensions.setUIContext(bindings.uiContext, bindings.mode);
 		if (bindings.commandContextActions) generation.extensions.bindCommandContext(bindings.commandContextActions);
 		if (bindings.onError) generation.extensions.onError(bindings.onError);
@@ -101,7 +103,7 @@ export class SessionRuntime {
 			this.bind(this.generation);
 			this.generation.acceptActions = true;
 			this.generation.acceptJournalActions = true;
-			await this.sessionStarted(this.generation, "startup");
+			await this.sessionStarted(this.generation, signal, "startup");
 		}).catch((error: unknown) => {
 			this.generation.acceptActions = false;
 			this.generation.acceptJournalActions = false;
@@ -113,6 +115,7 @@ export class SessionRuntime {
 
 	private async sessionStarted(
 		generation: Generation,
+		signal: AbortSignal,
 		reason: SessionStartEvent["reason"],
 		previousSessionFile?: string,
 	) {
@@ -120,13 +123,23 @@ export class SessionRuntime {
 		if (recovery && reason !== "reload") this.events.emit({ type: "session_recovered", recovery });
 		generation.starting = true;
 		try {
-			await generation.extensions.emit({ type: "session_start", reason, previousSessionFile });
+			await this.bindings?.beforeSessionStart?.();
+			await awaitPolicy(
+				() => generation.extensions.emit({ type: "session_start", reason, previousSessionFile }),
+				signal,
+				{ finishAfterAbort: reason !== "startup" },
+			);
 			await generation.writes.flush();
 		} finally {
 			generation.starting = false;
 		}
 		generation.extensions.reportUnhandledMcpServers();
-		generation.extensionResourcePaths = await discoverResources(generation, reason === "reload" ? "reload" : "startup");
+		if (!signal.aborted)
+			generation.extensionResourcePaths = await discoverResources(
+				generation,
+				reason === "reload" ? "reload" : "startup",
+				signal,
+			);
 		for (const diagnostic of generation.resources.getDiagnostics())
 			this.events.emit({ type: "resource_diagnostic", diagnostic });
 		generation.observeHook({
@@ -314,6 +327,8 @@ export class SessionRuntime {
 
 	abort(): Promise<void> {
 		this.replacement?.controller.abort();
+		this.input.abortCommands();
+		this.generation.cancelIdlePolicies();
 		this.machine.cancel();
 		this.abortBash();
 		return this.waitForIdle();
@@ -597,6 +612,7 @@ export class SessionRuntime {
 	private async exclusive<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
 		const exclusive = { controller: new AbortController(), settlement: Promise.withResolvers<void>() };
 		this.replacement = exclusive;
+		this.generation.cancelIdlePolicies();
 		try {
 			this.machine.cancel();
 			this.abortBash();
@@ -644,13 +660,10 @@ export class SessionRuntime {
 						if (!next && session !== old.session) await session.close();
 					}
 					if (!next) return true;
+					// Staging has succeeded. Once shutdown is dispatched, the handover commits.
 					const previousSessionFile = old.session.getSessionFile();
 					try {
-						await old.extensions.emit({
-							type: "session_shutdown",
-							reason,
-							targetSessionFile: session.getSessionFile(),
-						});
+						await this.shutdownExtensions(old, reason, session.getSessionFile());
 						old.observeHook({ event: "SessionEnd", reason });
 					} finally {
 						old.acceptJournalActions = false;
@@ -668,9 +681,9 @@ export class SessionRuntime {
 					next.acceptActions = true;
 					next.acceptJournalActions = true;
 					try {
-						await this.sessionStarted(next, reason, previousSessionFile);
+						await this.sessionStarted(next, signal, reason, previousSessionFile);
 					} catch (error) {
-						this.events.emit({ type: "observer_error", error });
+						if (!signal.aborted) this.events.emit({ type: "observer_error", error });
 					}
 					return false;
 				} finally {
@@ -782,6 +795,24 @@ export class SessionRuntime {
 		return this.disposal;
 	}
 
+	private async shutdownExtensions(
+		generation: Generation,
+		reason: ReplacementReason | "quit",
+		targetSessionFile?: string,
+	): Promise<void> {
+		if (!generation.extensions.hasHandlers("session_shutdown")) return;
+		try {
+			await awaitPolicy(
+				() => generation.extensions.emit({ type: "session_shutdown", reason, targetSessionFile }),
+				AbortSignal.abort(),
+				{ finishAfterAbort: true },
+			);
+		} catch (error) {
+			// Handler faults are reported by the runner, including the owning extension's path.
+			if (!(error instanceof ExtensionPolicyTimeout)) this.events.emit({ type: "observer_error", error });
+		}
+	}
+
 	private async disposeGeneration(): Promise<void> {
 		await this.abort();
 		const generation = this.generation;
@@ -791,7 +822,7 @@ export class SessionRuntime {
 		try {
 			await generation.writes.flush();
 			if (wasActive) {
-				await generation.extensions.emit({ type: "session_shutdown", reason: "quit" });
+				await this.shutdownExtensions(generation, "quit");
 				await generation.hook({ event: "SessionEnd", reason: "quit" });
 			}
 		} catch (error) {

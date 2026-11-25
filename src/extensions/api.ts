@@ -25,6 +25,7 @@ export function createExtensionAPI(
 	visibleMcp: McpServers,
 	readFlag: (name: string) => ExtensionFlag | undefined,
 	claimFlag: (name: string) => void,
+	resolveFlag?: (name: string, flag: ExtensionFlag) => boolean | string | undefined,
 ) {
 	const owner = extension.resolvedPath;
 	const stagedMcp = visibleMcp.fork();
@@ -132,10 +133,11 @@ export function createExtensionAPI(
 		},
 		getFlag(name) {
 			assertActive();
-			if (!extension.flags.has(name)) return undefined;
-			return state === "loading"
-				? (runtime.baselineFlags.get(name) ?? (readFlag(name) ?? extension.flags.get(name))?.default)
-				: runtime.flagValues.get(name);
+			const ownFlag = extension.flags.get(name);
+			if (!ownFlag) return undefined;
+			if (state !== "loading") return runtime.flagValues.get(name);
+			const flag = readFlag(name) ?? ownFlag;
+			return runtime.baselineFlags.get(name) ?? resolveFlag?.(name, flag) ?? flag.default;
 		},
 		registerMessageRenderer(customType, renderer) {
 			assertActive();

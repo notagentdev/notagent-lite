@@ -12,9 +12,8 @@ import {
 	TrustStore,
 } from "../config/index.ts";
 import type { SessionDependencies } from "../core/index.ts";
-import { discoverAndLoadExtensions, ExtensionRunner, type InlineExtension } from "../extensions/index.ts";
-import { ModelRegistry, ModelRuntime, type ModelRuntimeOptions } from "../models/index.ts";
-import { PackageManager } from "../packages/index.ts";
+import type { ExtensionRunner, InlineExtension } from "../extensions/index.ts";
+import { ModelRuntime, type ModelRuntimeOptions } from "../models/index.ts";
 import type { SessionManager } from "../session/index.ts";
 import type { ShellBackend } from "../tools/index.ts";
 import { type Args, parseArgs } from "./args.ts";
@@ -87,6 +86,10 @@ export async function loadExtensionsFor(
 	models: ModelRuntime,
 ) {
 	const { args, argv, agentDir, extensionFactories, report, env } = startup;
+	const [{ discoverAndLoadExtensions }, { PackageManager }] = await Promise.all([
+		import("../extensions/index.ts"),
+		import("../packages/index.ts"),
+	]);
 	const packageManager = new PackageManager({
 		cwd,
 		agentDir,
@@ -102,6 +105,7 @@ export async function loadExtensionsFor(
 		cwd,
 		agentDir,
 		modelRuntime: models,
+		resolveFlag: (name, flag) => parseArgs(argv, new Map([[name, flag]])).unknownFlags.get(name),
 		codingAgentEntry: fileURLToPath(
 			import.meta.url.endsWith(".ts") ? new URL("../index.ts", import.meta.url) : import.meta.resolve("better-pi"),
 		),
@@ -158,11 +162,14 @@ interface GenerationOptions extends StartupOptions {
 export async function buildServices(options: GenerationOptions) {
 	const { args, agentDir, session, settings, signal, report } = options;
 	const cwd = session.getCwd();
-	const [{ ResourceLoader }, { resolveShellBackend }, { loadHooks }] = await Promise.all([
-		import("../resources/index.ts"),
-		import("../tools/index.ts"),
-		import("../hooks/index.ts"),
-	]);
+	const [{ ResourceLoader }, { resolveShellBackend }, { loadHooks }, { ExtensionRunner }, { ModelRegistry }] =
+		await Promise.all([
+			import("../resources/index.ts"),
+			import("../tools/index.ts"),
+			import("../hooks/index.ts"),
+			import("../extensions/index.ts"),
+			import("../models/index.ts"),
+		]);
 	reportSettings(settings, report);
 	if (args.useTheme) settings.applyOverrides({ theme: args.useTheme });
 	if (args.tuiMode) settings.applyOverrides({ tuiMode: args.tuiMode });

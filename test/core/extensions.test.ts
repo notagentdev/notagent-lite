@@ -189,7 +189,7 @@ it("denies tool hooks and obtains an ask verdict through the bound UI", async ()
 	});
 	await a.runtime.prompt("run");
 	expect(denied.execute).not.toHaveBeenCalled();
-	expect(a.faux.state.callCount).toBe(2);
+	expect(a.faux.state.callCount).toBe(1);
 	expect(a.runtime.messages.findLast(({ role }) => role === "toolResult")).toMatchObject({
 		role: "toolResult",
 		isError: true,

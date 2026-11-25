@@ -1,14 +1,13 @@
 # better-pi architecture
 
 better-pi (`bpi`) is a minimal terminal coding agent. It is modelled on pi 1.6.0, written from scratch, and
-built so that the defects documented in `docs/audit/` cannot recur. Four things are taken over rather than
-rewritten:
+organized around the findings in `docs/audit/`. It uses the following upstream components and contracts.
 
 | Taken over | From | How |
 | --- | --- | --- |
 | Provider layer | pi | npm dependency `@earendil-works/pi-ai` 1.6.0, unchanged |
 | Differential rendering | pi | `packages/tui`, a fork of `@earendil-works/pi-tui` 1.6.0 with the fixes in its `PATCHES.md` |
-| Plugin interface | pi | `src/extensions/types.ts` mirrors pi's extension API; pi extensions run unchanged |
+| Plugin interface | pi | `src/extensions/types.ts` exposes the supported pi subset and bpi contracts described in `COMPATIBILITY.md` |
 | Context folding, hook system, chat look | notagent | ported from the specifications in `docs/spec/` |
 
 Message, tool and event types (`AgentMessage`, `AgentTool`, `AgentEvent`, `ThinkingLevel`, …) are imported
@@ -63,7 +62,7 @@ process   fs
 ```
 
 Every module exposes its API through `src/<module>/index.ts`; other modules import only from there.
-`test/architecture.test.ts` reads the table above and checks every import in `src/` against it.
+`test/architecture.test.ts` reads the table above, checks relative imports and rejects unresolved dynamic imports outside the extension loader.
 Type-only contracts shared between modules live in `src/<module>/types.ts`.
 
 ## The central decisions
@@ -77,9 +76,9 @@ keep it once. `session/` owns an append-only journal of immutable entries (pi's 
 by pi). The model's context is a **projection**: a pure, deterministic function of the entries on the
 active branch (`session/projection`). The projection is cached and extended incrementally when a plain
 message is appended; only structural entries (compaction, fold, unfold, context edit, leaf change)
-rebuild it. Nothing outside `session/` holds a second copy of the history.
+rebuild it. Core’s fold index also caches derived folded and unfolded projection arrays.
 
-- A finalized message is **committed to the journal first** and only then announced to observers.
+- An ordinary `message_end` follows the journal commit. If a previously announced message fails to commit, its closing event carries `uncommitted: true`.
 - Entries handed out are deeply frozen; changing history takes an explicit new entry.
 - Writes go through one ordered asynchronous writer; `append` resolves when the bytes are written.
   No synchronous file I/O after startup (CORE-26).
@@ -126,13 +125,17 @@ The bytes of a request's prefix must not change unless the user or the model ask
 ### D4 — Staged replacement (CORE-21, -22, EXT-02…-04)
 
 New session, resume, fork and extension reload build the complete new runtime first, then switch, then
-dispose of the old one. Every session-bound capability handed to an extension carries a generation
-check, including captured UI functions.
+dispose of the old one. The outgoing shutdown dispatch marks the handover commit point. The runtime
+bounds that dispatch, revokes old journal actions and drains accepted writes before closing the journal.
+Bound extension actions, context accessors and captured UI functions carry generation checks.
+The `sessionManager` accessor is guarded and returns the underlying journal object, whose methods
+follow that object’s lifetime.
 
 ### D5 — One shell backend per session (TOOL-06…-10, -12)
 
 A `ShellBackend` (bash, PowerShell 7, Windows PowerShell 5.1) is chosen once per session and used by the
-model's shell tool, by the user's `!` commands, by RPC `bash` and by extension `exec`-style helpers.
+model's shell tool, by the user's `!` commands, by RPC `bash` and by hook declarations. Extension `exec`
+directly spawns an executable and argv.
 Windows defaults to PowerShell; bash is opt-in there. The model-facing tool is named after the dialect
 (`bash` or `powershell`). Script text never travels through the command line for PowerShell. Process
 trees are owned (process group on POSIX, tree termination on Windows) and every wait has an absolute
@@ -140,15 +143,18 @@ deadline. stdout and stderr are decoded independently; output is spooled with ba
 
 ### D6 — Machine output is a reserved channel (MODE-01…-08)
 
-In print, json and rpc mode only the mode writes to stdout; everything else goes to stderr. Frames are
+In the `bpi` binary, print, JSON and RPC reserve stdout for mode output. The worker routes native
+descriptor 1 writes and inherited child stdout to stderr. The output channel redirects JavaScript
+console and stream writes, including when the mode is embedded. Frames are
 validated before dispatch, sizes and concurrency are bounded, the exit status comes from one
 terminal-outcome policy shared by all one-shot modes, and teardown drains output before exit.
 
-### D7 — Rendering cost is bounded by the viewport (TUI-07, -08, -12)
+### D7 — Viewport rendering and cached transcript rows (TUI-07, -08, -12)
 
 One message/tool model keyed by id and revision. Components cache their lines by (revision, width,
 theme). Finalized transcript rows are kept as immutable arrays; streaming re-parses only the open tail.
-Model deltas are batched to the frame.
+Model deltas are batched to the frame. An open top-level fence caches completed code lines and their
+rows. Streaming highlights individual lines and the settled fence uses whole-block syntax highlighting.
 
 ### D8 — Files are written atomically (TOOL-02, PROV-01, -07)
 

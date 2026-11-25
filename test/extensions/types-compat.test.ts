@@ -15,6 +15,7 @@ import type {
 	DefineTool,
 	ExtensionAPI,
 	ExtensionFactory,
+	ExtensionUIContext,
 	IsToolCallEventType,
 	SessionBeforeSwitchEvent,
 } from "../../src/extensions/types.ts";
@@ -492,4 +493,13 @@ test("Pi transcript messages extend the upstream AgentMessage union", () => {
 
 test("Pi app keybinding names are recognized by the TUI fork", () => {
 	expectTypeOf<AppKeybinding>().toExtend<Keybinding>();
+});
+
+test("models the optional result used by pi's questionnaire custom component", () => {
+	interface QuestionnaireResult {
+		cancelled: boolean;
+		answers: { id: string; label: string }[];
+	}
+	const dialog = (ui: ExtensionUIContext) => ui.custom<QuestionnaireResult>;
+	expectTypeOf<ReturnType<ReturnType<typeof dialog>>>().toEqualTypeOf<Promise<QuestionnaireResult | undefined>>();
 });

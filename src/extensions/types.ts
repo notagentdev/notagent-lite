@@ -244,7 +244,7 @@ export interface ExtensionUIContext {
 	/** Set the terminal window/tab title. */
 	setTitle(title: string): void;
 
-	/** Show a custom component with keyboard focus. */
+	/** Show a custom component with keyboard focus. Without a UI, skip the factory and resolve undefined. */
 	custom<T>(
 		factory: (
 			tui: TUI,
@@ -265,7 +265,7 @@ export interface ExtensionUIContext {
 			 */
 			blocked?: { kind: NonNullable<ProgramStatus["kind"]>; message: string };
 		},
-	): Promise<T>;
+	): Promise<T | undefined>;
 
 	/** Paste text into the editor, triggering paste handling (collapse for large content). */
 	pasteToEditor(text: string): void;
@@ -1656,7 +1656,7 @@ export interface ExtensionAPI {
 			  },
 	): void;
 
-	/** Get the value of a registered CLI flag. */
+	/** Get the value after registration, including explicit argv values during the factory. */
 	getFlag(name: string): boolean | string | undefined;
 
 	// =========================================================================

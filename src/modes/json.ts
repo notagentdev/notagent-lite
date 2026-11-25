@@ -8,7 +8,11 @@ type JsonAssistantMessageEvent =
 	| Delta<Exclude<AssistantMessageEvent, { type: "toolcall_start" }>>
 	| { type: "toolcall_start"; contentIndex: number; id: string; toolName: string };
 type JsonMessageUpdate = { type: "message_update"; usage: Usage; assistantMessageEvent: JsonAssistantMessageEvent };
-export type JsonAgentSessionEvent = Exclude<AgentSessionEvent, { type: "message_update" }> | JsonMessageUpdate;
+type MessageEnd = Extract<AgentSessionEvent, { type: "message_end" }> & { readonly uncommitted?: true };
+export type JsonAgentSessionEvent =
+	| Exclude<AgentSessionEvent, { type: "message_update" | "message_end" }>
+	| JsonMessageUpdate
+	| MessageEnd;
 
 function assistantDelta(event: AssistantMessageEvent): JsonAssistantMessageEvent {
 	if (event.type === "toolcall_start") {
@@ -21,8 +25,7 @@ function assistantDelta(event: AssistantMessageEvent): JsonAssistantMessageEvent
 	return delta;
 }
 
-export function toJsonEvent(event: AgentSessionEvent): JsonAgentSessionEvent {
-	if (event.type === "message_end") return { type: event.type, message: event.message };
+export function toJsonEvent(event: AgentSessionEvent | MessageEnd): JsonAgentSessionEvent {
 	if (event.type !== "message_update") return event;
 	if (event.message.role !== "assistant") throw new Error("Expected assistant message in message_update event.");
 	return {
@@ -36,6 +39,7 @@ export function createJsonEventMapper(runtime: Pick<SessionRuntime, "getQueueSna
 	return (event: RuntimeEvent): JsonAgentSessionEvent | undefined => {
 		if ("diagnostic" in event) return;
 		switch (event.type) {
+			case "tool_execution_args":
 			case "extension_error":
 			case "observer_error":
 			case "session_recovered":

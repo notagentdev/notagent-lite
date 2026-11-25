@@ -1,16 +1,8 @@
-import {
-	CancellableLoader,
-	type Component,
-	Container,
-	getKeybindings,
-	Loader,
-	Spacer,
-	Text,
-	type TUI,
-} from "@better-pi/tui";
-import type { Theme } from "../types.ts";
+import { CancellableLoader, type Component, Container, Loader, Spacer, Text, type TUI } from "@better-pi/tui";
+import type { KeybindingsManager, Theme } from "../types.ts";
 import { DynamicBorder } from "./dynamic-border.ts";
 import { createKeybindingHints } from "./keybinding-hints.ts";
+import { getHostKeybindings, withRendererKeybindings } from "./keybinding-scope.ts";
 
 /**
  * A loader between two `border` rules for extension dialogs, as pi draws it: the spinner in `accent`, the message
@@ -23,8 +15,15 @@ export class BorderedLoader implements Component {
 	private readonly container = new Container();
 	private readonly loader: Loader;
 	private readonly cancellable: CancellableLoader | undefined;
+	private readonly keys: ReturnType<typeof getHostKeybindings>;
 
-	constructor(tui: TUI, theme: Theme, message: string, options: { cancellable?: boolean } = {}) {
+	constructor(
+		tui: TUI,
+		theme: Theme,
+		message: string,
+		options: { cancellable?: boolean; keybindings?: KeybindingsManager } = {},
+	) {
+		this.keys = options.keybindings ?? getHostKeybindings();
 		const cancellable = options.cancellable ?? true;
 		const border = (text: string) => theme.fg("border", text);
 		const accent = (text: string) => theme.fg("accent", text);
@@ -35,7 +34,7 @@ export class BorderedLoader implements Component {
 		this.container.addChild(new DynamicBorder(border));
 		this.container.addChild(this.loader);
 		if (cancellable) {
-			const hints = createKeybindingHints(theme, getKeybindings(), process.platform === "darwin");
+			const hints = createKeybindingHints(theme, this.keys, process.platform === "darwin");
 			this.container.addChild(new Spacer(1));
 			this.container.addChild(new Text(hints.keyHint("tui.select.cancel", "cancel"), 1, 0));
 		}
@@ -48,7 +47,7 @@ export class BorderedLoader implements Component {
 	}
 
 	handleInput(data: string): void {
-		this.cancellable?.handleInput(data);
+		withRendererKeybindings(this.keys, () => this.cancellable?.handleInput(data));
 	}
 
 	render(width: number): readonly string[] {

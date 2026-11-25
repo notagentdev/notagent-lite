@@ -230,15 +230,24 @@ async function start({
 		for (const { path, scope, error } of settings.drainErrors()) report(`${path ?? scope}: ${error.message}`);
 		const models = await createModels(startup, cwd, signal);
 		try {
-			const { loaded, flags } = await loadExtensionsFor(startup, cwd, settings, models);
+			const extensions =
+				args.noExtensions &&
+				!args.extensions?.length &&
+				!startup.extensionFactories?.some((entry) => typeof entry === "function" || !entry.builtin)
+					? undefined
+					: await loadExtensionsFor(startup, cwd, settings, models);
+			if (!extensions && !args.help) {
+				const diagnostics = parseArgs(argv, new Map()).diagnostics;
+				if (diagnostics.length) throw new Error(diagnostics.join("\n"));
+			}
 			try {
-				if (args.help) await output.write(helpText(flags));
+				if (args.help) await output.write(helpText(extensions?.flags));
 				else if (args.listModels !== undefined) {
 					const { listModels } = await import("./list-models.ts");
 					await listModels(models, args.listModels, output, signal);
 				}
 			} finally {
-				loaded.runtime.invalidate();
+				extensions?.loaded.runtime.invalidate();
 			}
 			return 0;
 		} finally {

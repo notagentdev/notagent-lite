@@ -15,3 +15,18 @@ it("encodes deep session trees without growing the JavaScript call stack", () =>
 	const frame = encodeResponse(node);
 	expect(frame).toHaveLength(8_000 * '{"children":[]}'.length + 3);
 });
+
+it("uses native toJSON keys, boxed primitives, and object and array omission semantics", () => {
+	const keyed = {
+		toJSON(key: string) {
+			return key === "drop" ? undefined : key;
+		},
+	};
+	const data = {
+		drop: keyed,
+		keep: keyed,
+		array: [keyed, undefined, Symbol("omit")],
+		boxed: [Object("text"), Object(true), Object(7)],
+	};
+	expect(encodeResponse(data)).toBe(`${JSON.stringify(data)}\n`);
+});

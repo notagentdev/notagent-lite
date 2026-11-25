@@ -2,6 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
@@ -159,7 +160,7 @@ it("accepts an RPC extension string whose separate value starts with @", async (
 		`export default (pi) => {
 		pi.registerFlag("token", { type: "string" });
 		pi.registerFlag("enabled", { type: "boolean" });
-		if (pi.getFlag("enabled") !== undefined) throw new Error("received a provisional extension flag");
+		if (pi.getFlag("enabled") !== true || pi.getFlag("token") !== "@value") throw new Error("factory flag mismatch");
 		pi.on("session_start", () => console.error(JSON.stringify([pi.getFlag("token"), pi.getFlag("enabled")])));
 	};`,
 	);
@@ -358,4 +359,46 @@ it("passes the global context folding setting to the one-shot runtime", async ()
 	const [system, tools] = prompt.mock.calls[0] ?? [];
 	expect(system).not.toContain("context_fold");
 	expect(tools).not.toContain("context_fold");
+});
+
+it("lists models without importing extension, resource, shell, or session modules when discovery is disabled", async () => {
+	const { agentDir } = await fixture();
+	const child = spawn(process.execPath, ["src/cli.ts", "--offline", "--no-extensions", "--list-models"], {
+		env: { ...process.env, NODE_DEBUG: "esm", BPI_AGENT_DIR: agentDir },
+	});
+	const closed = once(child, "close");
+	const entries = new Set<string>();
+	createInterface({ input: child.stderr }).on("line", (line) => {
+		for (const match of line.matchAll(/[/\\]src[/\\](models|resources|tools|session|extensions)[/\\]index\.ts/g)) {
+			if (match[1]) entries.add(match[1]);
+		}
+	});
+	let stdout = "";
+	child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+		stdout += chunk;
+	});
+	child.stdin.end();
+	expect(await closed).toEqual([0, null]);
+	expect(stdout).toMatch(/provider|available models/i);
+	expect([...entries]).toEqual(["models"]);
+});
+
+it.each([
+	{ tokens: ["--sample", "split", "--enabled"], expected: "split,true" },
+	{ tokens: ["--sample=equals", "--enabled=false"], expected: "equals,false" },
+])("makes $expected available when an extension factory registers its provider", async ({ tokens, expected }) => {
+	const { run } = await fixture();
+	const result = run(["--offline", "--no-session", "--provider", "factory", "--model", "demo", ...tokens, "go"], {
+		extensionFactories: [
+			(pi) => {
+				pi.registerFlag("sample", { type: "string", default: "default" });
+				pi.registerFlag("enabled", { type: "boolean", default: false });
+				const faux = fauxProvider({ provider: "factory", models: [{ id: "demo" }] });
+				faux.setResponses([fauxAssistantMessage(`${pi.getFlag("sample")},${pi.getFlag("enabled")}`)]);
+				pi.registerProvider(faux.provider);
+			},
+		],
+	});
+	expect(await result.done).toBe(0);
+	expect(result.stdout.text()).toBe(`${expected}\n`);
 });

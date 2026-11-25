@@ -38,10 +38,16 @@ interface InputPorts {
 export class PromptInput {
 	private readonly ports: InputPorts;
 	private readonly options: CreateSessionRuntimeOptions;
+	private commandLifetime = new AbortController();
 
 	constructor(ports: InputPorts, options: CreateSessionRuntimeOptions) {
 		this.ports = ports;
 		this.options = options;
+	}
+
+	abortCommands(): void {
+		this.commandLifetime.abort();
+		this.commandLifetime = new AbortController();
 	}
 
 	private command(text: string) {
@@ -81,7 +87,21 @@ export class PromptInput {
 		this.ports.checkActive();
 		const command = options.expandPromptTemplates !== false ? this.command(text) : undefined;
 		if (command) {
-			await command.command.handler(command.args, this.ports.current().extensions.createCommandContext());
+			const generation = this.ports.current();
+			const runner = generation.extensions;
+			await awaitPolicy(
+				() => runner.runInScope(() => command.command.handler(command.args, runner.createCommandContext())),
+				this.commandLifetime.signal,
+				{
+					finishAfterAbort: true,
+					onTimeout: (error) =>
+						runner.emitError({
+							extensionPath: command.command.sourceInfo.path,
+							event: "command",
+							error: error.message,
+						}),
+				},
+			);
 			options.preflightResult?.("handled");
 			return;
 		}

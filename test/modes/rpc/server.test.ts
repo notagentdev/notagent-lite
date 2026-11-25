@@ -3,10 +3,11 @@ import { readFile, symlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { defineTool } from "../../../src/extensions/index.ts";
 import { maxRpcFrameBytes } from "../../../src/modes/rpc/jsonl.ts";
 import type { RpcExtensionUIRequest, RpcResponse } from "../../../src/modes/rpc/protocol.ts";
+import { parseOutput } from "../../../src/modes/rpc/validate-output.ts";
 import { rpcFixture } from "./fixture.ts";
 
 const isDialog = (record: { type: string }): record is RpcExtensionUIRequest => record.type === "extension_ui_request";
@@ -714,4 +715,114 @@ it("lets pending work finish when a single signal arrives during orderly EOF shu
 	release.resolve();
 	expect(await fixture.response("hold-work")).toMatchObject({ success: true });
 	expect(await fixture.done).toBe(0);
+});
+
+it("accepts an identified abort_bash during an ID-less Bash command", async () => {
+	const host = await rpcFixture();
+	host.send({ type: "bash", command: "console.log('shell-waiting'); setInterval(() => {}, 1000)" });
+	await host.waitFor((event) => event.type === "bash_execution_update" && event.delta.includes("shell-waiting"));
+	expect(await host.request({ type: "abort_bash", id: "stop" })).toMatchObject({
+		success: true,
+		command: "abort_bash",
+	});
+	expect(await host.waitFor((event) => event.type === "response" && event.id === undefined)).toMatchObject({
+		success: true,
+		command: "bash",
+		data: { cancelled: true },
+	});
+});
+
+it("accepts an identified abort while an ID-less prompt waits in an extension dialog", async () => {
+	const host = await rpcFixture([], {
+		extensions: [
+			(pi) => {
+				pi.on("input", async (event, ctx) => {
+					await ctx.ui.confirm("Waiting prompt", event.text);
+					return { action: "continue" };
+				});
+			},
+		],
+	});
+	host.send({ type: "prompt", message: "waiting" });
+	await host.waitFor(isDialog);
+	expect(await host.request({ type: "abort", id: "stop" })).toMatchObject({ success: true, command: "abort" });
+	expect(await host.waitFor((event) => event.type === "response" && event.id === undefined)).toMatchObject({
+		success: false,
+		command: "prompt",
+	});
+	expect(host.faux.state.callCount).toBe(0);
+});
+
+it("returns the same timestamped extension details in message events and history responses", async () => {
+	const when = new Date("2024-04-05T06:07:08.000Z");
+	const rawDetails = { when, amount: Object(42) };
+	const host = await rpcFixture();
+	expect(await host.request({ type: "get_state" })).toMatchObject({ success: true });
+	await host.runtime.sendCustomMessage({
+		customType: "timestamped",
+		content: "hello",
+		details: rawDetails,
+		display: true,
+	});
+	const event = await host.waitFor((event) => event.type === "message_start" && event.message.role === "custom");
+	const details = { when: when.toISOString(), amount: 42 };
+	expect(event).toMatchObject({ message: { details } });
+	// Both transports accept JS messages. Exercise the response boundary before the
+	// default journal's JSON round trip would have converted these values.
+	const message = host.runtime.messages[0];
+	if (message?.role !== "custom") throw new Error("Missing custom message");
+	const getter = vi.spyOn(host.runtime, "messages", "get").mockReturnValue([{ ...message, details: rawDetails }]);
+	try {
+		expect(await host.request({ type: "get_messages" })).toMatchObject({
+			success: true,
+			data: { messages: [expect.objectContaining({ details })] },
+		});
+	} finally {
+		getter.mockRestore();
+	}
+});
+
+it("preserves and validates a failed journal close in RPC without reporting a committed entry", async () => {
+	const host = await rpcFixture([], {
+		persist: true,
+		extensions: [
+			(pi) => {
+				pi.on("message_end", ({ message }) =>
+					message.role === "user"
+						? {
+								message: { ...message, details: { invalid: 2n } },
+							}
+						: undefined,
+				);
+			},
+		],
+	});
+	const response = await host.request({ type: "prompt", message: "unsaved" });
+	expect(response).toMatchObject({ command: "prompt" });
+	const end = await host.waitFor((event) => event.type === "message_end");
+	expect(parseOutput(JSON.stringify(end))).toMatchObject({ uncommitted: true, message: { role: "user" } });
+	expect(
+		host.records.filter((event) => event.type === "entry_appended" && event.entry.type === "custom_message"),
+	).toEqual([]);
+	expect(await host.request({ type: "get_messages" })).toMatchObject({ success: true, data: { messages: [] } });
+});
+
+it("resolves RPC custom UI without a result or a factory invocation", async () => {
+	const results: unknown[] = [];
+	const host = await rpcFixture([], {
+		extensions: [
+			(pi) => {
+				pi.on("session_start", async (event, ctx) => {
+					results.push(
+						await ctx.ui.custom<string>(() => {
+							throw new Error("RPC custom factory ran");
+						}),
+					);
+				});
+			},
+		],
+	});
+	expect(await host.request({ type: "get_state" })).toMatchObject({ success: true });
+	expect(results).toEqual([undefined]);
+	expect(host.records.some(isDialog)).toBe(false);
 });

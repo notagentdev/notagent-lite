@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { Text } from "@better-pi/tui";
+import { getKeybindings, Text } from "@better-pi/tui";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { afterEach, expect, it, vi } from "vitest";
 import { prepareInitialMessage } from "../../../src/cli/initial-message.ts";
@@ -8,6 +8,7 @@ import { SettingsManager } from "../../../src/config/index.ts";
 import { SessionRuntime } from "../../../src/core/index.ts";
 import { ExtensionRunner, loadExtensions } from "../../../src/extensions/index.ts";
 import { loadHooks } from "../../../src/hooks/index.ts";
+import { keyText } from "../../../src/index.ts";
 import { ModelRegistry, ModelRuntime } from "../../../src/models/index.ts";
 import { ResourceLoader } from "../../../src/resources/index.ts";
 import { SessionManager } from "../../../src/session/index.ts";
@@ -59,7 +60,27 @@ it.each(["built-in", "extension"] as const)(
 			buildGeneration: async (session) => {
 				faux.setResponses([fauxAssistantMessage("New workspace answer")]);
 				const models = await ModelRuntime.create({ providerFactories: { [faux.provider.id]: () => faux.provider } });
+				const loaded = await loadExtensions([], {
+					cwd: session.getCwd(),
+					codingAgentEntry: new URL("../../../src/index.ts", import.meta.url).pathname,
+					inlineExtensions: [
+						(pi) => {
+							pi.on("session_start", ({ reason }, ctx) => {
+								if (reason !== "resume") return;
+								const selected = ctx.ui.setTheme("new-workspace-theme");
+								ctx.ui.notify(selected.success ? "Resume chose the incoming file theme" : String(selected.error));
+							});
+						},
+					],
+				});
 				return {
+					extensions: new ExtensionRunner(
+						loaded.extensions,
+						loaded.runtime,
+						session.getCwd(),
+						session,
+						new ModelRegistry(models),
+					),
 					models,
 					settings: SettingsManager.inMemory({ theme: "new-workspace-theme" }),
 					resources: new ResourceLoader({
@@ -103,6 +124,7 @@ it.each(["built-in", "extension"] as const)(
 			ui.terminal.key("\r");
 		}
 		await ui.see("Other workspace history");
+		await ui.see("Resume chose the incoming file theme");
 		await vi.waitFor(() => expect(ui.terminal.output).toContain("title better-pi"));
 		expect(ui.screen()).not.toMatch(
 			/Old workspace status|Old workspace header|Draft placed by old extension|Unsubmitted old draft/,
@@ -192,3 +214,102 @@ it("Rejects the same NUL-containing attachment through argv and the interactive 
 	ui.terminal.key("\x03");
 	await ui.quit();
 });
+
+it("makes the trusted replacement theme available during its session_start handler", async () => {
+	let trusted = false;
+	const { runtime, cwd, buildGeneration } = await fixture([], {
+		extensions: [
+			(pi) => {
+				pi.on("session_start", ({ reason }, ctx) => {
+					if (reason !== "reload") return;
+					const selected = ctx.ui.setTheme("trusted-only");
+					ctx.ui.notify(selected.success ? "Trusted startup chose its theme" : String(selected.error));
+				});
+			},
+		],
+		buildGeneration: async (session) => {
+			const generation = await buildGeneration(session);
+			return {
+				...generation,
+				settings: SettingsManager.inMemory({}, { projectTrusted: trusted }),
+				projectTrusted: trusted,
+			};
+		},
+	});
+	const file = join(cwd, ".bpi", "themes", "trusted.json");
+	const ui = await launch(runtime, {
+		agentDir: cwd,
+		trust: {
+			decision: "undecided",
+			async apply(choice) {
+				trusted = choice !== "deny";
+				await mkdir(join(cwd, ".bpi", "themes"), { recursive: true });
+				await writeFile(file, JSON.stringify({ ...DARK_THEME, name: "trusted-only" }));
+				await runtime.reload();
+			},
+		},
+	});
+	await ui.see("Trust this project?");
+	ui.terminal.key("\r");
+	await ui.see("Trusted startup chose its theme");
+	expect(runtime.settingsManager.getThemeSetting()).toBe("trusted-only");
+	await ui.quit();
+});
+
+it.each([0, 1])(
+	"keeps overlapping host hints and key handling independent when host %i closes first",
+	async (first) => {
+		const baseline = getKeybindings();
+		const makeHost = async (moveLeft: string) => {
+			const { runtime } = await fixture([], {
+				extensions: [
+					(pi) =>
+						pi.registerCommand("host-key", {
+							async handler(args, ctx) {
+								await Promise.resolve();
+								ctx.ui.notify(`Movement ${keyText("tui.editor.cursorLeft")}`);
+							},
+						}),
+				],
+			});
+			const stop = new AbortController();
+			return {
+				stop,
+				runtime,
+				ui: await start(runtime, {
+					signal: stop.signal,
+					readKeybindings: () => ({ "tui.editor.cursorLeft": moveLeft }),
+				}),
+			};
+		};
+		const hosts = [await makeHost("alt+j"), await makeHost("alt+k")];
+		const [a, b] = hosts;
+		if (!a || !b) throw new Error("Expected two hosts");
+		try {
+			expect(getKeybindings()).toBe(baseline);
+			for (const [host, hint, key] of [
+				[a, "Alt+J", "j"],
+				[b, "Alt+K", "k"],
+			] as const) {
+				await host.runtime.prompt("/host-key");
+				await host.ui.see(new RegExp(`Movement.*${hint.at(-1)}`, "i"));
+				host.ui.terminal.key("ab");
+				host.ui.terminal.key(`\x1b${key}`);
+				host.ui.terminal.key("x");
+				await host.ui.see("❯ axb");
+			}
+			const closing = first === 0 ? a : b;
+			const surviving = first === 0 ? b : a;
+			closing.stop.abort();
+			expect(await closing.ui.closed).toBe(130);
+			expect(getKeybindings()).toBe(baseline);
+			surviving.ui.terminal.key(`\x1b${first === 0 ? "k" : "j"}`);
+			surviving.ui.terminal.key("y");
+			await surviving.ui.see("❯ ayxb");
+		} finally {
+			for (const host of hosts) host.stop.abort();
+			await Promise.all(hosts.map(({ ui }) => ui.closed));
+		}
+		expect(getKeybindings()).toBe(baseline);
+	},
+);

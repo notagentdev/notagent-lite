@@ -7,6 +7,7 @@ import {
 	type OutputStream,
 } from "../tools/index.ts";
 import type { Generation } from "./generation.ts";
+import { awaitPolicy } from "./policy.ts";
 import type { BashResult } from "./types.ts";
 
 export interface UserShellOptions {
@@ -26,11 +27,17 @@ export async function userShell(
 	options: UserShellOptions,
 	onChunk?: (chunk: string) => void,
 ): Promise<BashResult> {
-	const override = await generation.extensions.emitUserBash({
-		type: "user_bash",
-		command,
-		cwd: generation.cwd,
-		excludeFromContext: options.excludeFromContext === true,
+	const override = await awaitPolicy(
+		() =>
+			generation.extensions.emitUserBash({
+				type: "user_bash",
+				command,
+				cwd: generation.cwd,
+				excludeFromContext: options.excludeFromContext === true,
+			}),
+		signal,
+	).catch((error: unknown) => {
+		if (!signal.aborted) throw error;
 	});
 	if (override?.result) return override.result;
 	const backend = generation.dependencies.shell;

@@ -46,6 +46,8 @@ export class ExtensionRunner implements RunnerContract {
 	readonly createReplacedSessionContext: ReturnType<typeof createContexts>["createReplacedSessionContext"];
 	private readonly bindContext: ReturnType<typeof createContexts>["bindCore"];
 
+	private executionScope?: <T>(run: () => T) => T;
+
 	readonly emit: RunnerContract["emit"];
 	readonly emitBoundary: RunnerContract["emitBoundary"];
 	readonly emitCacheWarmingDecision: RunnerContract["emitCacheWarmingDecision"];
@@ -114,6 +116,7 @@ export class ExtensionRunner implements RunnerContract {
 			(error) => this.emitError(error),
 			runtime.assertActive,
 			(context, owner) => withRegistryOwner(context, runtime, owner),
+			(run) => this.runInScope(run),
 		);
 		this.emit = events.emit;
 		this.emitBoundary = events.emitBoundary;
@@ -129,6 +132,15 @@ export class ExtensionRunner implements RunnerContract {
 		this.emitResourcesDiscover = events.emitResourcesDiscover;
 		this.emitInput = events.emitInput;
 		runtime.reportError = (error) => this.emitError(error);
+	}
+
+	setExecutionScope(scope: (<T>(run: () => T) => T) | undefined): void {
+		this.runtime.assertActive();
+		this.executionScope = scope;
+	}
+
+	runInScope<T>(run: () => T): T {
+		return this.executionScope ? this.executionScope(run) : run();
 	}
 
 	bindCore(actions: ExtensionActions, context: ExtensionContextActions, providerActions: ProviderActions = {}): void {

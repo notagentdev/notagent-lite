@@ -38,7 +38,16 @@ export class SessionOperations {
 			const settings = { parentSession: options?.parentSession };
 			const session = dir ? SessionManager.create(old.cwd, dir, settings) : SessionManager.inMemory(old.cwd, settings);
 			try {
-				await options?.setup?.(session);
+				const setup = options?.setup;
+				if (setup)
+					await awaitPolicy(() => setup(session), signal, {
+						onTimeout: (error) =>
+							old.extensions.emitError({
+								extensionPath: "<session callback>",
+								event: "newSession.setup",
+								error: error.message,
+							}),
+					});
 				return session;
 			} catch (error) {
 				await session.close();

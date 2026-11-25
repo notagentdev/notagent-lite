@@ -705,3 +705,58 @@ it("toggles and saves context folding from the settings selector", async () => {
 	ui.terminal.key("\x1b");
 	await ui.quit();
 });
+
+it("replaces provisional write and edit rows with the arguments actually executed", async () => {
+	const entered = deferred();
+	const release = deferred();
+	const { cwd, runtime } = await fixture(
+		[
+			fauxAssistantMessage([
+				fauxToolCall("write", { path: "proposed-write.txt", content: "proposed payload" }),
+				fauxToolCall("edit", {
+					path: "proposed-edit.txt",
+					edits: [{ oldText: "original", newText: "proposed change" }],
+				}),
+			]),
+			fauxAssistantMessage("Both tools finished."),
+		],
+		{
+			extensions: [
+				(pi) => {
+					pi.on("tool_call", async (event) => {
+						entered.resolve();
+						await release.promise;
+						if (event.toolName === "write") {
+							event.input.path = "actual-write.txt";
+							event.input.content = "actual payload";
+						} else if (event.toolName === "edit") {
+							event.input.path = "actual-edit.txt";
+							event.input.edits = [{ oldText: "real original", newText: "actual change" }];
+						}
+					});
+				},
+			],
+		},
+	);
+	await writeFile(join(cwd, "proposed-edit.txt"), "original");
+	await writeFile(join(cwd, "actual-edit.txt"), "real original");
+	const ui = await run(runtime);
+	ui.terminal.enter("run file tools");
+	await entered.promise;
+	try {
+		await ui.see("proposed-write.txt");
+		await ui.see("proposed change");
+	} finally {
+		release.resolve();
+	}
+	await ui.see("Both tools finished.");
+	await ui.see("actual payload");
+	await ui.see("actual change");
+	expect(ui.screen()).toMatch(/actual-write\.txt[\s\S]+actual-edit\.txt/);
+	expect(ui.screen()).not.toMatch(/proposed-(?:write|edit)|proposed (?:payload|change)/);
+	expect(await readFile(join(cwd, "actual-write.txt"), "utf8")).toBe("actual payload");
+	expect(await readFile(join(cwd, "actual-edit.txt"), "utf8")).toBe("actual change");
+	expect(await readFile(join(cwd, "proposed-edit.txt"), "utf8")).toBe("original");
+	await expect(readFile(join(cwd, "proposed-write.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+	await ui.quit();
+});

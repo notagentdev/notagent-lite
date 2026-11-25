@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import { fixture, piped } from "../cli/fixture.ts";
 
 function records(stdout: string) {
@@ -163,4 +163,50 @@ it("writes a JSON queue snapshot when follow-up input is queued and claimed", as
 		{ type: "queue_update", steering: [], followUp: ["next input"] },
 		{ type: "queue_update", steering: [], followUp: [] },
 	]);
+});
+
+it("marks a failed journal close as uncommitted in JSON without reporting a committed entry", async () => {
+	const { baseArgs, run } = await fixture();
+	const result = run([...baseArgs, "--mode=json", "unsaved"], {
+		extensionFactories: [
+			(pi) => {
+				pi.on("message_end", ({ message }) =>
+					message.role === "user"
+						? {
+								message: { ...message, details: { invalid: 2n } },
+							}
+						: undefined,
+				);
+			},
+		],
+	});
+	expect(await result.done).toBe(1);
+	expect(result.stderr.text()).toMatch(/BigInt/);
+	const events = records(result.stdout.text());
+	expect(events.filter(({ type }) => type === "message_end")).toEqual([
+		expect.objectContaining({ uncommitted: true, message: expect.objectContaining({ role: "user" }) }),
+	]);
+	expect(events.filter(({ type }) => type === "entry_appended")).toEqual([]);
+});
+
+it.each(["text", "json"] as const)("resolves custom UI without a result or factory in %s mode", async (mode) => {
+	const { baseArgs, run } = await fixture([fauxAssistantMessage("answer")]);
+	const factory = vi.fn(() => {
+		throw new Error("headless factory ran");
+	});
+	const values: unknown[] = [];
+	const result = run([...baseArgs, "--mode", mode, "--no-session", "test"], {
+		extensionFactories: [
+			(pi) => {
+				pi.on("session_start", async (event, ctx) => {
+					const custom = ctx.ui.custom<string>(factory);
+					expectTypeOf(custom).toEqualTypeOf<Promise<string | undefined>>();
+					values.push(await custom);
+				});
+			},
+		],
+	});
+	expect(await result.done).toBe(0);
+	expect(values).toEqual([undefined]);
+	expect(factory).not.toHaveBeenCalled();
 });

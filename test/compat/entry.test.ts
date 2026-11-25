@@ -313,3 +313,11 @@ it("renders diff rows and limits text by the rendered rows", () => {
 	).toEqual(["end"]);
 	expect(entry.truncateToVisualLines(text, 0, 10)).toEqual({ visualLines: [], skippedCount: 3 });
 });
+
+it("documents the package-local docs, README helper status, and zero-cap truncation behavior", async () => {
+	const text = await readFile(new URL("../../COMPATIBILITY.md", import.meta.url), "utf8");
+	expect(text).toMatch(/getDocsPath.*repository and the installed package/);
+	expect(text).toMatch(/getReadmePath.*package entry does not export a README path helper/);
+	expect(text).toMatch(/truncateToVisualLines.*adapter.*zero line cap returns no lines/);
+	expect(entry.truncateToVisualLines("one\ntwo", 0, 20)).toEqual({ visualLines: [], skippedCount: 2 });
+});

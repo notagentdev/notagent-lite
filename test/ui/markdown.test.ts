@@ -160,3 +160,29 @@ it.each([
 	expect([...markdown.renderRows(theme, after, true, 60)]).toEqual([...whole(after, 60)]);
 	expect(markdown.stats.sourceCharacters - before).toBeLessThan(100);
 });
+
+it.each([80, 4_000])("lays out only the open line and appended rows in a %i-line streaming fence", (count) => {
+	const markdown = new ChatMarkdown({ paddingX: 0 });
+	const source = `Before the fence.\n\n\`\`\`text\n${"A complete line of code\n".repeat(count)}unfinished`;
+	expect([...markdown.renderRows(theme, source, true, 60)]).toEqual([...whole(source, 60)]);
+	const before = markdown.stats.sourceCharacters;
+	markdown.renderRows(theme, `${source}!`, true, 60);
+	expect(markdown.stats.sourceCharacters - before).toBeLessThan(50);
+	const next = `${source}!\nnext line\n`;
+	const beforeLine = markdown.stats.sourceCharacters;
+	expect([...markdown.renderRows(theme, next, true, 60)]).toEqual([...whole(next, 60)]);
+	expect(markdown.stats.sourceCharacters - beforeLine).toBeLessThan(50);
+	const closed = `${next}\`\`\`\n\nAfter the fence.`;
+	expect([...markdown.renderRows(theme, closed, false, 60)]).toEqual([...whole(closed, 60)]);
+});
+
+it("retains the open-fence cache after structural Markdown and on unchanged frames", () => {
+	const markdown = new ChatMarkdown({ paddingX: 0 });
+	const source = `# Heading\n\n> Quote\n\n\`\`\`text\n${"Code\n".repeat(4000)}tail`;
+	expect([...markdown.renderRows(theme, source, true, 60)]).toEqual([...whole(source, 60)]);
+	const before = markdown.stats.sourceCharacters;
+	markdown.renderRows(theme, source, true, 60);
+	expect(markdown.stats.sourceCharacters).toBe(before);
+	expect([...markdown.renderRows(theme, `${source}!`, true, 60)]).toEqual([...whole(`${source}!`, 60)]);
+	expect(markdown.stats.sourceCharacters - before).toBeLessThan(50);
+});

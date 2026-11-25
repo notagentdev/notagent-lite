@@ -196,3 +196,33 @@ it("logs in through a masked credential prompt and removes the stored credential
 	expect(await models.listCredentials()).not.toContainEqual({ providerId: "login-fixture", type: "api_key" });
 	await ui.quit();
 });
+
+it("updates provider counts in the same footer when a live catalog adds and removes a provider", async () => {
+	let readCount: (() => number) | undefined;
+	const { runtime, models } = await fixture([], {
+		extensions: [
+			(pi) => {
+				pi.registerCommand("catalog-footer", {
+					async handler(args, ctx) {
+						ctx.ui.setFooter((tui, theme, data) => {
+							readCount = data.getAvailableProviderCount;
+							return new Text(theme.fg("text", `Catalog footer (${tui.mode})`));
+						});
+					},
+				});
+			},
+		],
+	});
+	await models.getAvailable("runtime-test");
+	const ui = await run(runtime);
+	ui.terminal.enter("/catalog-footer");
+	await ui.see("Catalog footer");
+	expect(readCount?.()).toBe(1);
+	const added = fauxProvider({ provider: "live-footer" });
+	models.registerNativeProvider(added.provider);
+	await models.getAvailable(added.provider.id);
+	expect(readCount?.()).toBe(2);
+	models.unregisterProvider(added.provider.id);
+	expect(readCount?.()).toBe(1);
+	await ui.quit();
+});

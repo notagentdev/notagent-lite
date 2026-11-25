@@ -6,6 +6,7 @@ import {
 	type ProviderHeaders,
 } from "@earendil-works/pi-ai";
 import { buildSystemPrompt, normalizeBuildSystemPromptOptions } from "../resources/index.ts";
+import { extensionDeadlineExpired, waitForExtensionHandler } from "./deadline.ts";
 import { errorMessage, isRecord } from "./helpers.ts";
 import type {
 	AgentBeforeSettleEvent,
@@ -108,12 +109,13 @@ async function dispatch<K extends EventType>(
 		try {
 			// Extension.handlers erases event-specific signatures. The public on overloads and
 			// the snapshot's event key establish the matching payload, context and result here.
-			const result = (await handler(event(), context(owner))) as ResultFor<K>;
+			const result = (await waitForExtensionHandler(() => handler(event(), context(owner)))) as ResultFor<K>;
 			assertActive();
 			if (await reduce(result, path)) break;
 		} catch (error) {
 			assertActive();
 			report(reporter, path, type, error);
+			if (extensionDeadlineExpired()) throw error;
 			if (failClosed)
 				throw new Error(`Extension "${path}" failed during ${type}: ${errorMessage(error)}`, { cause: error });
 			await onHandlerError?.(path);
@@ -216,6 +218,7 @@ export function createEventReducers(
 	reporter: Reporter,
 	assertActive: () => void,
 	ownContext: (context: ExtensionContext, owner: string) => ExtensionContext,
+	runInScope: <T>(run: () => T) => T,
 ) {
 	function run<K extends Exclude<EventType, "project_trust">>(
 		type: K,
@@ -230,16 +233,18 @@ export function createEventReducers(
 	) {
 		assertActive();
 		const handlers = options?.handlers ?? snapshot(extensions, type);
-		return dispatch<K>(
-			type,
-			handlers,
-			event,
-			(owner) => (options?.ctx ? ownContext(options.ctx, owner) : createContext(owner)) as ContextFor<K>,
-			reduce,
-			reporter,
-			assertActive,
-			options?.failClosed,
-			options?.onHandlerError,
+		return runInScope(() =>
+			dispatch<K>(
+				type,
+				handlers,
+				event,
+				(owner) => (options?.ctx ? ownContext(options.ctx, owner) : createContext(owner)) as ContextFor<K>,
+				reduce,
+				reporter,
+				assertActive,
+				options?.failClosed,
+				options?.onHandlerError,
+			),
 		);
 	}
 

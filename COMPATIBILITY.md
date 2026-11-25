@@ -5,7 +5,8 @@ The bpi loader maps both `@earendil-works/pi-coding-agent` and
 pi-ai, pi-agent-core, pi-tui and TypeBox specifiers use the host’s modules.
 The table covers the 157 value exports in pi 1.6.0. “Adapter” includes cases
 where bpi exposes its native implementation with a caller-visible difference.
-TypeScript consumers should use the bpi declarations for host-specific types.
+TypeScript consumers use the bpi declarations for host-specific types. The pi `questionnaire.ts`
+example needs to handle an unavailable `custom<T>()` result before reading its fields.
 
 ## Package exports
 
@@ -90,7 +91,7 @@ TypeScript consumers should use the bpi declarations for host-specific types.
 | `generateSummaryWithUsage` | adapter (difference: returns bpi’s summary usage and attempt details) |
 | `generateUnifiedPatch` | not available (the edit tool’s patch generator has no public tools-module entry) |
 | `getAgentDir` | adapter (difference: uses BPI_AGENT_DIR or ~/.bpi/agent) |
-| `getDocsPath` | adapter (difference: resolves bpi’s docs directory, which is present in the repository and omitted from the current npm files list) |
+| `getDocsPath` | adapter (difference: resolves bpi’s docs directory in the repository and the installed package) |
 | `getExamplesPath` | not available (the bpi package has no examples directory) |
 | `getLanguageFromPath` | same |
 | `getLastAssistantUsage` | adapter (difference: uses bpi’s token accounting to skip empty usage) |
@@ -98,7 +99,7 @@ TypeScript consumers should use the bpi declarations for host-specific types.
 | `getMarkdownTheme` | adapter (difference: uses bpi’s active theme and syntax highlighting) |
 | `getPackageDir` | adapter (difference: resolves the bpi package root) |
 | `getPowerShellConfig` | not available (shell selection and probing are asynchronous in bpi) |
-| `getReadmePath` | not available (the bpi tree has no top-level README) |
+| `getReadmePath` | not available (the bpi package entry does not export a README path helper) |
 | `getSelectListTheme` | adapter (difference: uses bpi’s active theme) |
 | `getSettingsListTheme` | adapter (difference: uses bpi’s active theme) |
 | `getShellConfig` | not available (shell selection and probing are asynchronous in bpi) |
@@ -160,7 +161,7 @@ TypeScript consumers should use the bpi declarations for host-specific types.
 | `truncateHead` | same |
 | `truncateLine` | same |
 | `truncateTail` | same |
-| `truncateToVisualLines` | same |
+| `truncateToVisualLines` | adapter (difference: a zero line cap returns no lines, including in the default tail mode) |
 | `UserMessageComponent` | not available (user messages are rendered by bpi’s transcript) |
 | `UserMessageSelectorComponent` | not available (bpi’s user-message selector takes different options and callbacks) |
 | `VERSION` | adapter (difference: reports the bpi package version) |
@@ -191,16 +192,23 @@ supply their own `renderCall` and `renderResult`, or use the
 
 ## Extension API and events
 
+A CLI flag can be read with `getFlag()` after `registerFlag()`, including during the factory.
+Extension `exec(command, args, options)` spawns the executable directly with its argument list.
+The binary’s print, JSON and RPC worker reserves stdout for mode output and sends JavaScript,
+native descriptor 1, and inherited child stdout to stderr. The embedded output channel redirects
+JavaScript console and stream writes. RPC implements the command subset exposed by its client
+schema and returns an unsupported error for `export_html`.
+
 | Members or events | bpi behavior |
 | --- | --- |
 | `appendEntry`, `setLabel`, `setSessionName`, `setThinkingLevel` | Keep their void signatures. Writes are asynchronous and ordered. A read immediately after the call can still reflect the prior journal state. `session_info_changed` is emitted after the name change is committed. |
-| `message_end` | The policy hook can replace the message before it is written. Session subscribers see the final message after the journal commit. |
-| `session_start`, `session_shutdown`, `newSession`, `switchSession`, `fork`, `reload` | bpi prepares the proposed generation before retiring the outgoing generation. A staging failure leaves the old generation active. The new session_start runs after handover and outgoing shutdown. Session-bound capabilities are invalidated when their generation retires. |
+| `message_end` | The policy hook can replace the message before it is written. Session subscribers see the final message after the journal commit. A failed or cancelled commit closes an announced message with `uncommitted: true`, including in JSON and RPC. |
+| `session_start`, `session_shutdown`, `newSession`, `switchSession`, `fork`, `reload` | bpi prepares the proposed generation before retiring the outgoing generation. A staging failure leaves the old generation active. The new session_start runs after handover and outgoing shutdown. Bound actions and captured UI functions are guarded when their generation retires. A previously obtained `sessionManager` is the underlying journal object and follows that object’s lifetime. |
 | Notification events such as `agent_start`, `agent_end`, `agent_settled`, and streaming updates | Delivery is detached from the run scheduler. Handlers of one emission run in extension order. Policy hooks such as `input`, `tool_call`, `message_end` and `session_before_*` are awaited. |
 | `registerMcpServer`, `unregisterMcpServer`, `getMcpServers`, `mcp_servers_change` | The owner-scoped registry accepts configurations and reports changes. Connecting to servers or registering their tools requires an extension. |
 | `cache_warming_decision` | The event type is accepted. It never fires because bpi has no cache warmer. |
 | `ui_prompt_start`, `ui_prompt_end` | Prompt notifications are emitted by bound UI contexts. The print and JSON no-op UI emits neither event. |
-| `ctx.ui.theme` and TUI theme helpers | Interactive mode supplies the selected bpi theme. Print and JSON use a no-op UI. RPC uses wire requests for the supported UI operations. |
+| `ctx.ui.theme` and TUI theme helpers | Interactive mode supplies the selected bpi theme. Print and JSON use a no-op UI. RPC uses wire requests for the supported UI operations. In print, JSON and RPC, `custom<T>()` skips the factory and resolves to `undefined`. |
 | RPC `export_html` | Returns a correlated error stating that HTML export is unavailable. |
 | RPC history and request IDs | Use `get_entries` with `since` and `limit`, or `get_messages` with `offset` and `limit`, to page through large histories. Overlapping requests require unique IDs. |
 | `--export` | The CLI reports that export is unsupported. HTML export and session sharing are absent. |

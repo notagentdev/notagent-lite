@@ -292,7 +292,7 @@ export function createNoopUI(getTheme: () => Theme = uninitializedTheme): Extens
 		setHeader: noop,
 		setTitle: noop,
 		// The compatibility signature omits the undefined result used when a mode has no custom UI.
-		custom: async <T>() => undefined as T,
+		custom: async () => undefined,
 		pasteToEditor: noop,
 		setEditorText: noop,
 		getEditorText: () => "",

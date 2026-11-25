@@ -116,7 +116,7 @@ it("ends a batch when the extension blocks its only call with terminate", async 
 it.each([
 	{ second: "normal", requests: 2 },
 	{ second: "extension denial", requests: 2 },
-	{ second: "hook denial", requests: 2 },
+	{ second: "hook denial", requests: 1 },
 	{ second: "terminating extension denial", requests: 1 },
 ])("continues a tool batch based on every result when the second call is a $second", async ({ second, requests }) => {
 	const execute = vi.fn(async () => ({ content: [{ type: "text" as const, text: "ran" }], details: {} }));
@@ -568,4 +568,212 @@ it("reports a typed branch-summary budget failure without moving the active leaf
 	await expect(runtime.navigateTree(target, { summarize: true })).rejects.toBeInstanceOf(BranchSummaryBudgetError);
 	expect(runtime.sessionManager.getLeafId()).toBe(current);
 	expect(faux.state.callCount).toBe(2);
+});
+
+it.each(["initial", "queued"] as const)(
+	"settles abort during the %s user finalizer and discards its late result",
+	async (kind) => {
+		const entered = deferred();
+		const release = deferred();
+		const providerEntered = deferred();
+		const providerRelease = deferred();
+		const first = async () => {
+			providerEntered.resolve();
+			await providerRelease.promise;
+			return fauxAssistantMessage("first reply");
+		};
+		const { runtime, faux } = await fixture([first], {
+			extensions: [
+				(pi) => {
+					pi.on("message_end", async ({ message }) => {
+						if (message.role !== "user" || text(message) !== "blocked input") return;
+						entered.resolve();
+						await release.promise;
+						return { message: { ...message, content: "late replacement" } };
+					});
+				},
+			],
+		});
+		const events: RuntimeEvent[] = [];
+		runtime.subscribe((event) => {
+			events.push(event);
+		});
+		const run = runtime.prompt(kind === "initial" ? "blocked input" : "first input");
+		if (kind === "queued") {
+			await providerEntered.promise;
+			await runtime.followUp("blocked input");
+			providerRelease.resolve();
+		}
+		await entered.promise;
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			let settled = false;
+			const abort = runtime.abort().then(() => {
+				settled = true;
+			});
+			await vi.advanceTimersByTimeAsync(2100);
+			expect(settled).toBe(true);
+			await Promise.all([abort, run]);
+			expect(faux.state.callCount).toBe(kind === "initial" ? 0 : 1);
+			expect(events).toContainEqual(
+				expect.objectContaining({
+					type: "extension_error",
+					error: expect.objectContaining({ event: "message_end", error: expect.stringContaining("abort grace") }),
+				}),
+			);
+		} finally {
+			vi.useRealTimers();
+			release.resolve();
+			await run;
+		}
+		expect(
+			runtime.messages.some(
+				(message) => message.role === "user" && /blocked input|late replacement/.test(text(message)),
+			),
+		).toBe(false);
+		if (kind === "queued") expect(runtime.getFollowUpMessages()).toEqual(["blocked input"]);
+		const started = events.filter(({ type }) => type === "message_start");
+		const closed = events.filter(({ type }) => type === "message_end");
+		expect(closed).toHaveLength(started.length);
+		if (kind === "initial") expect(closed).toEqual([expect.objectContaining({ uncommitted: true })]);
+	},
+);
+
+it.each(["before handover", "after handover", "quit"] as const)(
+	"settles cancellation %s and releases the retired journal lock",
+	async (phase) => {
+		const entered = deferred();
+		const release = deferred();
+		const incomingStarted = vi.fn();
+		const { runtime, session } = await fixture([fauxAssistantMessage("saved")], {
+			persist: true,
+			extensions: [
+				(pi) => {
+					pi.on("session_start", ({ reason }) => {
+						if (reason === "new") incomingStarted();
+					});
+					if (phase === "before handover") {
+						pi.on("session_before_switch", async ({ reason }) => {
+							if (reason !== "new") return;
+							entered.resolve();
+							await release.promise;
+							return { cancel: false };
+						});
+					} else {
+						pi.on("session_shutdown", async ({ reason }) => {
+							if (reason !== (phase === "quit" ? "quit" : "new")) return;
+							pi.appendEntry("before-grace");
+							entered.resolve();
+							await release.promise;
+							pi.appendEntry("after-grace");
+						});
+					}
+				},
+			],
+		});
+		await runtime.prompt("persist old session");
+		const path = required(session.getSessionFile());
+		const faults: RuntimeEvent[] = [];
+		runtime.subscribe((event) => {
+			if (event.type === "extension_error") faults.push(event);
+		});
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		let settled = false;
+		const work = (phase === "quit" ? runtime.dispose() : runtime.newSession()).then((result) => {
+			settled = true;
+			return result;
+		});
+		try {
+			await entered.promise;
+			const abort = phase === "quit" ? undefined : runtime.abort();
+			await vi.advanceTimersByTimeAsync(2100);
+			// Journal I/O is real even while the grace timer is advanced.
+			vi.useRealTimers();
+			await vi.waitFor(() => expect(settled).toBe(true), { timeout: 500 });
+			const result = await work;
+			await abort;
+			expect(faults).toContainEqual(
+				expect.objectContaining({
+					error: expect.objectContaining({
+						event: phase === "before handover" ? "session_before_switch" : "session_shutdown",
+					}),
+				}),
+			);
+			if (phase === "before handover") {
+				expect(result).toMatchObject({ cancelled: true });
+				expect(runtime.sessionManager).toBe(session);
+				await expect(SessionManager.open(path)).rejects.toBeInstanceOf(SessionBusyError);
+			} else {
+				if (phase === "after handover") {
+					expect(result).toMatchObject({ cancelled: false });
+					expect(runtime.sessionManager).not.toBe(session);
+					expect(incomingStarted).toHaveBeenCalledOnce();
+				}
+				release.resolve();
+				const reopened = await SessionManager.open(path);
+				try {
+					expect(reopened.getEntries()).toContainEqual(expect.objectContaining({ customType: "before-grace" }));
+					expect(reopened.getEntries()).not.toContainEqual(expect.objectContaining({ customType: "after-grace" }));
+				} finally {
+					await reopened.close();
+				}
+			}
+		} finally {
+			vi.useRealTimers();
+			release.resolve();
+			await work;
+		}
+	},
+);
+
+it.each(["deny", "ask"] as const)("ends a sole rejected PreToolUse %s without a second request", async (decision) => {
+	const { runtime, faux } = await fixture(
+		[fauxAssistantMessage(fauxToolCall("read", { path: "unreachable" })), fauxAssistantMessage("unexpected")],
+		{
+			hooks: [
+				{
+					event: "PreToolUse",
+					source: "test",
+					timeout_ms: 2000,
+					command: `console.log(JSON.stringify({ hook_output: { decision: "${decision}", reason: "blocked by hook" } }))`,
+				},
+			],
+		},
+	);
+	await runtime.prompt("test");
+	expect(faux.state.callCount).toBe(1);
+	expect(runtime.messages).toContainEqual(
+		expect.objectContaining({
+			role: "toolResult",
+			isError: true,
+			content: [{ type: "text", text: "blocked by hook" }],
+		}),
+	);
+});
+
+it("continues a batch with a terminating hook denial and an executable call", async () => {
+	const { runtime, faux } = await fixture(
+		[
+			fauxAssistantMessage([fauxToolCall("read", { path: "unreachable" }), fauxToolCall("ls", { path: "." })]),
+			fauxAssistantMessage("continued"),
+		],
+		{
+			activeTools: ["read", "ls"],
+			hooks: [
+				{
+					event: "PreToolUse",
+					source: "test",
+					timeout_ms: 2000,
+					command: `const { tool_name } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+				if (tool_name === "read") console.log(JSON.stringify({ hook_output: { decision: "deny", reason: "blocked by hook" } }));`,
+				},
+			],
+		},
+	);
+	await runtime.prompt("test");
+	expect(faux.state.callCount).toBe(2);
+	expect(runtime.messages.filter(({ role }) => role === "toolResult")).toMatchObject([
+		{ toolName: "read", isError: true },
+		{ toolName: "ls", isError: false },
+	]);
 });

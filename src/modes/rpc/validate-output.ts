@@ -233,7 +233,7 @@ const events = {
 	turn_start: object({}),
 	turn_end: object({ message, toolResults: Type.Array(toolResult) }),
 	message_start: object({ message }),
-	message_end: object({ message }),
+	message_end: object({ message, uncommitted: Type.Optional(Type.Literal(true)) }),
 	message_update: object({
 		usage,
 		assistantMessageEvent: Type.Union([

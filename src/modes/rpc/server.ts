@@ -340,7 +340,9 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 			);
 			return;
 		}
-		if ((record.id === undefined && inFlight.size) || inFlight.has(undefined)) {
+		const identifiedCancellation =
+			record.id !== undefined && ["abort", "abort_bash", "abort_retry"].includes(record.type);
+		if (!identifiedCancellation && ((record.id === undefined && inFlight.size) || inFlight.has(undefined))) {
 			send(rpcError("parse", "Concurrent RPC requests must have unique IDs", record.id));
 			return;
 		}

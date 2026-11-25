@@ -12,6 +12,7 @@ import type { CreateSessionRuntimeOptions, SessionDependencies } from "./create.
 import type { RuntimeEvent, SessionEvents } from "./events.ts";
 import { foldHost } from "./fold-host.ts";
 import { SessionFoldIndex } from "./fold-index.ts";
+import { awaitPolicy } from "./policy.ts";
 import { prepareSystem } from "./request.ts";
 import type { RuntimeState } from "./state.ts";
 import { ToolCatalog } from "./tool-catalog.ts";
@@ -67,6 +68,7 @@ export class Generation {
 	pendingBash: AgentMessage[] = [];
 	private readonly options: CreateSessionRuntimeOptions;
 	private requestOptionProvider?: string;
+	private idlePolicyLifetime = new AbortController();
 
 	constructor(
 		session: SessionManager,
@@ -305,9 +307,18 @@ export class Generation {
 		this.events.emit({ type: "entry_appended", entry });
 	}
 
-	async finalize(message: AgentMessage): Promise<AgentMessage> {
+	cancelIdlePolicies(): void {
+		this.idlePolicyLifetime.abort();
+		this.idlePolicyLifetime = new AbortController();
+	}
+
+	async finalize(message: AgentMessage, policySignal: AbortSignal): Promise<AgentMessage> {
 		const replacement = this.extensions.hasHandlers("message_end")
-			? await this.extensions.emitMessageEnd({ type: "message_end", message })
+			? await awaitPolicy(() => this.extensions.emitMessageEnd({ type: "message_end", message }), policySignal).catch(
+					(error: unknown) => {
+						if (!policySignal.aborted) throw error;
+					},
+				)
 			: undefined;
 		if (!replacement) return message;
 		if (
@@ -328,20 +339,24 @@ export class Generation {
 		message: AgentMessage,
 		options: { signal?: AbortSignal; announce?: boolean; recover?: boolean } = {},
 	): Promise<AgentMessage> {
+		const policySignal = options.signal ?? this.signal ?? this.idlePolicyLifetime.signal;
 		return this.writes.run(async () => {
 			if (options.recover) await this.recoverInterruptedToolsWithinWriter(options.signal);
-			return this.commitWithinWriter(message, options);
+			return this.commitWithinWriter(message, { ...options, policySignal });
 		});
 	}
 
 	async commitWithinWriter(
 		message: AgentMessage,
-		options: { signal?: AbortSignal; announce?: boolean },
+		options: { signal?: AbortSignal; announce?: boolean; policySignal?: AbortSignal },
 	): Promise<AgentMessage> {
 		options.signal?.throwIfAborted();
 		if (options.announce) this.notify({ type: "message_start", message: structuredClone(message) });
 		try {
-			const finalized = await this.finalize(message);
+			const finalized = await this.finalize(
+				message,
+				options.policySignal ?? options.signal ?? this.signal ?? this.idlePolicyLifetime.signal,
+			);
 			options.signal?.throwIfAborted();
 			const committed = await this.appendFinalized(finalized);
 			if (options.announce) this.publishMessage({ type: "message_end", message: committed });

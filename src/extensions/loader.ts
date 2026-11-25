@@ -33,6 +33,7 @@ export interface LoadExtensionOptions {
 	eventBus?: EventBus;
 	inlineExtensions?: readonly InlineExtension[];
 	flagValues?: ReadonlyMap<string, boolean | string>;
+	resolveFlag?: (name: string, flag: ExtensionFlag) => boolean | string | undefined;
 	/** Run only extensions eligible to help decide project trust. */
 	preTrust?: boolean;
 	/** Include built-ins without an explicit CLI selection. */
@@ -176,7 +177,7 @@ export async function loadExtensions(
 	const readFlag = (name: string) => currentFlags.get(name);
 	const claimFlag = (name: string) => {
 		const flag = extensions.find((extension) => extension.flags.has(name))?.flags.get(name);
-		const value = runtime.baselineFlags.get(name) ?? flag?.default;
+		const value = runtime.baselineFlags.get(name) ?? (flag && options.resolveFlag?.(name, flag)) ?? flag?.default;
 		if (value === undefined) runtime.flagValues.delete(name);
 		else runtime.flagValues.set(name, value);
 	};
@@ -203,7 +204,15 @@ export async function loadExtensions(
 	);
 	for (const entry of [...requested, ...remaining]) {
 		const extension = makeExtension(entry);
-		const transaction = createExtensionAPI(extension, runtime, cwd, visibleMcp, readFlag, claimFlag);
+		const transaction = createExtensionAPI(
+			extension,
+			runtime,
+			cwd,
+			visibleMcp,
+			readFlag,
+			claimFlag,
+			options.resolveFlag,
+		);
 		try {
 			let factory: ExtensionFactory;
 			if ("factory" in entry) {
