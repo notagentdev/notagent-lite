@@ -11,6 +11,7 @@ import { expandHome, getAgentDir, getAgentPaths, getProjectPaths } from "./paths
 import { validateSettings } from "./settings-validation.ts";
 import type {
 	CacheWarmingMode,
+	CodemodeSettings,
 	CompactionModelOverride,
 	DefaultProjectTrust,
 	FullscreenExitOutput,
@@ -172,6 +173,11 @@ function parseTimeout(value: unknown, name: string): number | undefined {
 }
 
 export class SettingsManager implements SettingsManagerContract {
+	static readonly codemodeDefaults: Readonly<Required<CodemodeSettings>> = Object.freeze({
+		mode: "on",
+		inlineBudget: 3000,
+	});
+
 	private readonly backends: Record<SettingsScope, Backend>;
 	private readonly snapshots: Record<SettingsScope, StoredSettings> = { global: {}, project: {} };
 	private readonly pending: Record<SettingsScope, Set<UpdateSettings>> = { global: new Set(), project: new Set() };
@@ -315,7 +321,11 @@ export class SettingsManager implements SettingsManagerContract {
 	}
 
 	getCodemodeSettings(): Required<NonNullable<Settings["codemode"]>> {
-		return { mode: this.settings.codemode?.mode ?? "on", inlineBudget: this.settings.codemode?.inlineBudget ?? 3000 };
+		const { mode, inlineBudget } = SettingsManager.codemodeDefaults;
+		return {
+			mode: this.settings.codemode?.mode ?? mode,
+			inlineBudget: this.settings.codemode?.inlineBudget ?? inlineBudget,
+		};
 	}
 
 	getGlobalSettings(): Settings {

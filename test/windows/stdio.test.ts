@@ -1,10 +1,12 @@
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { type OwnedStdioProcess, spawnOwnedStdio } from "../../src/process/index.ts";
 import { windowsOnly } from "../platform.ts";
 import { platformWorkspace } from "./workspace.ts";
+
+const quotedArgs = ['quote"&echo INJECTED&"', '{"a":"b&c"}', '{"pipe":"a|b","redirect":"a>b"}'];
 
 const fixture = fileURLToPath(new URL("../process/stdio-fixture.ts", import.meta.url));
 
@@ -43,6 +45,41 @@ windowsOnly("requires Windows batch shims and taskkill").suite("Owned stdio on W
 				kind: "exited",
 				outcome: { kind: "exited", code: 7, drained: true },
 			});
+		} finally {
+			await child.stop();
+		}
+	});
+
+	test.each(["cmd", "bat"])("refuses quoted arguments to an unrecognized .%s batch target", async (suffix) => {
+		const cwd = workspace();
+		await writeFile(join(cwd, `fixture shim.${suffix}`), `@"${process.execPath}" "${fixture}" echo %*\r\n`);
+		for (const arg of quotedArgs) {
+			await expect(
+				spawnOwnedStdio("fixture shim", [arg], { cwd, env: { Path: cwd, PATHEXT: `.${suffix}` } }),
+			).rejects.toThrow(RangeError);
+		}
+	});
+
+	test.each([
+		{ directory: ["node_modules", ".bin"], name: "fixture" },
+		{ directory: ["node"], name: "npm" },
+		{ directory: ["node"], name: "npx" },
+		{ directory: ["roaming", "npm"], name: "fixture" },
+	])("passes quoted arguments literally through the npm shim $directory $name", async ({ directory, name }) => {
+		const cwd = workspace();
+		const dir = join(cwd, ...directory);
+		await mkdir(dir, { recursive: true });
+		// The Windows Node installer puts npm.cmd and npx.cmd next to node.exe.
+		if (directory[0] === "node") await writeFile(join(dir, "node.exe"), "");
+		await writeFile(join(dir, `${name}.cmd`), `@"${process.execPath}" "${fixture}" echo %*\r\n`);
+		const child = await spawnOwnedStdio(name, quotedArgs, {
+			cwd,
+			env: { Path: dir, PATHEXT: ".CMD", APPDATA: join(cwd, "roaming") },
+		});
+		const output = readOutput(child);
+		try {
+			child.stdin.write("args\n");
+			await expect.poll(output).toBe(`${JSON.stringify(quotedArgs)}\n`);
 		} finally {
 			await child.stop();
 		}

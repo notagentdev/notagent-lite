@@ -173,6 +173,7 @@ export function createContextFoldToolDefinition(host: ContextFoldHost | undefine
 		promptSnippet: PROMPT_SNIPPET,
 		promptGuidelines: [PROMPT_GUIDELINE],
 		parameters: contextFoldParameters,
+		exposure: "model-only",
 		async execute(toolCallId: string, params: ContextFoldParameters): Promise<AgentToolResult<undefined>> {
 			if (host === undefined) throw new Error("context_fold is only available in the main session");
 			return textResult(await run(host, parseAction(params)));

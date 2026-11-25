@@ -78,14 +78,17 @@ export function joinAdjacentText(items: (TextContent | ImageContent)[]): (TextCo
 	return joined;
 }
 
-function formatCallSummary(calls: readonly CodemodeNestedCall[]): string {
+function formatCallSummary(calls: readonly CodemodeNestedCall[], callCount: number): string {
 	if (calls.length === 0) return "No tool calls were made.";
-	return `Tool calls made before the failure (they are not undone): ${calls.map((call) => `${call.name} (${call.status})`).join(", ")}`;
+	const omitted = callCount - calls.length;
+	const earlier = omitted > 0 ? `${omitted} earlier calls, ` : "";
+	return `Tool calls made before the failure (they are not undone): ${earlier}${calls.map((call) => `${call.name} (${call.status})`).join(", ")}`;
 }
 
 export function formatError(
 	result: Extract<CodemodeResult, { ok: false }>,
 	calls: readonly CodemodeNestedCall[],
+	callCount: number,
 ): string {
 	const { error } = result;
 	const head =
@@ -96,7 +99,7 @@ export function formatError(
 				: error.kind === "aborted"
 					? `Script aborted: ${error.message}`
 					: `Script sandbox failed: ${error.message}`;
-	return `${head}\n\n${formatCallSummary(calls)}`;
+	return `${head}\n\n${formatCallSummary(calls, callCount)}`;
 }
 
 /** Write the full text output to a temp file, like bash does for truncated output. */

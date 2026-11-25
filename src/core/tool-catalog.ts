@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { Tool } from "@earendil-works/pi-ai";
+import type { ExecutableTool } from "../agent/index.ts";
 import {
 	type ExtensionRunner,
 	type RegisteredTool,
@@ -19,7 +20,8 @@ import {
 
 interface CatalogEntry {
 	registration: RegisteredTool;
-	tool: AgentTool;
+	tool: ExecutableTool;
+	implementation: AgentTool;
 }
 
 function builtIn(definition: ToolDefinition): RegisteredTool {
@@ -62,7 +64,7 @@ export class ToolCatalog {
 	private readonly fold: RegisteredTool;
 	private folding: boolean;
 	private readonly custom: RegisteredTool[];
-	private readonly wrapTool: (tool: AgentTool) => AgentTool;
+	private readonly wrapTool: (tool: AgentTool) => ExecutableTool;
 	private readonly runner: ExtensionRunner;
 
 	constructor(
@@ -75,7 +77,7 @@ export class ToolCatalog {
 			fold: ToolDefinition;
 			folding: boolean;
 			builtInOptions?: ToolsOptions;
-			wrapTool: (tool: AgentTool) => AgentTool;
+			wrapTool: (tool: AgentTool) => ExecutableTool;
 		},
 	) {
 		this.runner = runner;
@@ -113,15 +115,12 @@ export class ToolCatalog {
 		const entries = new Map<string, CatalogEntry>();
 		for (const [name, registration] of winners) {
 			const existing = this.entries.get(name);
-			entries.set(
-				name,
-				existing?.registration === registration
-					? existing
-					: {
-							registration,
-							tool: this.wrapTool(wrapRegisteredTool(registration, this.runner)),
-						},
-			);
+			if (existing?.registration === registration) {
+				entries.set(name, existing);
+				continue;
+			}
+			const implementation = wrapRegisteredTool(registration, this.runner);
+			entries.set(name, { registration, implementation, tool: this.wrapTool(implementation) });
 		}
 		if (!this.initialized) {
 			for (const { definition } of [...extensions, ...this.custom]) {
@@ -170,7 +169,7 @@ export class ToolCatalog {
 	getCallable(name: string): AgentTool | undefined {
 		return this.callableByName.get(name);
 	}
-	resolve(name: string): AgentTool | undefined {
+	resolve(name: string): ExecutableTool | undefined {
 		const entry = this.entries.get(name);
 		if (!entry || !this.requested.has(name) || this.hiddenNames.has(name)) return undefined;
 		if (entry.registration.definition.exposure === "hidden") return undefined;
@@ -198,13 +197,12 @@ export class ToolCatalog {
 			if (!this.entries.has(name)) declared.push(entry);
 		}
 		this.active = declared.map(({ tool }) => tool.name);
-		this.callable = entries.flatMap(({ tool }) => {
-			const kind = exposure(tool.name);
-			return kind === "codemode" || kind === "deferred" || (kind === "direct" && this.requested.has(tool.name))
-				? [tool]
-				: [];
+		const callable = entries.filter(({ tool: { name } }) => {
+			const kind = exposure(name);
+			return kind === "codemode" || kind === "deferred" || (kind === "direct" && this.requested.has(name));
 		});
-		this.callableByName = new Map(this.callable.map((tool) => [tool.name, tool]));
+		this.callable = callable.map(({ tool }) => tool);
+		this.callableByName = new Map(callable.map(({ implementation }) => [implementation.name, implementation]));
 		const loadout: ToolLoadout = {
 			declared: declared.map(({ tool }) => tool),
 			callable: this.callable,

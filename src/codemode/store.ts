@@ -13,15 +13,18 @@ function isStoreEntryData(data: unknown): data is CodemodeStoreEntryData {
 	);
 }
 
+export function applyCodemodeStoreWrites(store: Map<string, unknown>, changes: CodemodeStoreEntryData): void {
+	for (const key of changes.delete) store.delete(key);
+	for (const [key, value] of Object.entries(changes.set)) store.set(key, value);
+}
+
 /** Values of `load()`: the `codemode-store` entries on the branch, applied from the root. */
-export function readCodemodeStore(branch: readonly SessionEntry[]): Record<string, unknown> {
+export function readCodemodeStore(branch: readonly SessionEntry[]): Map<string, unknown> {
 	const store = new Map<string, unknown>();
 	for (const entry of branch) {
-		if (entry.type !== "custom" || entry.customType !== CODEMODE_STORE_ENTRY_TYPE || !isStoreEntryData(entry.data)) {
-			continue;
+		if (entry.type === "custom" && entry.customType === CODEMODE_STORE_ENTRY_TYPE && isStoreEntryData(entry.data)) {
+			applyCodemodeStoreWrites(store, entry.data);
 		}
-		for (const key of entry.data.delete) store.delete(key);
-		for (const [key, value] of Object.entries(entry.data.set)) store.set(key, value);
 	}
-	return Object.fromEntries(store);
+	return store;
 }

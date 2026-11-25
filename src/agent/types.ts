@@ -4,6 +4,7 @@ import type {
 	AgentMessage,
 	AgentTool,
 	AgentToolCall,
+	AgentToolCallOutcome,
 	BeforeToolCallResult,
 	ThinkingLevel,
 	ToolExecutionMode,
@@ -13,6 +14,7 @@ import type {
 	AssistantMessageEventStream,
 	Context,
 	Model,
+	NestedToolCalls,
 	SimpleStreamOptions,
 	ToolResultMessage,
 } from "@earendil-works/pi-ai";
@@ -54,7 +56,15 @@ export interface RunTurn {
 	toolResults: ToolResultMessage[];
 }
 
-export type ExecutableTool = AgentTool<any>;
+export type ToolExecutionResult = AgentToolCallOutcome["result"] & { nestedCalls?: NestedToolCalls };
+
+export type ExecutableTool = AgentTool<any> & {
+	/** Lets a host tool inherit the run's execution policy for its nested calls. */
+	executeForRun?(
+		executionMode: ToolExecutionMode | undefined,
+		...args: Parameters<AgentTool["execute"]>
+	): Promise<ToolExecutionResult>;
+};
 
 interface ToolCallContext {
 	assistantMessage: AssistantMessage;

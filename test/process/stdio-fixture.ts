@@ -16,7 +16,7 @@ if (role === "echo" || role === "flood") {
 		process.exitCode = 7;
 	});
 } else {
-	const exitsEarly = role === "orphan" || role === "redirected";
+	const exitsEarly = role === "orphan" || role === "controlled-orphan" || role === "redirected";
 	if (role === "tree" || exitsEarly || role === "branch") {
 		const next = role === "branch" ? "leaf" : "branch";
 		const child = spawn(process.execPath, [fileURLToPath(import.meta.url), next], {
@@ -26,6 +26,7 @@ if (role === "echo" || role === "flood") {
 		if (role === "redirected") child.once("spawn", () => console.log(`branch:${child.pid}`));
 		if (exitsEarly) child.unref();
 	}
+	if (role === "controlled-orphan") process.stdin.once("data", () => process.exit(0));
 	if (!exitsEarly) {
 		process.on("SIGTERM", () => {});
 		console.log(`${role}:${process.pid}`);

@@ -1,6 +1,7 @@
 import type { CodemodeMode } from "../config/index.ts";
-import type { ExtensionFactory } from "../extensions/index.ts";
-import { CODEMODE_TOOL_NAME, createCodemodeToolDefinition } from "./tool.ts";
+import type { ExtensionContext, ExtensionFactory } from "../extensions/index.ts";
+import { applyCodemodeStoreWrites, readCodemodeStore } from "./store.ts";
+import { CODEMODE_STORE_ENTRY_TYPE, CODEMODE_TOOL_NAME, createCodemodeToolDefinition } from "./tool.ts";
 
 export interface CodemodeExtensionOptions {
 	mode?: CodemodeMode;
@@ -10,22 +11,33 @@ export interface CodemodeExtensionOptions {
 
 export function createCodemodeExtension(options: CodemodeExtensionOptions = {}): ExtensionFactory {
 	return (pi) => {
+		let store = new Map<string, unknown>();
+		const restoreStore = (ctx: ExtensionContext) => {
+			store = readCodemodeStore(ctx.sessionManager.getBranch());
+		};
 		const register = (mode?: CodemodeMode, inlineBudget?: number) =>
 			pi.registerTool({
 				...createCodemodeToolDefinition({
-					appendEntry: pi.appendEntry,
+					readStore: () => Object.fromEntries(store),
+					writeStore: (changes) => {
+						pi.appendEntry(CODEMODE_STORE_ENTRY_TYPE, changes);
+						applyCodemodeStoreWrites(store, changes);
+					},
 					models: options.models ?? true,
 					getAllTools: pi.getAllTools,
-					getMode: () => options.mode ?? mode ?? "on",
+					getMode: () => options.mode ?? mode,
 					getInlineBudget: () => options.inlineBudget ?? inlineBudget,
 				}),
 				defaultActive: false,
 			});
 		register();
-		pi.on("session_start", () => {
+		pi.on("session_start", (event, ctx) => {
+			restoreStore(ctx);
 			const settings = pi.getSettings().codemode;
 			register(settings?.mode, settings?.inlineBudget);
 		});
+
+		pi.on("session_tree", (event, ctx) => restoreStore(ctx));
 
 		pi.on("context_with_system", ({ messages }) => {
 			let changed = false;

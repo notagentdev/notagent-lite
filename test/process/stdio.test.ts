@@ -1,10 +1,11 @@
-import { once } from "node:events";
+import { getEventListeners, once } from "node:events";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import {
 	execFileCaptured,
 	type OwnedStdioProcess,
+	processHost,
 	type SpawnOwnedStdioOptions,
 	spawnOwnedStdio,
 } from "../../src/process/index.ts";
@@ -107,10 +108,10 @@ posixOnly("requires POSIX process groups and signals").suite("Owned stdio on POS
 		"cleans up the branch and pipe-holding grandchild after %s",
 		async (scenario) => {
 			const controller = new AbortController();
-			const child = await start(scenario === "leader exit" ? "orphan" : "tree", {
+			const child = await start(scenario === "leader exit" ? "controlled-orphan" : "tree", {
 				signal: controller.signal,
 				graceMs: 30,
-				drainMs: 150,
+				drainMs: scenario === "leader exit" ? 50 : 150,
 			});
 			const output = readOutput(child);
 			try {
@@ -120,6 +121,7 @@ posixOnly("requires POSIX process groups and signals").suite("Owned stdio on POS
 				expect(descendants).toHaveLength(2);
 				for (const pid of descendants) expect(exists(pid)).toBe(true);
 				if (scenario === "leader exit") {
+					child.stdin.write("exit");
 					await expect(child.done).resolves.toEqual({
 						kind: "exited",
 						code: 0,
@@ -153,18 +155,13 @@ posixOnly("requires POSIX process groups and signals").suite("Owned stdio on POS
 		},
 	);
 
-	test("cleans up the group even if the leader and its output have already finished", async () => {
+	test("sweeps redirected descendants on natural leader exit without waiting for stop", async () => {
 		const child = await start("redirected");
 		const output = readOutput(child);
 		try {
 			await expect(child.done).resolves.toEqual({ kind: "exited", code: 0, drained: true });
 			const descendant = Number(output().trim().split(":")[1]);
 			expect(descendant).toBeGreaterThan(0);
-			expect(exists(descendant)).toBe(true);
-			await expect(child.stop()).resolves.toEqual({
-				kind: "terminated",
-				outcome: { kind: "exited", code: 0, drained: true },
-			});
 			await expect
 				.poll(async () => {
 					const result = await execFileCaptured("ps", ["-o", "stat=", "-p", String(descendant)], {
@@ -207,3 +204,35 @@ posixOnly("requires POSIX process groups and signals").suite("Owned stdio on POS
 		}
 	});
 });
+
+test("releases the caller's abort listener after a natural close", async () => {
+	const controller = new AbortController();
+	for (let index = 0; index < 5; index++) {
+		const child = await spawnOwnedStdio(process.execPath, ["-e", "0"], { ...options, signal: controller.signal });
+		await expect(child.done).resolves.toMatchObject({ kind: "exited", drained: true });
+	}
+	expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+});
+
+posixOnly("requires POSIX process groups and signals").test(
+	"never signals a swept process group on late abort or stop",
+	async () => {
+		const controller = new AbortController();
+		const kill = vi.fn<typeof process.kill>((pid, signal) => process.kill(pid, signal));
+		const child = await spawnOwnedStdio(
+			process.execPath,
+			["-e", "0"],
+			{ ...options, signal: controller.signal },
+			{
+				...processHost,
+				kill,
+			},
+		);
+		await expect(child.done).resolves.toMatchObject({ kind: "exited", drained: true });
+		expect(kill).toHaveBeenCalledWith(-child.pid, "SIGTERM");
+		kill.mockClear();
+		controller.abort();
+		await expect(child.stop()).resolves.toMatchObject({ kind: "exited", outcome: { drained: true } });
+		expect(kill).not.toHaveBeenCalled();
+	},
+);

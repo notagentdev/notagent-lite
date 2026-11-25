@@ -171,7 +171,7 @@ function createLimiter(limit: number): <T>(run: () => Promise<T>) => Promise<T> 
 export function createModelGlobals(
 	models: CodemodeModelRuntime,
 	toolCallId: string,
-	calls: CodemodeNestedCall[],
+	addCall: (call: CodemodeNestedCall) => void,
 	publish: () => void,
 	addUsage: (usage: Usage) => void,
 	addGeneratedImages: (count: number) => void,
@@ -225,8 +225,7 @@ export function createModelGlobals(
 			args: `${resolved.provider}/${resolved.id}`,
 			status: "running",
 		};
-		calls.push(record);
-		publish();
+		addCall(record);
 		const startedAt = performance.now();
 		try {
 			const result = await limit(() => {

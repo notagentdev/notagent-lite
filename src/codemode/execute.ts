@@ -30,9 +30,7 @@ import {
 	truncateText,
 	valueText,
 } from "./output.ts";
-import { readCodemodeStore } from "./store.ts";
 import {
-	CODEMODE_STORE_ENTRY_TYPE,
 	type CodemodeNestedCall,
 	type CodemodeToolDetails,
 	type CodemodeToolInput,
@@ -43,6 +41,7 @@ import {
 
 const ARGS_PREVIEW_CHARS = 200;
 const LIVE_CALLS = 32;
+const MAX_CALLS = 256;
 const CODEMODE_MEMORY_LIMIT_BYTES = 256 * 1024 * 1024;
 
 function previewArgs(args: unknown): string {
@@ -85,6 +84,7 @@ export async function executeCodemode(
 	const startedAt = performance.now();
 	const { code, options: sourceOptions } = parseCodemodeSource(input.code);
 	const calls: CodemodeNestedCall[] = [];
+	let callCount = 0;
 	// Usage of the script's `models.*` calls. Nested tool calls report theirs through the session.
 	let modelUsage: Usage | undefined;
 	// Images returned by `models.generateImages()`, to notice a script that never shows them.
@@ -96,7 +96,7 @@ export async function executeCodemode(
 		modelUsage = modelUsage ? combineUsage(modelUsage, usage) : usage;
 	};
 
-	const snapshot = (): CodemodeToolDetails => ({ calls: calls.map((call) => ({ ...call })) });
+	const snapshot = (): CodemodeToolDetails => ({ calls: calls.map((call) => ({ ...call })), callCount });
 	let live = true;
 	const publish = () => {
 		if (live) {
@@ -104,10 +104,16 @@ export async function executeCodemode(
 				content: [],
 				details: {
 					calls: calls.slice(-LIVE_CALLS).map((call) => ({ ...call })),
-					callCount: calls.length,
+					callCount,
 				},
 			});
 		}
+	};
+	const addCall = (record: CodemodeNestedCall) => {
+		if (calls.length === MAX_CALLS) calls.shift();
+		calls.push(record);
+		callCount++;
+		publish();
 	};
 	// Show the script as running before its first nested call, so the row's timer starts.
 	publish();
@@ -132,8 +138,7 @@ export async function executeCodemode(
 				args: previewArgs(args),
 				status: "running",
 			};
-			calls.push(record);
-			publish();
+			addCall(record);
 			const callStartedAt = performance.now();
 			// Only tools from ctx.tools are callable, so ctx is set here.
 			if (!ctx) throw new Error("Tool calls need a session");
@@ -187,7 +192,7 @@ export async function executeCodemode(
 			globals: [
 				...createDiscoveryGlobals(callable, samples, metadata),
 				...(options.models && ctx
-					? createModelGlobals(ctx.modelRegistry, toolCallId, calls, publish, addModelUsage, addGeneratedImages)
+					? createModelGlobals(ctx.modelRegistry, toolCallId, addCall, publish, addModelUsage, addGeneratedImages)
 					: []),
 			],
 			timeoutMs: Math.max(1, Math.round(deadline - (performance.now() - startedAt))),
@@ -200,7 +205,7 @@ export async function executeCodemode(
 				return releaseCodemodeWorker;
 			},
 		});
-		const store = ctx ? readCodemodeStore(ctx.sessionManager.getBranch()) : {};
+		const store = ctx ? (options.readStore?.() ?? {}) : {};
 		// The library's outer function uses tools and console as parameters.
 		// A parameterless inner body lets scripts shadow either global as JavaScript allows.
 		result = await sandbox.execute(`return await (async () => {${code}\n})();`, { signal, store });
@@ -224,13 +229,13 @@ export async function executeCodemode(
 	if (result.ok) {
 		const { set, delete: deleted } = result.storeWrites;
 		if (Object.keys(set).length > 0 || deleted.length > 0) {
-			options.appendEntry?.(CODEMODE_STORE_ENTRY_TYPE, { set, delete: deleted });
+			options.writeStore?.({ set, delete: deleted });
 		}
 		// pi extension: a returned value is appended like text().
 		if (result.value !== undefined) scriptOutput.push({ type: "text", text: valueText(result.value) });
 	}
 	const items = formatOutput(scriptOutput);
-	if (!result.ok) items.push({ type: "text", text: `Script error:\n${formatError(result, calls)}` });
+	if (!result.ok) items.push({ type: "text", text: `Script error:\n${formatError(result, calls, callCount)}` });
 	if (generatedImages > 0 && !items.some((item) => item.type === "image")) {
 		items.push({
 			type: "text",

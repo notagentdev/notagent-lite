@@ -4,8 +4,9 @@ import { fauxAssistantMessage, fauxToolCall, getCurrentTools, type Message } fro
 import { Type } from "typebox";
 import { expect, it, vi } from "vitest";
 import codemode, { createCodemodeExtension, createToolSearchExtension } from "../../src/codemode/index.ts";
-import { CODEMODE_STORE_ENTRY_TYPE } from "../../src/codemode/tool.ts";
-import type { ExtensionAPI } from "../../src/extensions/index.ts";
+import { CODEMODE_STORE_ENTRY_TYPE, createCodemodeToolDefinition } from "../../src/codemode/tool.ts";
+import { SettingsManager } from "../../src/config/index.ts";
+import type { ExtensionAPI, ToolLoadout } from "../../src/extensions/index.ts";
 import { fixture, required, text } from "../core/fixture.ts";
 
 function call(code: string) {
@@ -215,7 +216,8 @@ it("keeps invalid codemode arguments from poisoning the next provider request", 
 	expect(journaled).toMatchObject({ message: { content: [expect.objectContaining({ arguments: { "": "" } })] } });
 });
 
-it("persists successful store writes on the branch, discards failed writes, and applies deletes", async () => {
+it("persists store changes and discards failed writes without rescanning the branch for each script", async () => {
+	let branchReads = 0;
 	const { runtime, payloads, session } = await fixture(
 		[
 			call('store("x", 3); return load("x")'),
@@ -224,9 +226,25 @@ it("persists successful store writes on the branch, discards failed writes, and 
 			call('return load("x") === undefined'),
 			fauxAssistantMessage("done"),
 		],
-		{ activeTools: ["codemode"], extensions: [codemode], payload: true },
+		{
+			activeTools: ["codemode"],
+			payload: true,
+			extensions: [
+				codemode,
+				(pi) => {
+					pi.on("session_start", (event, { sessionManager }) => {
+						const getBranch = sessionManager.getBranch.bind(sessionManager);
+						vi.spyOn(sessionManager, "getBranch").mockImplementation(() => {
+							if (new Error().stack?.includes("executeCodemode")) branchReads++;
+							return getBranch();
+						});
+					});
+				},
+			],
+		},
 	);
 	await runtime.prompt("store");
+	expect(branchReads).toBe(0);
 	expect(text(result(required(payloads[1])))).toMatch(/3$/);
 	expect(text(result(required(payloads[2])))).toMatch(/4[\s\S]*Script error:[\s\S]*stop/);
 	expect(text(result(required(payloads[3])))).toMatch(/3$/);
@@ -472,4 +490,57 @@ it("summarizes declared structured unions and follows local schema references", 
 	expect(requestTools(payloads[0]).find(({ name }) => name === "variant")?.description).toContain(
 		'resolves to `{ action: "start", id } | { action: "stop", note? }`.',
 	);
+});
+
+it("keeps context_fold available to the model in only mode and excludes it from scripts", async () => {
+	const { runtime, payloads } = await fixture(
+		[
+			fauxAssistantMessage(fauxToolCall("context_fold", { action: "status" })),
+			call('return await tools.context_fold({ action: "status" })'),
+			fauxAssistantMessage("done"),
+		],
+		{
+			activeTools: ["read", "codemode", "context_fold"],
+			settings: { codemode: { mode: "only" }, contextFolding: true },
+			payload: true,
+			extensions: [codemode],
+		},
+	);
+	await runtime.prompt("check folding");
+	expect(requestTools(payloads[0]).map(({ name }) => name)).toEqual(["context_fold", "codemode"]);
+	expect(result(required(payloads[1]), "context_fold").isError).toBe(false);
+	const scripted = result(required(payloads[2]));
+	expect(scripted.isError).toBe(true);
+	expect(text(scripted)).toContain("tools.context_fold does not exist");
+});
+
+it("prepares the same declarations with implicit code mode defaults and resolved settings", () => {
+	const settings = SettingsManager.inMemory().getCodemodeSettings();
+	expect(settings).toEqual(SettingsManager.codemodeDefaults);
+	const tools = ["direct", "short", "long"].map((name) => ({
+		name,
+		label: name,
+		description: name === "long" ? "word ".repeat(settings.inlineBudget) : "Reports a value.",
+		parameters: Type.Object({}),
+		async execute() {
+			return { content: [], details: {} };
+		},
+	}));
+	const loadout: ToolLoadout = {
+		declared: tools.slice(0, 1),
+		callable: tools,
+		registered: tools,
+		getExposure: (name) => (name === "direct" ? "direct" : "codemode"),
+		getNamespace: () => undefined,
+		getPromptGuidelines: () => [],
+	};
+	const implicit = createCodemodeToolDefinition().prepareLoadout?.(loadout);
+	const configured = createCodemodeToolDefinition({
+		getMode: () => settings.mode,
+		getInlineBudget: () => settings.inlineBudget,
+	}).prepareLoadout?.(loadout);
+	expect(implicit).toEqual(configured);
+	expect(implicit?.descriptions?.direct).toContain("Codemode:");
+	expect(implicit?.descriptions?.codemode).toContain("### `short`");
+	expect(implicit?.descriptions?.codemode).not.toContain("### `long`");
 });

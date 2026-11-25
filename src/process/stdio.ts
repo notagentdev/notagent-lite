@@ -33,6 +33,11 @@ export interface OwnedStdioProcess {
 	stop(): Promise<StdioStop>;
 }
 
+interface TreeSweep {
+	termination: Awaited<ReturnType<typeof terminateTree>>;
+	terminationError?: Error;
+}
+
 function waitWithin<T>(event: Promise<T>, ms: number): Promise<T | undefined> {
 	let timer: NodeJS.Timeout;
 	const deadline = new Promise<undefined>((resolve) => {
@@ -72,6 +77,8 @@ export async function spawnOwnedStdio(
 	let drainTimer: NodeJS.Timeout | undefined;
 	let stopping: Promise<StdioStop> | undefined;
 	let abortListener: Disposable | undefined;
+	let pipesClosed = false;
+	let sweep: Promise<TreeSweep> | undefined;
 
 	child.once("spawn", () => started.resolve());
 	child.once("error", (error) => {
@@ -89,24 +96,40 @@ export async function spawnOwnedStdio(
 		return { kind: "aborted", drained: false, ...cleanup };
 	}
 
+	function releaseAbortListener(): void {
+		abortListener?.[Symbol.dispose]();
+		abortListener = undefined;
+	}
+
+	async function terminateOwnedTree(childPid: number): Promise<TreeSweep> {
+		try {
+			if (host.platform === "win32" && exit) return { termination: "gone" };
+			return { termination: await terminateTree(childPid, host) };
+		} catch (error) {
+			return { termination: "unknown", terminationError: error instanceof Error ? error : new Error(String(error)) };
+		}
+	}
+
+	async function finishClose(drained: boolean): Promise<void> {
+		const tree = await sweep;
+		const incomplete = !drained || tree?.termination === "unknown";
+		const cleanup = incomplete
+			? { descendantsMayBeRunning: true as const, terminationError: tree?.terminationError }
+			: {};
+		done.resolve(stoppedOutcome(drained, cleanup));
+	}
+
 	const shutdown = async (): Promise<StdioStop> => {
 		clearTimeout(drainTimer);
-		abortListener?.[Symbol.dispose]();
+		releaseAbortListener();
 		stdin.end();
 		// A protocol reader may have detached before requesting shutdown.
 		stdout.resume();
 		stderr.resume();
 
 		if (!exit) await waitWithin(exited.promise, graceMs);
-		const windowsRootGone = host.platform === "win32" && exit !== undefined;
-		let termination: Awaited<ReturnType<typeof terminateTree>> = "gone";
-		let terminationError: Error | undefined;
-		try {
-			if (!windowsRootGone) termination = await terminateTree(pid, host);
-		} catch (error) {
-			terminationError = error instanceof Error ? error : new Error(String(error));
-		}
-
+		sweep ??= terminateOwnedTree(pid);
+		const { termination, terminationError } = await sweep;
 		const drained = (await waitWithin(closed.promise, drainMs)) === true;
 		const incomplete = !exit || !drained || termination === "unknown" || terminationError !== undefined;
 		const cleanup = incomplete ? { descendantsMayBeRunning: true as const, terminationError } : {};
@@ -144,20 +167,24 @@ export async function spawnOwnedStdio(
 	child.once("exit", (code, exitSignal) => {
 		exit = exitStatus(code, exitSignal);
 		exited.resolve(exit);
+		// A descendant may outlive the leader with all three pipes redirected. Sweep
+		// while the process group still belongs to this launch and reuse that result.
+		if (host.platform !== "win32") sweep ??= terminateOwnedTree(pid);
 		if (stopping) return;
 		const status = exit;
-		// Keep the pipes available for a later stop to verify whether tree termination closed them.
 		drainTimer = setTimeout(() => done.resolve({ ...status, drained: false, descendantsMayBeRunning: true }), drainMs);
 	});
 	child.once("close", () => {
 		clearTimeout(drainTimer);
+		pipesClosed = true;
+		releaseAbortListener();
 		const drained = stdout.readableEnded && stderr.readableEnded;
 		closed.resolve(drained);
-		if (!stopping) done.resolve(stoppedOutcome(drained, drained ? {} : { descendantsMayBeRunning: true }));
+		if (!stopping) void finishClose(drained);
 	});
 	stderr.resume();
 	await started.promise;
-	if (signal) abortListener = addAbortListener(signal, () => void stop());
+	if (signal && !pipesClosed && !stopping) abortListener = addAbortListener(signal, () => void stop());
 
 	return { pid, stdin, stdout, stderr, done: done.promise, stop };
 }

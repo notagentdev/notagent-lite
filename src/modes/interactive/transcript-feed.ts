@@ -450,6 +450,7 @@ export class TranscriptFeed {
 	}
 
 	private toolEvent(event: ToolEvent): void {
+		if (event.parentToolCallId !== undefined) return;
 		const id = event.toolCallId;
 		const tool =
 			event.type === "tool_execution_start"

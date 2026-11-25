@@ -2,13 +2,13 @@ import type {
 	AfterToolCallResult,
 	AgentEvent,
 	AgentToolCall,
-	AgentToolCallOutcome,
+	AgentToolUpdateCallback,
 } from "@earendil-works/pi-agent-core";
 import { type AssistantMessage, type ToolResultMessage, validateToolArguments } from "@earendil-works/pi-ai";
 import type { AbortGrace } from "./abort-grace.ts";
-import type { ExecutableTool, RunHost } from "./types.ts";
+import type { ExecutableTool, RunHost, ToolExecutionResult } from "./types.ts";
 
-type ToolResult = AgentToolCallOutcome["result"];
+type ToolResult = ToolExecutionResult;
 type Emit = (event: AgentEvent) => void;
 type CommitResult = (message: ToolResultMessage) => Promise<void>;
 
@@ -66,6 +66,7 @@ function finishCall(batch: Batch, toolCall: AgentToolCall, result?: ToolResult, 
 		content: finalized.content ?? [],
 		details: finalized.details,
 		usage: finalized.usage,
+		...(finalized.nestedCalls ? { nestedCalls: finalized.nestedCalls } : {}),
 		isError,
 		timestamp,
 		...timing,
@@ -123,10 +124,13 @@ async function executeCall(batch: Batch, toolCall: AgentToolCall, tool: Executab
 	let updating = true;
 	const started = host.clock?.monotonicNow();
 	try {
-		result = await tool.execute(toolCallId, args, signal, (partialResult) => {
+		const onUpdate: AgentToolUpdateCallback = (partialResult) => {
 			if (!updating || signal.aborted) return;
 			emit({ type: "tool_execution_update", toolCallId, toolName, args: toolCall.arguments, partialResult });
-		});
+		};
+		result = tool.executeForRun
+			? await tool.executeForRun(host.toolExecution, toolCallId, args, signal, onUpdate)
+			: await tool.execute(toolCallId, args, signal, onUpdate);
 		if (!result) result = signal.aborted ? aborted() : failure("Tool did not return a result");
 	} catch (error) {
 		result = failure(error, signal.aborted);
@@ -142,7 +146,7 @@ async function executeCall(batch: Batch, toolCall: AgentToolCall, tool: Executab
 			);
 			if (!signal.aborted && overrides) result = applyOverrides(result, overrides);
 		} catch (error) {
-			if (!signal.aborted) result = failure(error);
+			if (!signal.aborted) result = { ...failure(error), nestedCalls: result.nestedCalls };
 		}
 	}
 	return { result, durationMs };

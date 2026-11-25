@@ -52,6 +52,15 @@ function escapeBatchArg(arg: string, forwardsArgs: boolean): string {
 	return forwardsArgs ? escapeCmd(escaped) : escaped;
 }
 
+async function isNpmShim(path: string, env: NodeJS.ProcessEnv, hostEnv: NodeJS.ProcessEnv): Promise<boolean> {
+	if (/[\\/]node_modules[\\/]\.bin[\\/][^\\/]+\.cmd$/i.test(path)) return true;
+	if (!/\.cmd$/i.test(path)) return false;
+	const dir = win32.dirname(path);
+	const appData = envValue(env, "APPDATA") ?? envValue(hostEnv, "APPDATA");
+	if (appData && !win32.relative(win32.join(appData, "npm"), dir)) return true;
+	return /^(npm|npx)\.cmd$/i.test(win32.basename(path)) && isFile(win32.join(dir, "node.exe"));
+}
+
 export async function resolveWindowsCommand(
 	command: string,
 	args: readonly string[],
@@ -64,7 +73,11 @@ export async function resolveWindowsCommand(
 
 	if (args.some((arg) => /[\r\n]/.test(arg)))
 		throw new RangeError("Windows batch arguments cannot contain line breaks");
-	const npmShim = /[\\/]node_modules[\\/]\.bin[\\/][^\\/]+\.cmd$/i.test(resolved);
+	const npmShim = args.length > 0 && (await isNpmShim(resolved, env, hostEnv));
+	// An embedded quote can expose metacharacters when a batch file reparses %*.
+	if (!npmShim && args.some((arg) => arg.includes('"'))) {
+		throw new RangeError("Windows batch arguments cannot contain double quotes outside npm shims");
+	}
 	const invocation = [escapeCmd(resolved), ...args.map((arg) => escapeBatchArg(arg, npmShim))].join(" ");
 	const systemRoot = envValue(hostEnv, "SYSTEMROOT") || "C:\\Windows";
 	return {

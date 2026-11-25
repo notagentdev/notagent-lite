@@ -31,7 +31,7 @@ import {
 } from "@earendil-works/pi-codemode/declarations";
 import { CODEMODE_SOURCE_GRAMMAR } from "@earendil-works/pi-codemode/source";
 import { type Static, Type } from "typebox";
-import type { CodemodeMode } from "../config/index.ts";
+import { type CodemodeMode, SettingsManager } from "../config/index.ts";
 import type { ToolDefinition, ToolInfo, ToolLoadout, ToolLoadoutChanges, ToolNamespace } from "../extensions/index.ts";
 import type { ModelRegistryContract } from "../models/index.ts";
 import { loadCodemodeExecutor } from "./execute.lazy.ts";
@@ -60,14 +60,13 @@ export interface CodemodeToolOptions {
 	 * (`ctx.modelRegistry`). Without it, `models` is not declared.
 	 */
 	models?: boolean;
-	/**
-	 * Persists `store()` writes as a session custom entry. Without it, writes last only for the
-	 * current script; `load()` still reads entries already on the branch.
-	 */
-	appendEntry?: (customType: string, data: CodemodeStoreEntryData) => void;
-	/** How the tool presents the loadout while active (the `codemode.mode` setting). Default: `on`. */
-	getMode?: () => CodemodeMode;
-	/** Token budget for tool declarations in the description. Default: {@link DEFAULT_CODEMODE_INLINE_BUDGET}. */
+	/** Snapshot of the active branch's stored values. */
+	readStore?: () => Record<string, unknown>;
+	/** Persists successful store changes and updates the branch's stored values. */
+	writeStore?: (data: CodemodeStoreEntryData) => void;
+	/** How the tool presents the loadout while active (the `codemode.mode` setting). */
+	getMode?: () => CodemodeMode | undefined;
+	/** Token budget for tool declarations in the description. */
 	getInlineBudget?: () => number | undefined;
 }
 
@@ -137,8 +136,6 @@ function describeGlobals(models: boolean): string {
 	return lines.join("\n");
 }
 
-/** Default for {@link CodemodeDescriptionOptions.inlineBudget}, in estimated tokens. */
-export const DEFAULT_CODEMODE_INLINE_BUDGET = 3000;
 /** Characters per token when estimating the cost of a tool section. */
 const CHARS_PER_TOKEN = 4;
 
@@ -386,7 +383,7 @@ function describeInitialLoadout(loadout: ToolLoadout, mode: CodemodeMode, option
 	return createCodemodeDescription(listed, {
 		models: options.models === true,
 		guidelines: new Map(listed.map((tool) => [tool.name, loadout.getPromptGuidelines(tool.name)])),
-		inlineBudget: options.getInlineBudget?.() ?? DEFAULT_CODEMODE_INLINE_BUDGET,
+		inlineBudget: options.getInlineBudget?.() ?? SettingsManager.codemodeDefaults.inlineBudget,
 	});
 }
 
@@ -420,7 +417,7 @@ export function createCodemodeToolDefinition(
 		// Scripts must not start other scripts.
 		exposure: "model-only",
 		prepareLoadout: (loadout) => {
-			mode ??= options.getMode?.() ?? "on";
+			mode ??= options.getMode?.() ?? SettingsManager.codemodeDefaults.mode;
 			description ??= describeInitialLoadout(loadout, mode, options);
 			return prepareCodemodeLoadout(loadout, mode, description, directNames);
 		},
