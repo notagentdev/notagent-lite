@@ -5,10 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	getDefaultSessionDir,
 	parseSessionEntries,
+	SessionBusyError,
 	SessionManager,
 	type SessionManagerStatic,
 } from "../../src/session/index.ts";
-import { assistant, epoch, header, message, requireFile, timestamp, usage, user } from "./fixtures.ts";
+import { assistant, epoch, header, jsonl, message, requireFile, timestamp, usage, user } from "./fixtures.ts";
 
 let directory: string;
 let cwd: string;
@@ -32,9 +33,11 @@ describe("pi format and session lifecycle", () => {
 		await manager.appendMessage(user("abandoned"));
 		const summary = await manager.branchWithSummary(root, "summary");
 
+		await manager.close();
 		const opened = await factory.open(path);
 		expect(opened.getLeafEntry()).toMatchObject({ id: summary, parentId: root, type: "branch_summary" });
 		expect(opened).not.toHaveProperty("_persist");
+		await opened.close();
 	});
 
 	it("writes documented pi v3 records and reads them back with immutable committed entries", async () => {
@@ -64,6 +67,7 @@ describe("pi format and session lifecycle", () => {
 			{ type: "thinking_level_change", parentId: assistantId, thinkingLevel: "high" },
 			{ type: "usage", id: usageEntry.id, kind: "cache_warm", note: "usage note", usage },
 		]);
+		await session.close();
 		const reloaded = await SessionManager.open(path);
 		expect(reloaded.getCwd()).toBe(cwd);
 		expect(reloaded.getEntries()).toEqual(session.getEntries());
@@ -80,6 +84,7 @@ describe("pi format and session lifecycle", () => {
 		expect(Object.isFrozen(committed.message.usage.cost)).toBe(true);
 		expect(Reflect.set(committed.message.usage.cost, "total", 99)).toBe(false);
 		expect(Object.isFrozen(usageEntry)).toBe(true);
+		await reloaded.close();
 	});
 
 	it("reads a hand-written pi v3 fixture with multiple roots and serializes identical context across loads", async () => {
@@ -95,6 +100,7 @@ describe("pi format and session lifecycle", () => {
 		const contents = `${raw.join("\n")}\n`;
 		await writeFile(path, contents);
 		const first = await SessionManager.open(path);
+		await first.close();
 		const second = await SessionManager.open(path);
 		expect(first.getTree().map((node) => node.entry.id)).toEqual(["a1", "b1"]);
 		expect(first.getBranch().map((entry) => entry.id)).toEqual(["b1", "b2", "b3", "b4"]);
@@ -106,26 +112,30 @@ describe("pi format and session lifecycle", () => {
 		]);
 		expect(JSON.stringify(first.buildSessionContext())).toBe(JSON.stringify(second.buildSessionContext()));
 		expect(await readFile(path, "utf8")).toBe(contents);
+		await second.close();
 	});
 
-	it("fences its queued writes when reopening the same path and refuses to append from a stale manager", async () => {
+	it("rejects a second writer while allowing previews and drains queued writes before reopening", async () => {
 		const manager = SessionManager.create(cwd, directory);
 		const path = requireFile(manager);
 		await manager.appendMessage(user("one"));
-		const stale = await SessionManager.open(path);
+		await expect(SessionManager.open(path)).rejects.toBeInstanceOf(SessionBusyError);
+		await expect(SessionManager.open(path)).rejects.toMatchObject({ path });
+		expect(await SessionManager.preview(path)).toHaveLength(2);
+		expect(await SessionManager.list(cwd, directory)).toHaveLength(1);
+
 		const two = manager.appendMessage(user("two"));
 		const reload = manager.setSessionFile(path);
 		const [twoId] = await Promise.all([two, reload]);
 		expect(manager.getLeafId()).toBe(twoId);
-		await expect(stale.appendMessage(user("from stale state"))).rejects.toThrow("changed on disk");
-		expect(stale.getEntries()).toHaveLength(1);
-		await stale.setSessionFile(path);
-		await stale.appendMessage(user("three"));
-		expect((await SessionManager.open(path)).buildSessionContext().messages).toEqual([
-			user("one"),
-			user("two"),
-			user("three"),
-		]);
+		const three = manager.appendMessage(user("three"));
+		await manager.close();
+		await expect(three).resolves.toBeDefined();
+		await expect(manager.appendMessage(user("closed"))).rejects.toThrow("closed");
+
+		const reopened = await SessionManager.open(path);
+		expect(reopened.buildSessionContext().messages).toEqual([user("one"), user("two"), user("three")]);
+		await reopened.close();
 	});
 
 	it("forks the full journal from disk with a new cwd and parent path", async () => {
@@ -133,14 +143,17 @@ describe("pi format and session lifecycle", () => {
 		const root = await manager.appendMessage(user("one"));
 		const previous = await manager.appendMessage(user("two"));
 		const source = requireFile(manager);
-		const external = await SessionManager.open(source);
-		external.branch(root);
-		const newest = await external.appendMessage(user("other branch"));
+		manager.branch(root);
+		const newest = await manager.appendMessage(user("other branch"));
 		const fork = await SessionManager.forkFrom(source, join(directory, "another"), directory, { id: "forked" });
 		expect(fork.getHeader()).toMatchObject({ id: "forked", cwd: join(directory, "another"), parentSession: source });
 		expect(fork.getChildren(root).map((entry) => entry.id)).toEqual([previous, newest]);
 		expect(fork.getLeafId()).toBe(newest);
-		expect(fork.getEntries()).toEqual((await SessionManager.open(source)).getEntries());
+		expect(fork.getEntries()).toEqual(manager.getEntries());
+		const selected = await SessionManager.forkBranchFrom(source, previous, cwd, directory);
+		expect(selected.getEntries().map((entry) => entry.id)).toEqual([root, previous]);
+		expect(await SessionManager.preview(source)).toHaveLength(4);
+		await Promise.all([selected.close(), fork.close(), manager.close()]);
 	});
 
 	it("handles explicit empty and missing files, and resets the identity on new session", async () => {
@@ -155,14 +168,16 @@ describe("pi format and session lifecycle", () => {
 		await manager.appendCustomEntry("settings", { on: true });
 		await expect(readFile(missing)).rejects.toHaveProperty("code", "ENOENT");
 		await manager.appendMessage(assistant());
-		expect((await SessionManager.open(missing)).getEntries()).toHaveLength(2);
-		const fresh = manager.newSession({ id: "fresh" });
+		expect(await SessionManager.preview(missing)).toHaveLength(3);
+		const fresh = await manager.newSession({ id: "fresh" });
 		expect(manager.getSessionId()).toBe("fresh");
 		expect(manager.getEntryCount()).toBe(0);
 		expect(manager.getLeafId()).toBeNull();
 		expect(fresh).not.toBe(missing);
-		expect(() => manager.newSession({ id: "../escape" })).toThrow("Session ID");
+		await expect(manager.newSession({ id: "../escape" })).rejects.toThrow("Session ID");
 		expect(manager.getSessionId()).toBe("fresh");
+		const previous = await SessionManager.open(missing);
+		await Promise.all([manager.close(), previous.close(), preexisting.close()]);
 	});
 });
 
@@ -223,17 +238,21 @@ describe("branching and metadata", () => {
 		const root = await manager.appendMessage(user("root"));
 		const left = await manager.appendMessage(user("left"));
 		const source = requireFile(manager);
-		const external = await SessionManager.open(source);
-		external.branch(root);
-		const right = await external.appendMessage(user("right"));
-		await external.appendLabelChange(left, "external label");
+		manager.branch(root);
+		const right = await manager.appendMessage(user("right"));
+		await manager.appendLabelChange(left, "external label");
 		const branched = await manager.createBranchedSession(left);
 		expect(branched).not.toBe(source);
 		expect(manager.getHeader().parentSession).toBe(source);
 		expect(manager.getEntry(right)).toBeUndefined();
 		expect(manager.getLabel(left)).toBe("external label");
 		expect(manager.buildSessionContext().messages).toEqual([user("root"), user("left")]);
-		expect((await SessionManager.open(requireFile(manager))).getLabel(left)).toBe("external label");
+		const output = requireFile(manager);
+		const released = await SessionManager.open(source);
+		await Promise.all([released.close(), manager.close()]);
+		const extracted = await SessionManager.open(output);
+		expect(extracted.getLabel(left)).toBe("external label");
+		await extracted.close();
 	});
 
 	it("redirects a retained compaction anchor when extracting a branch without its old label records", async () => {
@@ -247,6 +266,7 @@ describe("branching and metadata", () => {
 		expect(manager.getEntry(checkpoint)).toMatchObject({ parentId: retained, firstKeptEntryId: retained });
 		expect(manager.getLabel(root)).toBe("bookmark");
 		expect(manager.buildSessionContext().messages.at(-1)).toEqual(user("retained"));
+		await manager.close();
 	});
 
 	it("recovers from an initial write failure without publishing an entry to the projection", async () => {
@@ -261,16 +281,33 @@ describe("branching and metadata", () => {
 		]);
 		expect(attempts.map(({ status }) => status)).toEqual(["rejected", "rejected"]);
 		expect(manager.getLeafId()).toBe(setup);
-		expect(manager.buildSessionProjection()).toBe(before);
+		expect(manager.buildSessionProjection()).toEqual(before);
 		expect(await readFile(path, "utf8")).toBe("occupied");
 		await rm(path);
 		await manager.recover();
 		await manager.appendMessage(user("retried"));
-		expect((await SessionManager.open(path)).buildSessionContext()).toEqual({
+		await manager.close();
+		const reopened = await SessionManager.open(path);
+		expect(reopened.buildSessionContext()).toEqual({
 			messages: [user("retried")],
 			thinkingLevel: "medium",
 			model: null,
 		});
+		await reopened.close();
+	});
+
+	it("forks an in-memory branch with an off-branch summary source without moving the original leaf", async () => {
+		const original = SessionManager.inMemory(cwd);
+		const base = await original.appendMessage(user("base"));
+		const abandoned = await original.appendMessage(user("abandoned"));
+		const summary = await original.branchWithSummary(base, "summary");
+		const otherLeaf = await original.appendMessage(user("other leaf"));
+		const fork = await original.forkBranch(summary);
+		expect(original.getLeafId()).toBe(otherLeaf);
+		expect(fork.getLeafId()).toBe(summary);
+		expect(fork.getEntry(abandoned)).toBeUndefined();
+		expect(fork.buildSessionContext().messages.at(-1)).toMatchObject({ role: "branchSummary", summary: "summary" });
+		await Promise.all([original.close(), fork.close()]);
 	});
 
 	it("switches an in-memory session to the extracted branch without creating a file", async () => {
@@ -316,12 +353,46 @@ describe("session discovery", () => {
 		expect((await SessionManager.listAll(directory)).map((session) => session.id)).toEqual(["other", "recent", "old"]);
 		expect(await SessionManager.findById(cwd, "old", directory)).toBe(requireFile(old));
 		expect(await SessionManager.findById(cwd, "other", directory)).toBeUndefined();
-		expect((await SessionManager.continueRecent(cwd, directory)).getSessionId()).toBe("recent");
+		await Promise.all([recent.close(), old.close(), other.close()]);
+		const continued = await SessionManager.continueRecent(cwd, directory);
+		expect(continued.getSessionId()).toBe("recent");
+		await continued.close();
 		expect((await SessionManager.continueRecent(join(directory, "empty"), directory)).getEntryCount()).toBe(0);
 		await expect(SessionManager.list(cwd, directory, undefined, AbortSignal.abort())).rejects.toHaveProperty(
 			"name",
 			"AbortError",
 		);
+	});
+
+	it("continues only the originating project in a shared pi directory", async () => {
+		vi.stubEnv("BPI_AGENT_DIR", join(directory, "agent"));
+		const firstCwd = join(directory, "project-a", "b");
+		const secondCwd = join(directory, "project", "a-b");
+		const sessionDir = getDefaultSessionDir(firstCwd);
+		expect(sessionDir).toBe(getDefaultSessionDir(secondCwd));
+		const first = SessionManager.create(firstCwd, undefined, { id: "first" });
+		const second = SessionManager.create(secondCwd, undefined, { id: "second" });
+		await first.appendMessage(user("first project's transcript"));
+		await second.appendMessage(user("second project's transcript"));
+		const unknown = join(sessionDir, "unknown.jsonl");
+		await writeFile(
+			unknown,
+			jsonl({ ...header(""), id: "unknown", cwd: undefined }, message("entry", null, user("no project"))),
+		);
+		await utimes(requireFile(second), new Date(timestamp), new Date(epoch + 1000));
+		await utimes(unknown, new Date(timestamp), new Date(epoch + 2000));
+		expect((await SessionManager.list(firstCwd)).map(({ id }) => id)).toEqual(["first"]);
+		expect(await SessionManager.findById(firstCwd, "second")).toBeUndefined();
+		expect(await SessionManager.findById(firstCwd, "unknown")).toBeUndefined();
+		expect((await SessionManager.listAll(sessionDir)).map(({ id }) => id).sort()).toEqual([
+			"first",
+			"second",
+			"unknown",
+		]);
+		await Promise.all([first.close(), second.close()]);
+		const continued = await SessionManager.continueRecent(firstCwd);
+		expect(continued.getSessionId()).toBe("first");
+		await continued.close();
 	});
 
 	it("stores sessions in pi-style encoded working directories under the configured agent directory", async () => {
@@ -337,5 +408,6 @@ describe("session discovery", () => {
 		await session.appendMessage(user("discover me"));
 		await mkdir(join(agent, "sessions", "unused"));
 		expect(await SessionManager.listAll()).toMatchObject([{ id: session.getSessionId(), cwd }]);
+		await session.close();
 	});
 });

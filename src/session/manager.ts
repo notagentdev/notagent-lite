@@ -1,12 +1,12 @@
-import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { ImageContent, Message, TextContent, Usage } from "@earendil-works/pi-ai";
 import { getCurrentSystemMessage, uuidv7 } from "@earendil-works/pi-ai";
 import { ProjectionCache } from "./cache.ts";
 import { findMostRecentSession, findSessionById, getDefaultSessionDir, listSessions, pathsEqual } from "./discovery.ts";
-import { SessionJournal } from "./journal.ts";
+import { SessionProjectionError } from "./errors.ts";
+import { readSession, SessionJournal } from "./journal.ts";
 import { CURRENT_SESSION_VERSION, decodeSession, encodeEntries } from "./migrate.ts";
-import { type ProjectionReplacement, projectBranch, SessionProjectionError } from "./projection.ts";
+import { type ProjectionReplacement, projectBranch } from "./projection.ts";
 import { SessionTree } from "./tree.ts";
 import type {
 	BashExecutionMessage,
@@ -14,6 +14,7 @@ import type {
 	CustomMessage,
 	FileEntry,
 	NewSessionOptions,
+	PendingToolCall,
 	SessionContext,
 	SessionEntry,
 	SessionHeader,
@@ -21,11 +22,17 @@ import type {
 	SessionListProgress,
 	SessionManager as SessionManagerContract,
 	SessionProjection,
+	SessionProjectionView,
+	SessionTailRecovery,
 	UsageEntry,
 } from "./types.ts";
 
 type WithoutEntryMetadata<Entry> = Entry extends SessionEntry ? Omit<Entry, "id" | "parentId" | "timestamp"> : never;
 type EntryInput = WithoutEntryMetadata<SessionEntry>;
+
+function snapshot<T>(input: T): T {
+	return JSON.parse(JSON.stringify(input));
+}
 
 function newHeader(cwd: string, options?: NewSessionOptions): SessionHeader {
 	const id = options?.id ?? uuidv7();
@@ -69,6 +76,7 @@ export class SessionManager implements SessionManagerContract {
 	private readonly directory: string | undefined;
 	private tail = Promise.resolve();
 	private pending = 0;
+	private closing?: Promise<void>;
 
 	private constructor(cwd: string, directory?: string, journal?: SessionJournal, options?: NewSessionOptions) {
 		this.cwd = resolve(cwd);
@@ -96,6 +104,7 @@ export class SessionManager implements SessionManagerContract {
 	}
 
 	private enqueue<T>(work: () => Promise<T>): Promise<T> {
+		if (this.closing) return Promise.reject(new Error("Session manager is closed"));
 		this.pending++;
 		const result = this.tail.then(work).finally(() => {
 			this.pending--;
@@ -108,6 +117,7 @@ export class SessionManager implements SessionManagerContract {
 	}
 
 	private requireIdle(): void {
+		if (this.closing) throw new Error("Session manager is closed");
 		if (this.pending > 0) throw new Error("Session operation requires all queued writes to settle");
 	}
 
@@ -119,21 +129,28 @@ export class SessionManager implements SessionManagerContract {
 		const file = resolve(path);
 		const cwd = cwdOverride ?? process.cwd();
 		const journal = await SessionJournal.open(file, undefined, () => new SessionTree(newHeader(resolve(cwd))));
-		const manager = new SessionManager(
-			cwdOverride ?? (journal?.tree.header.cwd || cwd),
-			sessionDir ? resolve(sessionDir) : dirname(file),
-			journal,
-		);
-		if (!journal) manager.replace(manager.makeJournal(undefined, file));
-		return manager;
+		try {
+			const manager = new SessionManager(
+				cwdOverride ?? (journal?.tree.header.cwd || cwd),
+				sessionDir ? resolve(sessionDir) : dirname(file),
+				journal,
+			);
+			if (!journal) manager.replace(manager.makeJournal(undefined, file));
+			return manager;
+		} catch (error) {
+			await journal?.close();
+			throw error;
+		}
+	}
+
+	static async preview(path: string): Promise<FileEntry[] | undefined> {
+		const tree = await readSession(resolve(path));
+		return tree && [tree.header, ...tree.getEntries()];
 	}
 
 	static async continueRecent(cwd: string, sessionDir?: string): Promise<SessionManager> {
 		const directory = sessionDir ? resolve(sessionDir) : getDefaultSessionDir(cwd);
-		const recent = await findMostRecentSession(
-			directory,
-			pathsEqual(directory, getDefaultSessionDir(cwd)) ? undefined : cwd,
-		);
+		const recent = await findMostRecentSession(directory, cwd);
 		return recent ? SessionManager.open(recent, directory, cwd) : SessionManager.create(cwd, directory);
 	}
 
@@ -151,7 +168,8 @@ export class SessionManager implements SessionManagerContract {
 		options?: NewSessionOptions,
 	): Promise<SessionManager> {
 		const source = resolve(sourcePath);
-		const { tree } = decodeSession(await readFile(source, "utf8"));
+		const tree = await readSession(source);
+		if (!tree) throw new Error(`No session journal at ${source}`);
 		const directory = sessionDir ? resolve(sessionDir) : getDefaultSessionDir(targetCwd);
 		const header = newHeader(resolve(targetCwd), { ...options, parentSession: source });
 		const journal = new SessionJournal(new SessionTree(header, tree.getEntries()), newFile(directory, header));
@@ -162,7 +180,7 @@ export class SessionManager implements SessionManagerContract {
 
 	static findById(cwd: string, id: string, sessionDir?: string): Promise<string | undefined> {
 		const directory = sessionDir ? resolve(sessionDir) : getDefaultSessionDir(cwd);
-		return findSessionById(directory, id, pathsEqual(directory, getDefaultSessionDir(cwd)) ? undefined : cwd);
+		return findSessionById(directory, id, cwd);
 	}
 
 	static list(
@@ -172,12 +190,7 @@ export class SessionManager implements SessionManagerContract {
 		signal?: AbortSignal,
 	): Promise<SessionInfo[]> {
 		const directory = sessionDir ? resolve(sessionDir) : getDefaultSessionDir(cwd);
-		return listSessions(
-			directory,
-			onProgress,
-			signal,
-			pathsEqual(directory, getDefaultSessionDir(cwd)) ? undefined : cwd,
-		);
+		return listSessions(directory, onProgress, signal, cwd);
 	}
 
 	static listAll(onProgress?: SessionListProgress, signal?: AbortSignal): Promise<SessionInfo[]>;
@@ -198,19 +211,80 @@ export class SessionManager implements SessionManagerContract {
 		return listSessions(directory, progress, abort);
 	}
 
+	static async forkBranchFrom(
+		sourcePath: string,
+		leafId: string,
+		targetCwd: string,
+		sessionDir?: string,
+	): Promise<SessionManager> {
+		const source = resolve(sourcePath);
+		const tree = await readSession(source);
+		if (!tree) throw new Error(`No session journal at ${source}`);
+		const directory = sessionDir ? resolve(sessionDir) : getDefaultSessionDir(targetCwd);
+		return SessionManager.copyBranch(tree, leafId, targetCwd, directory, source);
+	}
+
+	private static async copyBranch(
+		tree: SessionTree,
+		leafId: string,
+		cwd: string,
+		directory: string | undefined,
+		source: string | undefined,
+	): Promise<SessionManager> {
+		const header = newHeader(resolve(cwd), { parentSession: source });
+		const path = directory ? newFile(directory, header) : undefined;
+		const journal = new SessionJournal(new SessionTree(header, tree.extractBranch(leafId)), path);
+		const manager = new SessionManager(cwd, directory, journal);
+		await journal.flushCopy();
+		return manager;
+	}
+
+	private stageBranch(leafId: string): Promise<SessionManager> {
+		return SessionManager.copyBranch(this.tree, leafId, this.cwd, this.directory, this.getSessionFile());
+	}
+
+	/** Extract one branch into a separate manager while keeping this session open. */
+	forkBranch(leafId: string): Promise<SessionManager> {
+		return this.enqueue(() => this.stageBranch(leafId));
+	}
+
 	setSessionFile(path: string): Promise<void> {
 		const file = resolve(path);
 		return this.enqueue(async () => {
+			if (await this.journal.ownsPath(file)) return;
 			const journal = await SessionJournal.open(file, undefined, () => new SessionTree(newHeader(this.cwd)));
-			if (journal) this.replace(journal, loadProjection(journal.tree));
-			else this.replace(this.makeJournal(undefined, file));
+			try {
+				const cache = journal && loadProjection(journal.tree);
+				await this.journal.close();
+				this.replace(journal ?? this.makeJournal(undefined, file), cache);
+			} catch (error) {
+				await journal?.close();
+				throw error;
+			}
 		});
 	}
 
-	newSession(options?: NewSessionOptions): string | undefined {
+	async newSession(options?: NewSessionOptions): Promise<string | undefined> {
 		this.requireIdle();
-		this.replace(this.makeJournal(options));
-		return this.getSessionFile();
+		const next = this.makeJournal(options);
+		return this.enqueue(async () => {
+			await this.journal.close();
+			this.replace(next);
+			return this.getSessionFile();
+		});
+	}
+
+	close(): Promise<void> {
+		this.closing ??= this.enqueue(() => this.journal.close());
+		return this.closing;
+	}
+
+	getTailRecovery(): SessionTailRecovery | undefined {
+		return this.journal.recovery;
+	}
+
+	pendingToolCalls(): readonly PendingToolCall[] {
+		return this.journal.pendingToolCalls();
 	}
 
 	recover(): Promise<void> {
@@ -252,13 +326,8 @@ export class SessionManager implements SessionManagerContract {
 			[entry],
 			([candidate]) => {
 				if (!candidate) throw new Error("Missing session entry");
-				if (candidate.type === "label" && !this.tree.getEntry(candidate.targetId)) {
-					throw new Error(`Entry ${candidate.targetId} not found`);
-				}
 				if (needsRebuild(candidate) || candidate.parentId !== this.tree.leafId) {
 					rebuilt = projectBranch([...this.tree.getBranch(candidate.parentId), candidate]);
-				} else {
-					this.activeCache().check(candidate);
 				}
 			},
 			signal,
@@ -285,7 +354,6 @@ export class SessionManager implements SessionManagerContract {
 			return;
 		}
 		try {
-			overlay.projection.check(entry);
 			overlay.projection.append(entry);
 		} catch (error) {
 			if (!(error instanceof SessionProjectionError)) throw error;
@@ -302,10 +370,13 @@ export class SessionManager implements SessionManagerContract {
 		return { ...input, id, parentId, timestamp };
 	}
 
-	private append(input: EntryInput): Promise<string> {
-		return this.enqueue(async () => (await this.commit(this.entry(input))).id);
+	/** Steady-state appends resolve once the bytes have been handed to the operating system, without fsync. */
+	private async append(input: EntryInput): Promise<string> {
+		const captured = snapshot(input);
+		return this.enqueue(async () => (await this.commit(this.entry(captured))).id);
 	}
 
+	/** Steady-state appends resolve once their bytes have been handed to the operating system, without fsync. */
 	appendMessage(message: Message | CustomMessage | BashExecutionMessage): Promise<string> {
 		return this.append({ type: "message", message });
 	}
@@ -318,15 +389,16 @@ export class SessionManager implements SessionManagerContract {
 		return this.append({ type: "model_change", provider, modelId });
 	}
 
-	appendUsage(kind: string, provider: string, model: string, usage: Usage, note?: string): Promise<UsageEntry> {
+	async appendUsage(kind: string, provider: string, model: string, usage: Usage, note?: string): Promise<UsageEntry> {
+		const captured = snapshot({ type: "usage" as const, kind, provider, model, usage, note });
 		return this.enqueue(async () => {
-			const entry = await this.commit(this.entry({ type: "usage", kind, provider, model, usage, note }));
+			const entry = await this.commit(this.entry(captured));
 			if (entry.type !== "usage") throw new Error("Committed entry is not usage");
 			return entry;
 		});
 	}
 
-	appendCompaction<T = unknown>(
+	async appendCompaction<T = unknown>(
 		summary: string,
 		firstKeptEntryId: string | null,
 		tokensBefore: number,
@@ -334,19 +406,19 @@ export class SessionManager implements SessionManagerContract {
 		fromHook?: boolean,
 		usage?: Usage,
 	): Promise<string> {
+		const captured = snapshot({ details, usage });
 		return this.enqueue(async () => {
 			const id = this.tree.generateId();
 			const timestamp = new Date().toISOString();
-			const system = getCurrentSystemMessage(this.buildSessionProjection().messages);
+			const system = getCurrentSystemMessage(this.getProjectionView().messages);
 			const entry = this.entry(
 				{
 					type: "compaction",
 					summary,
 					firstKeptEntryId: firstKeptEntryId ?? id,
 					tokensBefore,
-					details,
+					...captured,
 					fromHook,
-					usage,
 					systemMessage: system ? { ...system, timestamp: Date.parse(timestamp) } : undefined,
 				},
 				this.tree.leafId,
@@ -378,14 +450,15 @@ export class SessionManager implements SessionManagerContract {
 		return this.append({ type: "custom_message", customType, content, display, details });
 	}
 
-	appendContextEdit(targetId: string, replacement: ContextEditEntry["replacement"]): Promise<string> {
+	async appendContextEdit(targetId: string, replacement: ContextEditEntry["replacement"]): Promise<string> {
+		const captured = snapshot(replacement);
 		return this.enqueue(async () => {
 			const target = this.getEntry(targetId);
 			const role = target?.type === "message" ? target.message.role : undefined;
 			const normalized =
-				replacement && typeof replacement.content === "string" && (role === "assistant" || role === "toolResult")
-					? { content: [{ type: "text" as const, text: replacement.content }] }
-					: replacement;
+				captured && typeof captured.content === "string" && (role === "assistant" || role === "toolResult")
+					? { content: [{ type: "text" as const, text: captured.content }] }
+					: captured;
 			return (await this.commit(this.entry({ type: "context_edit", targetId, replacement: normalized }))).id;
 		});
 	}
@@ -423,24 +496,33 @@ export class SessionManager implements SessionManagerContract {
 		return this.activeCache().getContextEntries();
 	}
 
-	buildSessionProjection(replacements: readonly ProjectionReplacement[] = []): SessionProjection {
-		if (replacements.length === 0) return this.activeCache().getProjection();
+	private projectionCache(replacements: readonly ProjectionReplacement[]): ProjectionCache {
+		if (replacements.length === 0) return this.activeCache();
 		const key = JSON.stringify(replacements);
 		if (this.overlay?.key !== key) {
 			this.overlay = {
 				key,
-				projection: new ProjectionCache(projectBranch(this.tree.getBranch(), structuredClone(replacements))),
+				projection: new ProjectionCache(projectBranch(this.tree.getBranch(), structuredClone(replacements)), true),
 				hasSyntheticToolMessages: replacements.some(
 					({ message }) => message.role === "assistant" || message.role === "toolResult",
 				),
 			};
 		}
-		return this.overlay.projection.getProjection();
+		return this.overlay.projection;
+	}
+
+	/** Internal request view. Its arrays grow in place as the journal appends entries. */
+	getProjectionView(replacements: readonly ProjectionReplacement[] = []): SessionProjectionView {
+		return this.projectionCache(replacements).getView();
+	}
+
+	buildSessionProjection(replacements: readonly ProjectionReplacement[] = []): SessionProjection {
+		return this.projectionCache(replacements).getProjection();
 	}
 
 	buildSessionContext(replacements?: readonly ProjectionReplacement[]): SessionContext {
-		const { messages, thinkingLevel, model } = this.buildSessionProjection(replacements);
-		return { messages, thinkingLevel, model };
+		const { messages, thinkingLevel, model } = this.getProjectionView(replacements);
+		return { messages: messages.slice(), thinkingLevel, model };
 	}
 
 	getHeader(): SessionHeader {
@@ -479,7 +561,7 @@ export class SessionManager implements SessionManagerContract {
 		this.overlay = undefined;
 	}
 
-	branchWithSummary(
+	async branchWithSummary(
 		branchFromId: string | null,
 		summary: string,
 		details?: unknown,
@@ -488,6 +570,7 @@ export class SessionManager implements SessionManagerContract {
 		signal?: AbortSignal,
 	): Promise<string> {
 		const originalLeaf = this.tree.leafId;
+		const captured = snapshot({ details, usage });
 		return this.enqueue(async () => {
 			signal?.throwIfAborted();
 			if (originalLeaf !== this.tree.leafId) throw new Error("Active branch changed before writing its summary");
@@ -496,9 +579,8 @@ export class SessionManager implements SessionManagerContract {
 					type: "branch_summary",
 					fromId: originalLeaf ?? "root",
 					summary,
-					details,
+					...captured,
 					fromHook,
-					usage,
 				},
 				branchFromId,
 			);
@@ -508,20 +590,15 @@ export class SessionManager implements SessionManagerContract {
 
 	createBranchedSession(leafId: string): Promise<string | undefined> {
 		return this.enqueue(async () => {
-			const source = this.getSessionFile();
-			let tree = this.tree;
-			if (source && this.journal.hasFile) {
-				const fresh = await SessionJournal.open(source);
-				if (!fresh) throw new Error(`Session file disappeared: ${source}`);
-				tree = fresh.tree;
+			const next = await this.stageBranch(leafId);
+			try {
+				await this.journal.close();
+			} catch (error) {
+				await next.close();
+				throw error;
 			}
-			const header = newHeader(this.cwd, { parentSession: source });
-			const path = this.directory ? newFile(this.directory, header) : undefined;
-			const journal = new SessionJournal(new SessionTree(header, tree.extractBranch(leafId)), path);
-			const cache = loadProjection(journal.tree);
-			await journal.flushCopy();
-			this.replace(journal, cache);
-			return path;
+			this.replace(next.journal, next.cache);
+			return this.getSessionFile();
 		});
 	}
 }

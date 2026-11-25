@@ -30,11 +30,12 @@ export function tool(
 		calls: { id: string; name: string; arguments: { path: string }; status: "ok" }[];
 		complete: boolean;
 	},
+	toolName = "read",
 ): SessionMessageEntry {
 	return message(id, {
 		role: "toolResult",
 		toolCallId,
-		toolName: "read",
+		toolName,
 		content: [{ type: "text", text }],
 		isError: true,
 		timestamp: 0,

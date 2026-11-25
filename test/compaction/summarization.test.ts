@@ -1,5 +1,6 @@
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import {
+	createAssistantMessageEventStream,
 	fauxAssistantMessage,
 	fauxText,
 	fauxThinking,
@@ -7,7 +8,7 @@ import {
 	type Message,
 	type RetryCallbacks,
 } from "@earendil-works/pi-ai";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	compact,
 	DEFAULT_COMPACTION_SETTINGS,
@@ -65,7 +66,7 @@ describe("summarization", () => {
 			user("u", "earlier retained"),
 			older,
 			assistant("a", calls),
-			tool("w", "write", "ok"),
+			tool("w", "write", "ok", undefined, "write"),
 			tool("r", "read", "contents"),
 			user("next", "R".repeat(60)),
 		);
@@ -340,6 +341,98 @@ describe("summarization", () => {
 			usage: { input: expect.any(Number) },
 			attempts: [{ usage: { input: expect.any(Number) } }],
 		});
+	});
+
+	it("settles cancellation when the stream never terminates and keeps partial usage already received", async () => {
+		const faux = provider();
+		const abort = new AbortController();
+		const opened = createAssistantMessageEventStream();
+		const started = Promise.withResolvers<void>();
+		const expiry = Promise.withResolvers<() => void>();
+		const cleanup = vi.fn();
+		const stream: StreamFn = () => {
+			started.resolve();
+			return opened;
+		};
+		const summary = generateSummaryWithUsage(
+			[],
+			faux.model,
+			undefined,
+			undefined,
+			undefined,
+			abort.signal,
+			undefined,
+			undefined,
+			undefined,
+			stream,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			{
+				abortGraceMs: 17,
+				scheduleAbortGrace(expire, delay) {
+					expect(delay).toBe(17);
+					expiry.resolve(expire);
+					return cleanup;
+				},
+			},
+		);
+		const expectedUsage = {
+			input: 13,
+			output: 7,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 20,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		};
+		const partial = { ...fauxAssistantMessage("partial"), usage: expectedUsage };
+		const rejection = expect(summary).rejects.toMatchObject({
+			name: "AbortError",
+			usage: expectedUsage,
+			attempts: [{ usage: expectedUsage }],
+		});
+		await started.promise;
+		opened.push({ type: "start", partial });
+		abort.abort();
+		const expire = await expiry.promise;
+		// Let the event observer read the partial update before firing the injected timer.
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		expire();
+		await rejection;
+		expect(cleanup).toHaveBeenCalledOnce();
+		opened.end();
+	});
+
+	it("settles cancellation even when the stream opening promise never resolves", async () => {
+		const faux = provider();
+		const abort = new AbortController();
+		const started = Promise.withResolvers<void>();
+		const stream: StreamFn = () => {
+			started.resolve();
+			return new Promise(() => {});
+		};
+		const summary = generateSummaryWithUsage(
+			[],
+			faux.model,
+			undefined,
+			undefined,
+			undefined,
+			abort.signal,
+			undefined,
+			undefined,
+			undefined,
+			stream,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			{ abortGraceMs: 0 },
+		);
+		const rejection = expect(summary).rejects.toMatchObject({ name: "AbortError", attempts: [] });
+		await started.promise;
+		abort.abort();
+		await rejection;
 	});
 
 	it.each(["onRetryScheduled", "onRetryAttemptStart", "onRetryFinished"] as const)(

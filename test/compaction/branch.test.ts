@@ -1,11 +1,13 @@
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import {
+	BranchSummaryBudgetError,
 	collectEntriesForBranchSummary,
 	estimateRequestTokens,
 	generateBranchSummary,
 	prepareBranchEntries,
 } from "../../src/compaction/index.ts";
+import { PendingToolCallsError } from "../../src/session/index.ts";
 import type { BranchSummaryEntry, SessionEntry } from "../../src/session/types.ts";
 import { assistant, branch, promptOf, provider, timestamp, tool, user } from "./fixtures.ts";
 
@@ -32,7 +34,23 @@ describe("branch summarization", () => {
 				reserveTokens: 800 - budget,
 				streamFn: faux.stream,
 			}),
-		).resolves.toEqual({ summary: "No content to summarize", attempts: [] });
+		).resolves.toMatchObject({ budgetError: expect.any(BranchSummaryBudgetError), attempts: [] });
+		expect(faux.state.callCount).toBe(0);
+	});
+
+	it("returns a typed budget error for an oversized branch and reserves empty success for an empty branch", async () => {
+		const faux = provider(800);
+		const options = {
+			model: faux.model,
+			signal: new AbortController().signal,
+			reserveTokens: 150,
+			streamFn: faux.stream,
+		};
+		const entries = branch(user("older", "older evidence"), user("latest", "huge".repeat(1000)));
+		const failed = await generateBranchSummary(entries, options);
+		expect(failed.budgetError).toBeInstanceOf(BranchSummaryBudgetError);
+		expect(failed.summary).toBeUndefined();
+		expect(await generateBranchSummary([], options)).toEqual({ summary: "No content to summarize", attempts: [] });
 		expect(faux.state.callCount).toBe(0);
 	});
 
@@ -138,6 +156,22 @@ describe("branch summarization", () => {
 				[user("f", "folded evidence").message],
 			),
 		).resolves.toMatchObject({ summary: expect.stringContaining("folded branch") });
+	});
+
+	it("rejects a branch summary with an outstanding call before opening the model stream", async () => {
+		const faux = provider();
+		const entries = branch(
+			assistant("assistant", fauxToolCall("read", { path: "open.txt" }, { id: "pending" })),
+			user("later", "legacy input after the call"),
+		);
+		await expect(
+			generateBranchSummary(entries, {
+				model: faux.model,
+				signal: new AbortController().signal,
+				streamFn: faux.stream,
+			}),
+		).rejects.toBeInstanceOf(PendingToolCallsError);
+		expect(faux.state.callCount).toBe(0);
 	});
 
 	it("keeps a result when the tool call belongs to the shared ancestor", () => {

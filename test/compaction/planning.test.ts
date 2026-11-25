@@ -25,6 +25,11 @@ describe("compaction planning", () => {
 		expect(shouldCompact(101, 100, { ...settings, enabled: false, reserveTokens: 20 })).toBe(false);
 	});
 
+	it("requires positive fill when the reserve exceeds the context window", () => {
+		expect(shouldCompact(0, 100, { ...settings, reserveTokens: 200 })).toBe(false);
+		expect(shouldCompact(1, 100, { ...settings, reserveTokens: 200 })).toBe(true);
+	});
+
 	it("checks admitted input together with the final system prompt and tool declarations", () => {
 		const base = {
 			systemPrompt: "A".repeat(80),

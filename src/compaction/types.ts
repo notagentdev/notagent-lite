@@ -60,6 +60,13 @@ export interface CompactionPreparation {
 	settings: CompactionSettings;
 }
 
+export interface SummaryCancellationOptions {
+	/** Maximum time to collect terminal usage after abort. Defaults to 1000 ms. */
+	abortGraceMs?: number;
+	/** Schedule expiry and return a function that cancels the scheduled callback. */
+	scheduleAbortGrace?: (expire: () => void, graceMs: number) => () => void;
+}
+
 export interface BranchSummaryResult {
 	summary?: string;
 	usage?: Usage;
@@ -67,6 +74,17 @@ export interface BranchSummaryResult {
 	modifiedFiles?: string[];
 	aborted?: boolean;
 	error?: string;
+	budgetError?: BranchSummaryBudgetError;
+}
+
+export class BranchSummaryBudgetError extends Error {
+	readonly budget: number;
+
+	constructor(budget: number) {
+		super(`Branch summary could not fit evidence in its ${Math.max(0, budget)}-token budget`);
+		this.name = "BranchSummaryBudgetError";
+		this.budget = budget;
+	}
 }
 
 /** Details stored in BranchSummaryEntry.details for file tracking */
@@ -91,7 +109,7 @@ export interface CollectEntriesResult {
 	commonAncestorId: string | null;
 }
 
-export interface GenerateBranchSummaryOptions {
+export interface GenerateBranchSummaryOptions extends SummaryCancellationOptions {
 	/** Model to use for summarization */
 	model: Model<any>;
 	/** API key for the model */

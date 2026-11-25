@@ -1,6 +1,7 @@
 import type { AgentMessage, StreamFn, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
 	type Api,
+	type AssistantMessage,
 	contentText,
 	type Model,
 	normalizeContext,
@@ -19,7 +20,7 @@ import {
 	TURN_PREFIX_SUMMARIZATION_PROMPT,
 	UPDATE_SUMMARIZATION_PROMPT,
 } from "./prompts.ts";
-import type { CompactionPreparation, CompactionResult } from "./types.ts";
+import type { CompactionPreparation, CompactionResult, SummaryCancellationOptions } from "./types.ts";
 
 export interface SummaryAttempt {
 	provider: string;
@@ -46,7 +47,7 @@ export class SummarizationError extends Error implements SummaryAttempts {
 	}
 }
 
-interface SummaryRequest {
+interface SummaryRequest extends SummaryCancellationOptions {
 	model: Model<Api>;
 	apiKey?: string;
 	headers?: Record<string, string>;
@@ -98,9 +99,84 @@ function cancellableCallbacks(
 	};
 }
 
+function scheduleTimer(expire: () => void, graceMs: number): () => void {
+	const timer = setTimeout(expire, graceMs);
+	return () => clearTimeout(timer);
+}
+
+function attemptFor(message: AssistantMessage): SummaryAttempt {
+	return {
+		provider: message.provider,
+		model: message.responseModel ?? message.model,
+		usage: structuredClone(message.usage),
+	};
+}
+
+async function summarizeAttempt(
+	open: () => ReturnType<StreamFn>,
+	attempts: SummaryAttempt[],
+	signal: AbortSignal | undefined,
+	{ abortGraceMs, scheduleAbortGrace = scheduleTimer }: SummaryCancellationOptions,
+): Promise<AssistantMessage> {
+	const graceMs =
+		abortGraceMs !== undefined && Number.isFinite(abortGraceMs)
+			? Math.min(2_147_483_647, Math.max(0, abortGraceMs))
+			: 1000;
+	let cancelTimer: (() => void) | undefined;
+	let latestUsage: SummaryAttempt | undefined;
+	let observing = true;
+	const { promise: deadline, reject: expire } = Promise.withResolvers<never>();
+	const abort = () => {
+		try {
+			cancelTimer = scheduleAbortGrace(() => expire(signal?.reason), graceMs);
+		} catch (error) {
+			expire(error);
+		}
+	};
+	if (signal?.aborted) abort();
+	else signal?.addEventListener("abort", abort, { once: true });
+	const terminal = async () => {
+		const stream = await open();
+		if (!observing) throw signal?.reason;
+		const observe = async () => {
+			for await (const event of stream) {
+				if (!observing) break;
+				const message = event.type === "done" ? event.message : event.type === "error" ? event.error : event.partial;
+				if (message.usage) latestUsage = attemptFor(message);
+			}
+		};
+		const result = stream.result();
+		// Observe partial usage until the terminal result or the cancellation deadline.
+		return Promise.race([result, observe().then(() => result)]);
+	};
+
+	try {
+		const result = await Promise.race([terminal(), deadline]);
+		if (result.usage) latestUsage = attemptFor(result);
+		return signal?.aborted ? { ...result, stopReason: "aborted" } : result;
+	} finally {
+		observing = false;
+		signal?.removeEventListener("abort", abort);
+		cancelTimer?.();
+		if (latestUsage) attempts.push(latestUsage);
+	}
+}
+
 export async function requestSummary(
 	prompt: string,
-	{ model, apiKey, headers, env, signal, thinkingLevel, streamFn, retry, callbacks, sessionId }: SummaryRequest,
+	{
+		model,
+		apiKey,
+		headers,
+		env,
+		signal,
+		thinkingLevel,
+		streamFn,
+		retry,
+		callbacks,
+		sessionId,
+		...cancellation
+	}: SummaryRequest,
 ): Promise<{ text: string; usage: Usage } & SummaryAttempts> {
 	const attempts: SummaryAttempt[] = [];
 	try {
@@ -126,16 +202,7 @@ export async function requestSummary(
 		const response = await retryAssistantCall(
 			async () => {
 				signal?.throwIfAborted();
-				const stream = await streamFn(model, context, options);
-				// Join the stream even on abort so the final usage is available before settling.
-				const result = await stream.result();
-				if (result.usage)
-					attempts.push({
-						provider: result.provider,
-						model: result.responseModel ?? result.model,
-						usage: result.usage,
-					});
-				return signal?.aborted ? { ...result, stopReason: "aborted" } : result;
+				return summarizeAttempt(() => streamFn(model, context, options), attempts, signal, cancellation);
 			},
 			retry,
 			signal,
@@ -186,6 +253,7 @@ export function generateSummaryWithUsage(
 	retry?: RetryPolicy,
 	callbacks?: RetryCallbacks,
 	sessionId?: string,
+	cancellation?: SummaryCancellationOptions,
 ): Promise<{ text: string; usage: Usage } & SummaryAttempts> {
 	return requestSummary(historyPrompt(currentMessages, customInstructions, previousSummary), {
 		model,
@@ -198,6 +266,7 @@ export function generateSummaryWithUsage(
 		retry,
 		callbacks,
 		sessionId,
+		...cancellation,
 	});
 }
 
@@ -216,6 +285,7 @@ export async function generateSummary(
 	retry?: RetryPolicy,
 	callbacks?: RetryCallbacks,
 	sessionId?: string,
+	cancellation?: SummaryCancellationOptions,
 ): Promise<string> {
 	const result = await generateSummaryWithUsage(
 		currentMessages,
@@ -232,6 +302,7 @@ export async function generateSummary(
 		retry,
 		callbacks,
 		sessionId,
+		cancellation,
 	);
 	if (signal?.aborted) throw new SummarizationError("Summarization aborted", true, result.attempts, signal.reason);
 	return result.text;
@@ -250,6 +321,7 @@ export async function compact(
 	retry?: RetryPolicy,
 	callbacks?: RetryCallbacks,
 	sessionId?: string,
+	cancellation?: SummaryCancellationOptions,
 ): Promise<CompactionResult & CompactionCheckpoint & SummaryAttempts> {
 	const { firstKeptEntryId, tokensBefore, previousSummary, turnPrefixMessages, messagesToSummarize, isSplitTurn } =
 		preparation;
@@ -275,6 +347,7 @@ export async function compact(
 		retry,
 		callbacks,
 		sessionId,
+		...cancellation,
 	});
 	if (signal?.aborted) throw new SummarizationError("Summarization aborted", true, result.attempts, signal.reason);
 

@@ -1,21 +1,15 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { getCurrentSystemMessage, type SystemMessage } from "@earendil-works/pi-ai";
+import { getCurrentSystemMessage } from "@earendil-works/pi-ai";
+import { SessionProjectionError } from "./errors.ts";
+import { ToolPairing } from "./pairing.ts";
+import { isEditableEntry, validateBranch } from "./structure.ts";
 import type { CompactionEntry, ContextEditEntry, SessionContext, SessionEntry, SessionProjection } from "./types.ts";
 
+/** Replaces a range while keeping its user messages and system/tool state updates in place and in order. */
 export interface ProjectionReplacement {
 	firstEntryId: string;
 	lastEntryId: string;
 	message: AgentMessage;
-}
-
-export class SessionProjectionError extends Error {
-	readonly entryId: string;
-
-	constructor(entryId: string, reason: string) {
-		super(`Session entry ${entryId}: ${reason}`);
-		this.name = "SessionProjectionError";
-		this.entryId = entryId;
-	}
 }
 
 export class ProjectionReplacementError extends SessionProjectionError {
@@ -59,29 +53,16 @@ export function applySessionSettings(
 	}
 }
 
-function normalizeSystem(message: SystemMessage): SystemMessage {
-	return message.content == null ? { ...message, content: "" } : message;
-}
-
 export function sessionEntryToContextMessages(entry: SessionEntry): AgentMessage[] {
 	switch (entry.type) {
-		case "message": {
-			const message = entry.message;
-			if (message.role === "system") return [normalizeSystem(message)];
-			if (
-				(message.role === "user" || message.role === "assistant" || message.role === "toolResult") &&
-				message.content == null
-			) {
-				return [{ ...message, content: [] }];
-			}
-			return [message];
-		}
+		case "message":
+			return [entry.message];
 		case "custom_message":
 			return [
 				{
 					role: "custom",
 					customType: entry.customType,
-					content: entry.content ?? [],
+					content: entry.content,
 					display: entry.display,
 					details: entry.details,
 					timestamp: Date.parse(entry.timestamp),
@@ -105,19 +86,11 @@ export function sessionEntryToContextMessages(entry: SessionEntry): AgentMessage
 				tokensBefore: entry.tokensBefore,
 				timestamp: Date.parse(entry.timestamp),
 			};
-			return entry.systemMessage ? [normalizeSystem(entry.systemMessage), summary] : [summary];
+			return entry.systemMessage ? [entry.systemMessage, summary] : [summary];
 		}
 		default:
 			return [];
 	}
-}
-
-export function isEditableEntry(entry: SessionEntry): boolean {
-	return (
-		entry.type === "custom_message" ||
-		(entry.type === "message" &&
-			(entry.message.role === "user" || entry.message.role === "assistant" || entry.message.role === "toolResult"))
-	);
 }
 
 export function projectContextEntry(entry: SessionEntry, edit?: ContextEditEntry): AgentMessage[] {
@@ -132,12 +105,6 @@ export function projectContextEntry(entry: SessionEntry, edit?: ContextEditEntry
 				throw new SessionProjectionError(edit.id, "assistant replacements cannot contain images");
 			}
 			const content = replacement.filter((block) => block.type !== "image");
-			const toolIds = new Set(message.content.filter((block) => block.type === "toolCall").map((block) => block.id));
-			for (const block of content) {
-				if (block.type === "toolCall" && !toolIds.delete(block.id)) {
-					throw new SessionProjectionError(edit.id, `context edit inserts tool call ${block.id}`);
-				}
-			}
 			return { ...message, content };
 		}
 		if (message.role === "toolResult" && typeof replacement === "string") {
@@ -163,92 +130,9 @@ export function projectContextEntry(entry: SessionEntry, edit?: ContextEditEntry
 	});
 }
 
-/** Tool results belong to the current assistant turn. System deltas and non-message entries are transparent. */
-export class ToolPairing {
-	private calls = new Map<string, string>();
-
-	get hasPendingCalls(): boolean {
-		return this.calls.size > 0;
-	}
-
-	check(message: AgentMessage, entryId: string): void {
-		if (message.role === "toolResult" && !this.calls.has(message.toolCallId)) {
-			throw new SessionProjectionError(entryId, `tool result has no matching call ${message.toolCallId}`);
-		}
-	}
-
-	accept(message: AgentMessage, entryId: string, strict = true): string | undefined {
-		if (strict) this.check(message, entryId);
-		if (message.role === "toolResult") {
-			const call = this.calls.get(message.toolCallId);
-			this.calls.delete(message.toolCallId);
-			return call;
-		}
-		if (message.role === "system" || (message.role === "bashExecution" && message.excludeFromContext)) return;
-		this.calls.clear();
-		if (message.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted") {
-			for (const block of message.content) {
-				if (block.type === "toolCall") this.calls.set(block.id, entryId);
-			}
-		}
-	}
-}
-
-function walkPairs(
-	path: SessionEntry[],
-	check: (call: string, result: string, toolCallId: string) => void,
-	checkpoint?: CompactionEntry,
-): void {
-	const pairing = new ToolPairing();
-	for (const entry of path) {
-		// Historical compaction and branch boundaries do not issue calls/results themselves.
-		if (entry.type === "compaction") {
-			if (entry === checkpoint && pairing.hasPendingCalls) {
-				throw new SessionProjectionError(entry.id, "compaction interrupts a pending tool exchange");
-			}
-			continue;
-		}
-		for (const message of sessionEntryToContextMessages(entry)) {
-			const call = pairing.accept(message, entry.id, false);
-			if (call !== undefined && message.role === "toolResult") check(call, entry.id, message.toolCallId);
-		}
-	}
-}
-
-function locateCheckpoint(path: SessionEntry[], positions: Map<string, number>): number {
-	let latest = -1;
-	for (const [index, entry] of path.entries()) {
-		if (entry.type !== "compaction") continue;
-		const kept = positions.get(entry.firstKeptEntryId);
-		if (kept === undefined || kept > index) {
-			throw new SessionProjectionError(entry.id, `invalid firstKeptEntryId ${entry.firstKeptEntryId}`);
-		}
-		latest = index;
-	}
-	return latest;
-}
-
-function selectContext(path: SessionEntry[], positions: Map<string, number>, checkpointIndex: number): SessionEntry[] {
+function selectContext(path: SessionEntry[], checkpointIndex: number, kept: number): SessionEntry[] {
 	const checkpoint = path[checkpointIndex];
 	if (checkpoint?.type !== "compaction") return path;
-	const kept = positions.get(checkpoint.firstKeptEntryId);
-	if (kept === undefined) {
-		throw new SessionProjectionError(checkpoint.id, `invalid firstKeptEntryId ${checkpoint.firstKeptEntryId}`);
-	}
-	walkPairs(
-		path,
-		(call, result, toolCallId) => {
-			const callIndex = positions.get(call);
-			const resultIndex = positions.get(result);
-			if (callIndex === undefined || resultIndex === undefined) return;
-			const keepsCall = callIndex >= kept;
-			const keepsResult = resultIndex >= kept;
-			if (keepsCall !== keepsResult) {
-				throw new SessionProjectionError(checkpoint.id, `compaction cuts tool exchange ${toolCallId}`);
-			}
-		},
-		checkpoint,
-	);
 	return [
 		checkpoint,
 		...path.slice(kept, checkpointIndex).filter((entry) => entry.type !== "message" || entry.message.role !== "system"),
@@ -262,8 +146,8 @@ export function buildContextEntries(
 	byId?: Map<string, SessionEntry>,
 ): SessionEntry[] {
 	const path = buildPath(entries, leafId, byId);
-	const positions = new Map(path.map((entry, index) => [entry.id, index]));
-	return selectContext(path, positions, locateCheckpoint(path, positions));
+	const { checkpointIndex, retainedStart } = validateBranch(path).floor;
+	return selectContext(path, checkpointIndex, retainedStart);
 }
 
 /** Reconstruct a complete checkpoint for legacy compactions without a saved system snapshot. */
@@ -272,7 +156,7 @@ function legacyCheckpoint(path: SessionEntry[], end: number): AgentMessage | und
 	for (let index = end - 1; index >= 0; index--) {
 		const entry = path[index];
 		if (entry?.type === "compaction" && entry.systemMessage) {
-			system.push(normalizeSystem(entry.systemMessage));
+			system.push(entry.systemMessage);
 			break;
 		}
 		if (entry?.type === "message" && entry.message.role === "system") {
@@ -327,30 +211,18 @@ export function projectBranch(
 	replacements: readonly ProjectionReplacement[] = [],
 ): SessionProjection {
 	const positions = new Map(path.map((entry, index) => [entry.id, index]));
-	const checkpoint = locateCheckpoint(path, positions);
-	const selected = selectContext(path, positions, checkpoint);
+	const branch = validateBranch(path);
+	const { checkpointIndex: checkpoint, retainedStart } = branch.floor;
+	const selected = selectContext(path, checkpoint, retainedStart);
 	const ranges = replacementRanges(replacements, positions, checkpoint);
 	const projection: SessionProjection = { entries: [], messages: [], thinkingLevel: "off", model: null };
 	for (const entry of path) applySessionSettings(projection, entry);
 	const edits = new Map<string, ContextEditEntry>();
 	for (const entry of selected) {
 		if (entry.type !== "context_edit") continue;
-		const targetIndex = positions.get(entry.targetId);
-		const editIndex = positions.get(entry.id);
-		const target = targetIndex === undefined ? undefined : path[targetIndex];
-		if (
-			targetIndex === undefined ||
-			editIndex === undefined ||
-			targetIndex >= editIndex ||
-			!target ||
-			!isEditableEntry(target)
-		) {
-			throw new SessionProjectionError(entry.id, `invalid context edit target ${entry.targetId}`);
-		}
 		edits.set(entry.targetId, entry);
 	}
 
-	const editedCalls = new Map<string, Set<string>>();
 	const replaced = new Map<string, ProjectionReplacement>();
 	let active: { end: number; replacement: ProjectionReplacement } | undefined;
 	for (const sourceEntry of selected) {
@@ -364,23 +236,9 @@ export function projectBranch(
 			const system = legacyCheckpoint(path, checkpoint);
 			if (system) messages.unshift(system);
 		}
-		if (edit) {
-			editedCalls.set(
-				sourceEntry.id,
-				new Set(
-					messages.flatMap((message) =>
-						message.role === "assistant"
-							? message.content.flatMap((block) => (block.type === "toolCall" ? [block.id] : []))
-							: [],
-					),
-				),
-			);
-		}
 		if (active) {
 			replaced.set(sourceEntry.id, active.replacement);
-			messages = messages.filter(
-				(message) => sourceEntry.type === "message" && sourceEntry.message.role === "user" && message.role === "user",
-			);
+			messages = messages.filter((message) => message.role === "user" || message.role === "system");
 		}
 		if (active?.end === position) {
 			messages.push(active.replacement.message);
@@ -390,25 +248,26 @@ export function projectBranch(
 		projection.messages.push(...messages);
 	}
 
-	if (edits.size > 0 || replaced.size > 0) {
-		walkPairs(selected, (call, result, toolCallId) => {
-			const edit = edits.get(call);
-			const resultEdit = edits.get(result);
-			if ((edit && !editedCalls.get(call)?.has(toolCallId)) || resultEdit?.replacement === null) {
-				throw new SessionProjectionError(
-					edit?.id ?? resultEdit?.id ?? result,
-					`context edit cuts tool exchange ${toolCallId}`,
-				);
-			}
-			const replacement = replaced.get(call);
-			const resultReplacement = replaced.get(result);
-			if (replacement !== resultReplacement) {
+	if (replaced.size > 0) {
+		const raw = new ToolPairing();
+		for (const entry of path) {
+			if (entry.type !== "message") continue;
+			const pair = raw.accept(entry.message, entry.id);
+			if (!pair?.call || !pair.exchange) continue;
+			const first = replaced.get(pair.exchange.assistantEntryId);
+			const last = replaced.get(entry.id);
+			if (first !== last) {
 				throw new ProjectionReplacementError(
-					(replacement ?? resultReplacement)?.firstEntryId ?? result,
-					`replacement cuts tool exchange ${toolCallId}`,
+					(first ?? last)?.firstEntryId ?? entry.id,
+					`replacement cuts tool exchange ${pair.call.id}`,
 				);
 			}
-		});
+		}
+		const pending = raw.openExchange;
+		const replacement = pending && replaced.get(pending.assistantEntryId);
+		if (replacement) {
+			throw new ProjectionReplacementError(replacement.firstEntryId, "replacement cuts a pending tool exchange");
+		}
 	}
 	const pairing = new ToolPairing();
 	for (const { sourceEntry, messages } of projection.entries) {

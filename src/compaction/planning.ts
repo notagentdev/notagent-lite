@@ -1,6 +1,13 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { getCurrentSystemMessage, type SystemMessage, type Tool, type UserMessage } from "@earendil-works/pi-ai";
-import { buildSessionProjection, estimateTokens, type ProjectionReplacement } from "../session/index.ts";
+import {
+	buildSessionProjection,
+	estimateTokens,
+	inspectCompactionRetention,
+	PendingToolCallsError,
+	type ProjectionReplacement,
+	SessionProjectionError,
+} from "../session/index.ts";
 import type { SessionEntry, SessionProjection } from "../session/types.ts";
 import { carryFileOps, createFileOps, crossedToolBoundaries, recordFileOps } from "./evidence.ts";
 import type { CompactionPreparation, CompactionSettings, CutPointResult } from "./types.ts";
@@ -12,7 +19,7 @@ export const DEFAULT_COMPACTION_SETTINGS: CompactionSettings = {
 };
 
 export function shouldCompact(contextTokens: number, contextWindow: number, settings: CompactionSettings): boolean {
-	return settings.enabled && contextTokens > contextWindow - settings.reserveTokens;
+	return settings.enabled && contextTokens > Math.max(0, contextWindow - settings.reserveTokens);
 }
 
 export interface CompactionRequest {
@@ -174,19 +181,9 @@ export function findCutPoint(
 	return findCut(cutEntries(entries, buildSessionProjection(entries)), startIndex, endIndex, keepRecentTokens);
 }
 
-function retainedStart(entries: readonly SessionEntry[], checkpointIndex: number): number {
-	const checkpoint = entries[checkpointIndex];
-	if (checkpoint?.type !== "compaction") return 0;
-	if (checkpoint.firstKeptEntryId === checkpoint.id) return checkpointIndex + 1;
-	const start = entries.findIndex((entry) => entry.id === checkpoint.firstKeptEntryId);
-	if (start < 0 || start >= checkpointIndex)
-		throw new Error(`Invalid compaction anchor: ${checkpoint.firstKeptEntryId}`);
-	return start;
-}
-
-function validateAnchor(entries: readonly CutEntry[], firstKeptEntryId: string, start: number): void {
+function validateTurnAnchor(entries: readonly CutEntry[], firstKeptEntryId: string, start: number): void {
 	const index = entries.findIndex(({ entry }) => entry.id === firstKeptEntryId);
-	if (index < start || index < 0 || entries[index]?.entry.type === "compaction" || toolBoundaries(entries)[index]) {
+	if (index < 0 || entries[index]?.entry.type === "compaction") {
 		throw new Error(`Invalid compaction anchor: ${firstKeptEntryId}`);
 	}
 	for (let cursor = index; cursor < entries.length; cursor++) {
@@ -216,14 +213,19 @@ export function validateCompactionAnchor(
 	branchEntries: SessionEntry[],
 	firstKeptEntryId: string | null,
 ): CompactionCheckpoint {
-	const checkpointIndex = branchEntries.findLastIndex((entry) => entry.type === "compaction");
+	let retention: ReturnType<typeof inspectCompactionRetention>;
+	try {
+		retention = inspectCompactionRetention(branchEntries, firstKeptEntryId);
+	} catch (error) {
+		if (error instanceof SessionProjectionError && !(error instanceof PendingToolCallsError)) {
+			throw new Error(`Invalid compaction anchor: ${firstKeptEntryId}`, { cause: error });
+		}
+		throw error;
+	}
+	const { checkpointIndex, retainedStart } = retention;
 	const projection = buildSessionProjection(branchEntries);
 	if (firstKeptEntryId !== null) {
-		validateAnchor(
-			cutEntries(branchEntries, projection),
-			firstKeptEntryId,
-			retainedStart(branchEntries, checkpointIndex),
-		);
+		validateTurnAnchor(cutEntries(branchEntries, projection), firstKeptEntryId, retainedStart);
 	}
 	return checkpointState(branchEntries[checkpointIndex], projection);
 }
@@ -268,14 +270,13 @@ export function prepareCompaction(
 	settings: CompactionSettings,
 	projected?: CompactionProjection,
 ): (CompactionPreparation & CompactionCheckpoint) | undefined {
-	const checkpointIndex = branchEntries.findLastIndex((entry) => entry.type === "compaction");
 	if (!branchEntries.length) return undefined;
+	const { checkpointIndex, retainedStart: start } = inspectCompactionRetention(branchEntries);
 
 	const rawProjection = buildSessionProjection(branchEntries);
 	if (checkpointIndex === branchEntries.length - 1) return undefined;
 	const projection = projected?.projection ?? rawProjection;
 	const entries = cutEntries(branchEntries, rawProjection);
-	const start = retainedStart(branchEntries, checkpointIndex);
 	const cut = planWithFolds(entries, start, settings.keepRecentTokens, projected?.foldedRanges ?? []);
 	const anchor = entries[cut.firstKeptEntryIndex]?.entry;
 	if (!anchor || cut.firstKeptEntryIndex === start) return undefined;
@@ -287,7 +288,8 @@ export function prepareCompaction(
 		? summaryEntries.slice(historyEnd, cut.firstKeptEntryIndex).flatMap(({ messages }) => messages)
 		: [];
 	if (!messagesToSummarize.length && !turnPrefixMessages.length) return undefined;
-	validateAnchor(entries, anchor.id, start);
+	inspectCompactionRetention(branchEntries, anchor.id);
+	validateTurnAnchor(entries, anchor.id, start);
 
 	const previous = branchEntries[checkpointIndex];
 	const fileOps = createFileOps();

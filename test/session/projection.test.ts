@@ -8,6 +8,7 @@ import {
 	calculateContextTokens,
 	estimateContextTokens,
 	estimateTokens,
+	PendingToolCallsError,
 	type ProjectionReplacement,
 	ProjectionReplacementError,
 	type SessionEntry,
@@ -147,6 +148,88 @@ describe("compaction and structural projection", () => {
 		expect(manager.buildSessionProjection()).toEqual(buildSessionProjection(manager.getEntries()));
 	});
 
+	it("matches duplicate call IDs in issue order, checks tool names, and preserves recorded call identities", async () => {
+		const manager = SessionManager.inMemory();
+		const request = assistant([
+			{ type: "toolCall", id: "reused", name: "read", arguments: {} },
+			{ type: "toolCall", id: "reused", name: "grep", arguments: {} },
+		]);
+		const assistantId = await manager.appendMessage(request);
+		expect(manager.pendingToolCalls().map(({ toolCall }) => toolCall.name)).toEqual(["read", "grep"]);
+		await expect(manager.appendMessage({ ...result("reused"), toolName: "grep" })).rejects.toThrow("does not match");
+		await manager.appendMessage(result("reused"));
+		expect(manager.pendingToolCalls()).toMatchObject([{ assistantEntryId: assistantId, toolCall: { name: "grep" } }]);
+		await expect(manager.appendMessage(result("reused"))).rejects.toThrow("does not match");
+		await manager.appendMessage({ ...result("reused"), toolName: "grep" });
+		expect(manager.pendingToolCalls()).toEqual([]);
+		await expect(manager.appendContextEdit(assistantId, { content: [...request.content].reverse() })).rejects.toThrow(
+			"identity",
+		);
+		await expect(
+			manager.appendContextEdit(assistantId, { content: call("renamed", "reused").content }),
+		).rejects.toThrow("inserts tool call");
+		await manager.appendContextEdit(assistantId, {
+			content: [...request.content, { type: "text", text: "shortened" }],
+		});
+		const nextAssistantId = await manager.appendMessage(call("reused"));
+		expect(manager.pendingToolCalls()).toMatchObject([{ assistantEntryId: nextAssistantId }]);
+		await manager.appendMessage(result("reused"));
+	});
+
+	it("requires explicit interruption results before advancing or summarizing a pending exchange", async () => {
+		const manager = SessionManager.inMemory();
+		const root = await manager.appendMessage(user("root"));
+		const assistantId = await manager.appendMessage(call("open"));
+		const bash = {
+			role: "bashExecution" as const,
+			command: "test",
+			output: "",
+			exitCode: 0,
+			cancelled: false,
+			truncated: false,
+			timestamp: epoch,
+		};
+		for (const append of [
+			() => manager.appendMessage(user("next")),
+			() => manager.appendMessage(bash),
+			() => manager.appendMessage({ ...bash, excludeFromContext: true }),
+			() =>
+				manager.appendMessage({
+					role: "custom",
+					customType: "plugin",
+					display: false,
+					content: "next",
+					timestamp: epoch,
+				}),
+			() => manager.appendCustomMessageEntry("plugin", "next", false),
+			() => manager.appendCompaction("summary", null, 100),
+			() => manager.branchWithSummary(root, "summary"),
+		]) {
+			await expect(append()).rejects.toBeInstanceOf(PendingToolCallsError);
+		}
+		await manager.appendMessage(assistant());
+		expect(manager.pendingToolCalls()).toMatchObject([{ assistantEntryId: assistantId, toolCall: { id: "open" } }]);
+		await manager.appendMessage({ ...result("open"), isError: true, content: [{ type: "text", text: "Interrupted" }] });
+		await manager.appendMessage(user("next"));
+		expect(manager.pendingToolCalls()).toEqual([]);
+		expect(manager.buildSessionProjection().messages.at(-1)).toEqual(user("next"));
+	});
+
+	it("rejects a later checkpoint that moves the retained anchor backward", async () => {
+		const manager = SessionManager.inMemory();
+		const first = await manager.appendMessage(user("discarded"));
+		const retained = await manager.appendMessage(user("kept"));
+		const checkpoint = await manager.appendCompaction("first", retained, 100);
+		await expect(manager.appendCompaction("backward", first, 100)).rejects.toThrow("retained floor");
+		expect(() => buildSessionProjection([...manager.getEntries(), compaction("backward", checkpoint, first)])).toThrow(
+			"retained floor",
+		);
+		const empty = await manager.appendCompaction("none", null, 100);
+		await expect(manager.appendCompaction("backward again", empty, 100)).rejects.toThrow("retained floor");
+		const next = await manager.appendMessage(user("next"));
+		await expect(manager.appendCompaction("valid", next, 100)).resolves.toBeDefined();
+	});
+
 	it("guards compaction and edits against splitting a tool exchange, even with parallel results", async () => {
 		const manager = SessionManager.inMemory();
 		await manager.appendMessage(user("run it"));
@@ -208,6 +291,33 @@ describe("replacement projection", () => {
 		]);
 		expect(buildSessionContext(entries, undefined, undefined, [last, first]).messages).toEqual(projected.messages);
 		expect(JSON.stringify(projected.messages[0])).toBe(JSON.stringify(buildSessionContext(entries).messages[0]));
+	});
+
+	it("keeps system and tool state updates in place inside a replaced range", () => {
+		const update: SystemMessage = {
+			role: "system",
+			content: "New instructions",
+			toolsRemoved: [{ name: "read" }],
+			timestamp: epoch,
+		};
+		const addition: SystemMessage = {
+			role: "system",
+			content: "",
+			toolsAdded: [{ name: "write", description: "Write a file", parameters: {} }],
+			timestamp: epoch,
+		};
+		const history = [
+			message("system", null, system),
+			message("start", "system", assistant()),
+			message("update", "start", update),
+			message("kept", "update", user("keep")),
+			message("addition", "kept", addition),
+			message("end", "addition", assistant()),
+		];
+		const replacement = replace("start", "end");
+		const projected = buildSessionProjection(history, undefined, undefined, [replacement]);
+		expect(projected.messages).toEqual([system, update, user("keep"), addition, replacement.message]);
+		expect(projected.entries.find(({ sourceEntry }) => sourceEntry.id === "update")?.messages).toEqual([update]);
 	});
 
 	it.each([
@@ -301,7 +411,7 @@ describe("incremental projection", () => {
 			expect(JSON.stringify(actual)).toBe(JSON.stringify(rebuilt));
 			expect(JSON.stringify(snapshot)).toBe(previous);
 			expect(manager.buildContextEntries()).toEqual(rebuilt.entries.map((entry) => entry.sourceEntry));
-			expect(manager.buildSessionProjection()).toBe(actual);
+			expect(manager.buildSessionProjection()).not.toBe(actual);
 		}
 	});
 
@@ -310,40 +420,54 @@ describe("incremental projection", () => {
 		const first = await manager.appendMessage(user("before"));
 		const folded = await manager.appendMessage(assistant());
 		const replacements = [replace(folded, folded)];
-		const before = manager.buildSessionProjection(replacements);
-		expect(manager.buildSessionProjection([replace(folded, folded)])).toBe(before);
+		const before = manager.getProjectionView(replacements);
+		const beforeSnapshot = manager.buildSessionProjection(replacements);
+		expect(manager.getProjectionView([replace(folded, folded)])).toBe(before);
 
 		await manager.appendLabelChange(first, "label only");
-		const labeled = manager.buildSessionProjection(replacements);
+		const labeled = manager.getProjectionView(replacements);
 		expect(labeled.messages).toBe(before.messages);
 		expect(labeled.entries[0]).toBe(before.entries[0]);
 		await manager.appendMessage(call("new"));
 		await manager.appendMessage(result("new"));
-		const after = manager.buildSessionProjection(replacements);
+		const after = manager.getProjectionView(replacements);
 		expect(after.entries[0]).toBe(before.entries[0]);
 		expect(after).toEqual(buildSessionProjection(manager.getEntries(), undefined, undefined, replacements));
-		expect(before.messages).toEqual([user("before"), replacements[0]?.message]);
+		expect(beforeSnapshot.messages).toEqual([user("before"), replacements[0]?.message]);
 
 		await manager.appendCustomEntry("changed-overlay");
-		expect(manager.buildSessionProjection(replacements).entries[0]).not.toBe(before.entries[0]);
+		expect(manager.getProjectionView(replacements).entries[0]).not.toBe(before.entries[0]);
 		expect(manager.buildSessionProjection()).toEqual(buildSessionProjection(manager.getEntries()));
 	});
 
-	it("increments the append-only prefix, keeps old snapshots fixed, and exposes stable array operations", async () => {
+	it("reuses the growing request arrays and returns independent mutable, cloneable public arrays", async () => {
 		const manager = SessionManager.inMemory();
 		await manager.appendMessage(user("first"));
 		const first = manager.buildSessionProjection();
+		const requestView = manager.getProjectionView();
 		await manager.appendMessage(call("a"));
 		await manager.appendMessage(result("a"));
 		const current = manager.buildSessionProjection();
 		expect(first.messages).toHaveLength(1);
-		expect(current.entries[0]).toBe(first.entries[0]);
+		expect(current.entries[0]).toEqual(first.entries[0]);
+		expect(manager.getProjectionView()).toBe(requestView);
+		expect(requestView.messages).toHaveLength(3);
+		expect(structuredClone(current)).toEqual(current);
+		const context = manager.buildSessionContext();
+		const contextEntries = manager.buildContextEntries();
+		expect(structuredClone(context)).toEqual(context);
+		expect(structuredClone(contextEntries)).toEqual(contextEntries);
+		context.messages.pop();
+		contextEntries.reverse();
+		current.entries[0]?.messages.pop();
+		expect(manager.buildContextEntries().at(-1)?.type).toBe("message");
+		expect(manager.buildSessionProjection().entries[0]?.messages).toEqual([user("first")]);
 		expect(current.messages.slice(1)).toEqual([call("a"), result("a")]);
 		expect(current.messages.map((message) => message.role)).toEqual(["user", "assistant", "toolResult"]);
 		expect(Object.keys(current.messages)).toEqual(["0", "1", "2"]);
 		expect(Object.getOwnPropertyDescriptor(current.messages, "length")?.value).toBe(3);
-		expect(Reflect.set(current.messages, "0", user("changed"))).toBe(false);
-		expect(current.messages[0]).toEqual(user("first"));
+		expect(Reflect.set(current.messages, "0", user("changed"))).toBe(true);
+		expect(requestView.messages[0]).toEqual(user("first"));
 	});
 });
 

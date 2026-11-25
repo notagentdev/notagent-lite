@@ -1,97 +1,50 @@
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { applySessionSettings, sessionEntryToContextMessages, ToolPairing } from "./projection.ts";
+import { ToolPairing } from "./pairing.ts";
+import { applySessionSettings, sessionEntryToContextMessages } from "./projection.ts";
 import { deepFreeze } from "./tree.ts";
-import type { SessionEntry, SessionProjection } from "./types.ts";
-
-/**
- * Capture a read-only array prefix without copying it. The backing array only grows, so earlier
- * provider requests keep their original length and values while the cache takes incremental appends.
- */
-function arrayPrefix<T>(source: T[]): T[] {
-	const limit = source.length;
-	const indexOf = (key: PropertyKey): number | undefined => {
-		if (typeof key !== "string") return undefined;
-		const index = Number(key);
-		return Number.isInteger(index) && index >= 0 && index < limit && String(index) === key ? index : undefined;
-	};
-	return new Proxy<T[]>([], {
-		get(target, key, receiver) {
-			if (key === "length") return limit;
-			const index = indexOf(key);
-			return index === undefined ? Reflect.get(target, key, receiver) : source[index];
-		},
-		has(target, key) {
-			return indexOf(key) !== undefined || Reflect.has(target, key);
-		},
-		getOwnPropertyDescriptor(target, key) {
-			if (key === "length") return { value: limit, writable: true, enumerable: false, configurable: false };
-			const index = indexOf(key);
-			return index === undefined
-				? Reflect.getOwnPropertyDescriptor(target, key)
-				: { configurable: true, enumerable: true, writable: false, value: source[index] };
-		},
-		ownKeys() {
-			return [...Array.from({ length: limit }, (value, index) => String(index)), "length"];
-		},
-		set: () => false,
-		deleteProperty: () => false,
-		defineProperty: () => false,
-		setPrototypeOf: () => false,
-		preventExtensions: () => false,
-	});
-}
+import type { SessionEntry, SessionProjection, SessionProjectionView } from "./types.ts";
 
 export class ProjectionCache {
 	private readonly projection: SessionProjection;
 	private readonly contextEntries: SessionEntry[];
-	private readonly pairing = new ToolPairing();
-	private snapshot: SessionProjection | undefined;
-	private entrySnapshot: SessionEntry[] | undefined;
-	private messageSnapshot: AgentMessage[] | undefined;
+	private readonly pairing?: ToolPairing;
 
-	constructor(projection: SessionProjection) {
+	constructor(projection: SessionProjection, trackOverlayTools = false) {
 		this.projection = projection;
-		this.contextEntries = projection.entries.map((projected) => {
-			const { sourceEntry, messages } = Object.freeze(projected);
+		this.pairing = trackOverlayTools ? new ToolPairing() : undefined;
+		this.contextEntries = projection.entries.map(({ sourceEntry, messages }) => {
 			deepFreeze(messages);
-			for (const message of messages) this.pairing.accept(message, sourceEntry.id);
+			for (const message of messages) this.pairing?.accept(message, sourceEntry.id);
 			return sourceEntry;
 		});
-	}
-
-	check(entry: SessionEntry): void {
-		for (const message of sessionEntryToContextMessages(entry)) {
-			this.pairing.check(message, entry.id);
-		}
+		projection.model = deepFreeze(projection.model);
 	}
 
 	append(entry: SessionEntry): void {
 		const messages = deepFreeze(sessionEntryToContextMessages(entry));
-		for (const message of messages) this.pairing.accept(message, entry.id);
+		for (const message of messages) this.pairing?.accept(message, entry.id, true);
 		this.contextEntries.push(entry);
-		this.projection.entries.push(Object.freeze({ sourceEntry: entry, messages }));
-		if (messages.length > 0) {
-			this.projection.messages.push(...messages);
-			this.messageSnapshot = undefined;
-		}
+		this.projection.entries.push({ sourceEntry: entry, messages });
+		this.projection.messages.push(...messages);
 		applySessionSettings(this.projection, entry);
-		this.snapshot = undefined;
-		this.entrySnapshot = undefined;
+		this.projection.model = deepFreeze(this.projection.model);
+	}
+
+	getView(): SessionProjectionView {
+		return this.projection;
 	}
 
 	getProjection(): SessionProjection {
-		this.messageSnapshot ??= arrayPrefix(this.projection.messages);
-		this.snapshot ??= Object.freeze({
+		return {
 			...this.projection,
-			entries: arrayPrefix(this.projection.entries),
-			messages: this.messageSnapshot,
-			model: deepFreeze(this.projection.model),
-		});
-		return this.snapshot;
+			entries: this.projection.entries.map(({ sourceEntry, messages }) => ({
+				sourceEntry,
+				messages: messages.slice(),
+			})),
+			messages: this.projection.messages.slice(),
+		};
 	}
 
 	getContextEntries(): SessionEntry[] {
-		this.entrySnapshot ??= arrayPrefix(this.contextEntries);
-		return this.entrySnapshot;
+		return this.contextEntries.slice();
 	}
 }

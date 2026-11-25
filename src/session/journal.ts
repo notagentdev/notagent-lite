@@ -1,12 +1,36 @@
 import { constants } from "node:fs";
-import { open, readFile, truncate } from "node:fs/promises";
-import { decodeSession, encodeEntries, type OpenSessionFile, publishSession, validateEntry } from "./migrate.ts";
-import { projectBranch, SessionProjectionError } from "./projection.ts";
+import { open, readFile, stat, truncate } from "node:fs/promises";
+import { SessionProjectionError } from "./errors.ts";
+import {
+	decodeSession,
+	encodeEntries,
+	normalizeTimestamp,
+	type OpenSessionFile,
+	publishSession,
+	validateEntry,
+} from "./migrate.ts";
+import type { BranchChange } from "./pairing.ts";
+import { checkBranchSummarySource, validateBranch } from "./structure.ts";
+import { readJournalBytes } from "./torn-tail.ts";
 import { deepFreeze, isConversationEntry, type SessionTree } from "./tree.ts";
-import type { SessionEntry } from "./types.ts";
+import type { PendingToolCall, SessionEntry, SessionTailRecovery } from "./types.ts";
+import { acquireWriter, canonicalJournalPath, hasCode } from "./writer-lock.ts";
+
+type Writer = Awaited<ReturnType<typeof acquireWriter>>;
 
 export function isMissing(error: unknown): boolean {
-	return error instanceof Error && "code" in error && error.code === "ENOENT";
+	return hasCode(error, "ENOENT");
+}
+
+/** Read a stable prefix for previews without taking ownership or repairing the source file. */
+export async function readSession(path: string, signal?: AbortSignal): Promise<SessionTree | undefined> {
+	try {
+		const bytes = await readFile(path, { signal });
+		return bytes.length ? decodeSession(readJournalBytes(bytes).content).tree : undefined;
+	} catch (error) {
+		if (isMissing(error)) return undefined;
+		throw error;
+	}
 }
 
 export class SessionJournal {
@@ -18,12 +42,16 @@ export class SessionJournal {
 	private size: number | undefined;
 	private separator: string;
 
-	constructor(tree: SessionTree, path?: string, openFile: OpenSessionFile = open, size?: number, separator = "") {
+	private writer?: Writer;
+	private closing?: Promise<void>;
+	private validation?: { leaf: string | null; branch: ReturnType<typeof validateBranch> };
+	private tailRecovery?: SessionTailRecovery;
+
+	constructor(tree: SessionTree, path?: string, openFile: OpenSessionFile = open) {
 		this.tree = tree;
 		this.path = path;
 		this.openFile = openFile;
-		this.size = size;
-		this.separator = separator;
+		this.separator = "";
 	}
 
 	static async open(
@@ -31,35 +59,113 @@ export class SessionJournal {
 		openFile: OpenSessionFile = open,
 		initializeEmpty?: () => SessionTree,
 	): Promise<SessionJournal | undefined> {
-		let bytes: Buffer;
 		try {
-			bytes = await readFile(path);
+			await stat(path);
 		} catch (error) {
 			if (isMissing(error)) return undefined;
 			throw error;
 		}
-		if (bytes.length === 0) {
-			if (!initializeEmpty) return undefined;
-			const tree = initializeEmpty();
-			const initial = encodeEntries([tree.header]);
-			await publishSession(path, initial, true, openFile);
-			return new SessionJournal(tree, path, openFile, Buffer.byteLength(initial));
-		}
-
-		const content = bytes.toString("utf8");
-		const { tree, migrated } = decodeSession(content);
-		if (migrated) {
-			try {
-				projectBranch(tree.getBranch());
-			} catch (error) {
-				if (error instanceof SessionProjectionError) throw tree.formatError(error.entryId, error.message, error);
-				throw error;
+		const writer = await acquireWriter(path);
+		try {
+			const bytes = await readFile(writer.target);
+			if (bytes.length === 0 && !initializeEmpty) {
+				await writer.release();
+				return undefined;
 			}
-			const upgraded = encodeEntries([tree.header, ...tree.getEntries()]);
-			await publishSession(path, upgraded, true, openFile);
-			return new SessionJournal(tree, path, openFile, Buffer.byteLength(upgraded));
+			const { content, keptBytes, line } = readJournalBytes(bytes);
+			const decoded =
+				initializeEmpty && bytes.length === 0 ? { tree: initializeEmpty(), migrated: true } : decodeSession(content);
+			const journal = new SessionJournal(decoded.tree, path, openFile);
+			if (decoded.migrated) {
+				const upgraded = encodeEntries([decoded.tree.header, ...decoded.tree.getEntries()]);
+				await publishSession(writer.target, upgraded, true, writer.assertHeld, openFile);
+				journal.size = Buffer.byteLength(upgraded);
+			} else {
+				if (line !== undefined) {
+					await writer.assertHeld();
+					await truncate(writer.target, keptBytes);
+				}
+				journal.size = keptBytes;
+				journal.separator = content.endsWith("\n") ? "" : "\n";
+			}
+			if (line !== undefined) journal.tailRecovery = { bytesRemoved: bytes.length - keptBytes, line };
+			journal.writer = writer;
+			return journal;
+		} catch (error) {
+			return releaseAfterError(writer, error);
 		}
-		return new SessionJournal(tree, path, openFile, bytes.length, content.endsWith("\n") ? "" : "\n");
+	}
+
+	get recovery(): SessionTailRecovery | undefined {
+		return this.tailRecovery && { ...this.tailRecovery };
+	}
+
+	async ownsPath(path: string): Promise<boolean> {
+		if (this.path === path) return true;
+		if (!this.writer) return false;
+		try {
+			return this.writer.target === (await canonicalJournalPath(path));
+		} catch (error) {
+			if (isMissing(error)) return false;
+			throw error;
+		}
+	}
+
+	close(): Promise<void> {
+		this.closing ??= this.enqueue(async () => {
+			await this.writer?.release();
+			this.writer = undefined;
+		});
+		return this.closing;
+	}
+
+	private requireOpen(): void {
+		if (this.closing) throw new Error("Session journal is closed");
+	}
+
+	private branchValidation() {
+		const leaf = this.tree.leafId;
+		if (!this.validation || this.validation.leaf !== leaf) {
+			this.validation = { leaf, branch: validateBranch(this.tree.getBranch()) };
+		}
+		return this.validation.branch;
+	}
+
+	pendingToolCalls(): readonly PendingToolCall[] {
+		return this.branchValidation().pending();
+	}
+
+	private validateBatch(entries: readonly SessionEntry[], changes: BranchChange[]) {
+		const staged = new Map<string, SessionEntry>();
+		let parentId = this.tree.leafId;
+		let branch = this.branchValidation();
+		const pathTo = (id: string | null): SessionEntry[] => {
+			const suffix: SessionEntry[] = [];
+			while (id !== null) {
+				const stagedEntry = staged.get(id);
+				if (!stagedEntry) break;
+				suffix.push(stagedEntry);
+				id = stagedEntry.parentId;
+			}
+			return [...this.tree.getBranch(id), ...suffix.reverse()];
+		};
+		for (const entry of entries) {
+			if (entry.type === "label" && !staged.has(entry.targetId) && !this.tree.getEntry(entry.targetId)) {
+				throw new SessionProjectionError(entry.id, `invalid label target ${entry.targetId}`);
+			}
+			if (entry.type === "branch_summary") {
+				if (staged.has(entry.fromId) || this.tree.getEntry(entry.fromId)) {
+					checkBranchSummarySource(entry, entry.fromId === parentId ? branch : validateBranch(pathTo(entry.fromId)));
+				} else if (entry.fromId !== "root") {
+					throw new SessionProjectionError(entry.id, `invalid branch summary source ${entry.fromId}`);
+				}
+			}
+			if (entry.parentId !== parentId) branch = validateBranch(pathTo(entry.parentId));
+			changes.push(branch.enter(entry, true));
+			staged.set(entry.id, entry);
+			parentId = entry.id;
+		}
+		return { leaf: parentId, branch };
 	}
 
 	get hasFile(): boolean {
@@ -75,26 +181,41 @@ export class SessionJournal {
 		return next;
 	}
 
-	append(
+	/**
+	 * Capture the supplied payload immediately. A steady-state append resolves once its bytes have
+	 * been handed to the operating system. It does not call fsync. First publication syncs its temporary file.
+	 */
+	async append(
 		entries: readonly SessionEntry[],
 		validate?: (entries: readonly SessionEntry[]) => void,
 		signal?: AbortSignal,
 	): Promise<SessionEntry[]> {
-		const staged = entries.slice();
+		this.requireOpen();
+		const lines = entries.map((entry) =>
+			JSON.stringify({ ...entry, timestamp: normalizeTimestamp(entry.timestamp) ?? entry.timestamp }),
+		);
 		return this.enqueue(async () => {
 			if (this.failure) throw this.failure.error;
-			if (staged.length === 0) return [];
+			if (lines.length === 0) return [];
 
-			const lines = staged.map((entry) => JSON.stringify(entry));
 			const committed = lines.map((line, index) => {
 				const value: unknown = JSON.parse(line);
 				validateEntry(value, this.tree.count + index + 2);
 				return deepFreeze(value);
 			});
 			this.tree.validate(committed);
-			validate?.(committed);
+			const changes: BranchChange[] = [];
+			let staged: ReturnType<SessionJournal["validateBatch"]>;
+			try {
+				staged = this.validateBatch(committed, changes);
+				validate?.(committed);
+			} finally {
+				for (const change of changes.toReversed()) change.undo();
+			}
 			await this.write(committed, `${lines.join("\n")}\n`, signal);
 			if (!this.hasFile) signal?.throwIfAborted();
+			for (const change of changes) change.redo();
+			this.validation = staged;
 			this.tree.commit(committed);
 			return committed;
 		});
@@ -115,20 +236,24 @@ export class SessionJournal {
 			return;
 		}
 
+		const writer = this.writer;
+		if (!writer) throw new Error(`No writer lock for session: ${path}`);
 		const size = this.size;
 		const bytes = this.separator + content;
 		let writeStarted = false;
 		try {
-			const file = await this.openFile(path, constants.O_WRONLY | constants.O_APPEND);
+			const file = await this.openFile(writer.target, constants.O_WRONLY | constants.O_APPEND);
 			try {
-				// A staged runtime may have loaded before the current owner finished writing.
+				// Detect changes from writers that do not follow the journal lock protocol.
 				if ((await file.stat()).size !== size) throw new Error(`Session changed on disk: ${path}`);
+				await writer.assertHeld();
 				signal?.throwIfAborted();
 				writeStarted = true;
 				await file.writeFile(bytes, "utf8");
 			} finally {
 				await file.close();
 			}
+			await writer.assertHeld();
 		} catch (error) {
 			if (!writeStarted) {
 				if (!signal?.aborted || error !== signal.reason) this.failure = { error };
@@ -136,7 +261,8 @@ export class SessionJournal {
 			}
 			this.failure = { error, rollbackSize: size };
 			try {
-				await truncate(path, size);
+				await writer.assertHeld();
+				await truncate(writer.target, size);
 				this.failure = { error };
 			} catch (rollbackError) {
 				const combined = new AggregateError([error, rollbackError], `Could not roll back session append: ${path}`);
@@ -150,16 +276,21 @@ export class SessionJournal {
 	}
 
 	private async createFile(path: string, content: string, signal?: AbortSignal): Promise<void> {
+		let writer: Writer | undefined;
 		try {
-			await publishSession(path, content, false, this.openFile, signal);
+			writer = await acquireWriter(path);
+			await publishSession(writer.target, content, false, writer.assertHeld, this.openFile, signal);
+			this.writer = writer;
 			this.size = Buffer.byteLength(content);
 		} catch (error) {
 			if (!signal?.aborted || error !== signal.reason) this.failure = { error };
+			if (writer) await releaseAfterError(writer, error);
 			throw error;
 		}
 	}
 
 	async flushCopy(force = false): Promise<void> {
+		this.requireOpen();
 		await this.enqueue(async () => {
 			if (this.failure) throw this.failure.error;
 			if (this.path && !this.hasFile && (force || this.tree.hasConversation)) {
@@ -169,11 +300,24 @@ export class SessionJournal {
 	}
 
 	/** Appends queued before recovery still reject. A failed rollback is retried before unblocking. */
-	recover(): Promise<void> {
+	async recover(): Promise<void> {
+		this.requireOpen();
 		return this.enqueue(async () => {
 			const size = this.failure?.rollbackSize;
-			if (size !== undefined && this.path) await truncate(this.path, size);
+			if (size !== undefined && this.writer) {
+				await this.writer.assertHeld();
+				await truncate(this.writer.target, size);
+			}
 			this.failure = undefined;
 		});
 	}
+}
+
+async function releaseAfterError(writer: Writer, error: unknown): Promise<never> {
+	try {
+		await writer.release();
+	} catch (releaseError) {
+		throw new AggregateError([error, releaseError], `Could not release session writer lock: ${writer.target}`);
+	}
+	throw error;
 }

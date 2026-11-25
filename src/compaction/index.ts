@@ -35,4 +35,6 @@ export type {
 	CutPointResult,
 	FileOperations,
 	GenerateBranchSummaryOptions,
+	SummaryCancellationOptions,
 } from "./types.ts";
+export { BranchSummaryBudgetError } from "./types.ts";

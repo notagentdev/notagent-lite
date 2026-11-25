@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { projectContextEntry } from "../session/index.ts";
+import { projectContextEntry, validateSummarySuffix } from "../session/index.ts";
 import type { ContextEditEntry, ReadonlySessionManager, SessionEntry } from "../session/types.ts";
 import {
 	carryFileOps,
@@ -19,11 +19,12 @@ import {
 	summaryRequestTokens,
 	withAdditionalFocus,
 } from "./summarize.ts";
-import type {
-	BranchPreparation,
-	BranchSummaryResult,
-	CollectEntriesResult,
-	GenerateBranchSummaryOptions,
+import {
+	type BranchPreparation,
+	BranchSummaryBudgetError,
+	type BranchSummaryResult,
+	type CollectEntriesResult,
+	type GenerateBranchSummaryOptions,
 } from "./types.ts";
 
 export function collectEntriesForBranchSummary(
@@ -103,6 +104,7 @@ export async function generateBranchSummary(
 	projectedMessages?: readonly AgentMessage[],
 ): Promise<BranchSummaryResult & SummaryAttempts> {
 	if (options.signal.aborted) return { aborted: true, attempts: [] };
+	validateSummarySuffix(entries);
 
 	const instructions =
 		options.replaceInstructions && options.customInstructions
@@ -112,7 +114,11 @@ export async function generateBranchSummary(
 	const reserve = Math.max(options.reserveTokens ?? DEFAULT_COMPACTION_SETTINGS.reserveTokens, 1);
 	const budget = options.model.contextWindow - reserve - summaryRequestTokens(prompt(""));
 	const { conversation, fileOps } = withBranchEvidence(entries, budget, projectedMessages);
-	if (!conversation) return { summary: "No content to summarize", attempts: [] };
+	if (!conversation) {
+		if (entries.length === 0 && !projectedMessages?.length) return { summary: "No content to summarize", attempts: [] };
+		const budgetError = new BranchSummaryBudgetError(budget);
+		return { error: budgetError.message, budgetError, attempts: [] };
+	}
 
 	try {
 		const result = await requestSummary(prompt(conversation), options);

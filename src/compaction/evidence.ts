@@ -133,18 +133,23 @@ export function serializeHistory(messages: readonly AgentMessage[]): string {
 
 /** Boundaries crossed by a tool call and its result, even when other messages intervene. */
 export function crossedToolBoundaries(groups: readonly (readonly AgentMessage[])[]): boolean[] {
-	const calls = new Map<string, number>();
+	const calls = new Map<string, { positions: number[]; next: number }>();
 	const changes = new Int32Array(groups.length + 1);
 	for (const [index, messages] of groups.entries()) {
 		for (const message of messages) {
-			if (message.role === "assistant") {
+			if (message.role === "assistant" && message.stopReason !== "aborted" && message.stopReason !== "error") {
 				for (const block of message.content) {
-					if (block.type === "toolCall") calls.set(block.id, index);
+					if (block.type !== "toolCall") continue;
+					const queue = calls.get(block.id);
+					if (queue) queue.positions.push(index);
+					else calls.set(block.id, { positions: [index], next: 0 });
 				}
 			} else if (message.role === "toolResult") {
-				const call = calls.get(message.toolCallId);
-				if (call === undefined) continue;
-				calls.delete(message.toolCallId);
+				const queue = calls.get(message.toolCallId);
+				const call = queue?.positions[queue.next];
+				if (!queue || call === undefined) continue;
+				queue.next++;
+				if (queue.next === queue.positions.length) calls.delete(message.toolCallId);
 				if (call === index) continue;
 				changes[call + 1] = (changes[call + 1] ?? 0) + 1;
 				changes[index + 1] = (changes[index + 1] ?? 0) - 1;

@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { SessionProjectionError } from "./errors.ts";
+import { validateSessionStructure } from "./structure.ts";
 import type { SessionEntry, SessionHeader, SessionTreeNode } from "./types.ts";
 
 export class SessionFormatError extends Error {
@@ -43,6 +45,12 @@ export class SessionTree {
 		this.header = deepFreeze(header);
 		this.validate(entries);
 		this.commit(entries);
+		try {
+			validateSessionStructure(this.getTree(), entries);
+		} catch (error) {
+			if (error instanceof SessionProjectionError) throw this.formatError(error.entryId, error.message, error);
+			throw error;
+		}
 	}
 
 	get leafId(): string | null {
@@ -156,6 +164,7 @@ export class SessionTree {
 		const branch = this.getBranch(id);
 		if (branch.length === 0) throw new Error(`Entry ${id} not found`);
 		const entries: SessionEntry[] = [];
+		const keptIds = new Set(branch.filter((entry) => entry.type !== "label").map((entry) => entry.id));
 		const anchorRedirects = new Map<string, string>();
 		let pendingLabels: string[] = [];
 		let parentId: string | null = null;
@@ -173,7 +182,9 @@ export class SessionTree {
 							parentId,
 							firstKeptEntryId: anchorRedirects.get(entry.firstKeptEntryId) ?? entry.firstKeptEntryId,
 						}
-					: { ...entry, parentId };
+					: entry.type === "branch_summary" && !keptIds.has(entry.fromId)
+						? { ...entry, parentId, fromId: "root" }
+						: { ...entry, parentId };
 			entries.push(copy);
 			parentId = entry.id;
 		}

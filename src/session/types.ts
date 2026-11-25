@@ -1,4 +1,4 @@
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { AgentMessage, AgentToolCall } from "@earendil-works/pi-agent-core";
 import type {
 	AssistantMessage,
 	ImageContent,
@@ -28,6 +28,7 @@ export interface SessionEntryBase {
 	type: string;
 	id: string;
 	parentId: string | null;
+	/** ISO date-time. On load, timestamps without a timezone are interpreted as UTC. */
 	timestamp: string;
 }
 
@@ -183,6 +184,24 @@ export interface ProjectedSessionEntry {
 	messages: AgentMessage[];
 }
 
+export interface PendingToolCall {
+	assistantEntryId: string;
+	toolCall: AgentToolCall;
+}
+
+export interface SessionTailRecovery {
+	bytesRemoved: number;
+	line: number;
+}
+
+/** Live internal request view. Consume it before mutating the session again. */
+export interface SessionProjectionView {
+	readonly entries: readonly ProjectedSessionEntry[];
+	readonly messages: readonly AgentMessage[];
+	readonly thinkingLevel: string;
+	readonly model: Readonly<NonNullable<SessionProjection["model"]>> | null;
+}
+
 export interface SessionProjection {
 	entries: ProjectedSessionEntry[];
 	messages: AgentMessage[];
@@ -247,7 +266,8 @@ export type SessionListProgress = (
  * Branching moves the leaf to an earlier entry, allowing new branches without
  * modifying history.
  *
- * Persistent writes resolve after the bytes have been written to the session file.
+ * Persistent appends resolve once the bytes have been handed to the operating system.
+ * Steady-state appends do not call fsync. First publication and migration sync their temporary file.
  * A new session buffers entries in memory until its first user or assistant message,
  * which writes the header and buffered entries together. In-memory sessions resolve
  * when the entry is committed to the in-memory journal.
@@ -263,7 +283,15 @@ export interface SessionManager {
 	 */
 	setSessionFile(sessionFile: string): Promise<void>;
 
-	newSession(options?: NewSessionOptions): string | undefined;
+	newSession(options?: NewSessionOptions): Promise<string | undefined>;
+
+	/** Settle queued operations and release the journal writer lock. */
+	close(): Promise<void>;
+
+	/** Recovery performed when opening the active journal, if any. */
+	getTailRecovery(): SessionTailRecovery | undefined;
+
+	pendingToolCalls(): readonly PendingToolCall[];
 
 	isPersisted(): boolean;
 
@@ -277,24 +305,24 @@ export interface SessionManager {
 
 	getSessionFile(): string | undefined;
 
-	/** Append a message as child of current leaf, then advance leaf. Resolves to the entry ID.
-	 * Does not allow writing CompactionSummaryMessage and BranchSummaryMessage directly.
-	 * Reason: we want these to be top-level entries in the session, not message session entries,
-	 * so it is easier to find them.
-	 * These need to be appended via appendCompaction() and appendBranchSummary() methods.
+	/**
+	 * Append a message as a child of the current leaf and resolve to its ID.
+	 * Persistent steady-state appends resolve once the bytes have been handed to the operating system,
+	 * without fsync. First publication syncs its temporary file.
+	 * Use appendCompaction() and branchWithSummary() to write top-level summary entries.
 	 */
 	appendMessage(message: Message | CustomMessage | BashExecutionMessage): Promise<string>;
 
-	/** Append a thinking level change as child of current leaf, then advance leaf. Resolves to the entry ID. */
+	/** Append a thinking level change and resolve to its ID. See appendMessage() for write timing. */
 	appendThinkingLevelChange(thinkingLevel: string): Promise<string>;
 
-	/** Append a model change as child of current leaf, then advance leaf. Resolves to the entry ID. */
+	/** Append a model change and resolve to its ID. See appendMessage() for write timing. */
 	appendModelChange(provider: string, modelId: string): Promise<string>;
 
-	/** Append model-attributed usage that does not participate in LLM context. Resolves to the appended entry. */
+	/** Append model-attributed usage and resolve to the entry. See appendMessage() for write timing. */
 	appendUsage(kind: string, provider: string, model: string, usage: Usage, note?: string): Promise<UsageEntry>;
 
-	/** Append a compaction summary as child of current leaf, then advance leaf. Resolves to the entry ID. */
+	/** Append a compaction summary and resolve to its ID. See appendMessage() for write timing. */
 	appendCompaction<T = unknown>(
 		summary: string,
 		firstKeptEntryId: string | null,
@@ -304,10 +332,10 @@ export interface SessionManager {
 		usage?: Usage,
 	): Promise<string>;
 
-	/** Append a custom entry (for extensions) as child of current leaf, then advance leaf. Resolves to the entry ID. */
+	/** Append a custom entry and resolve to its ID. See appendMessage() for write timing. */
 	appendCustomEntry(customType: string, data?: unknown): Promise<string>;
 
-	/** Append a session info entry (e.g., display name). Resolves to the entry ID. */
+	/** Append session metadata and resolve to its ID. See appendMessage() for write timing. */
 	appendSessionInfo(name: string): Promise<string>;
 
 	/** Get the current session name from the latest session_info entry, if any. */
@@ -319,7 +347,7 @@ export interface SessionManager {
 	 * @param content Message content (string or TextContent/ImageContent array)
 	 * @param display Whether to show in TUI (true = styled display, false = hidden)
 	 * @param details Optional extension-specific metadata (not sent to LLM)
-	 * @returns Promise that resolves to the entry ID
+	 * @returns Promise that resolves to the entry ID, with the write timing of appendMessage().
 	 */
 	appendCustomMessageEntry<T = unknown>(
 		customType: string,
@@ -328,7 +356,7 @@ export interface SessionManager {
 		details?: T,
 	): Promise<string>;
 
-	/** Append a branch-local edit to an earlier model-visible entry. */
+	/** Append a branch-local context edit. See appendMessage() for write timing. */
 	appendContextEdit(targetId: string, replacement: ContextEditEntry["replacement"]): Promise<string>;
 
 	getLeafId(): string | null;
@@ -350,7 +378,7 @@ export interface SessionManager {
 	/**
 	 * Set or clear a label on an entry.
 	 * Labels are user-defined markers for bookmarking/navigation.
-	 * Pass undefined or empty string to clear the label.
+	 * Pass undefined or empty string to clear the label. See appendMessage() for write timing.
 	 */
 	appendLabelChange(targetId: string, label: string | undefined): Promise<string>;
 
@@ -434,6 +462,9 @@ export interface SessionManager {
 	 * alone defers file creation. In-memory sessions resolve to undefined.
 	 */
 	createBranchedSession(leafId: string): Promise<string | undefined>;
+
+	/** Extract one branch into a separate manager while keeping this session open. */
+	forkBranch(leafId: string): Promise<SessionManager>;
 }
 
 export interface SessionManagerStatic {
@@ -452,6 +483,12 @@ export interface SessionManagerStatic {
 	 * @param cwdOverride Optional cwd override instead of the session header cwd.
 	 */
 	open(path: string, sessionDir?: string, cwdOverride?: string): Promise<SessionManager>;
+
+	/** Read a journal without obtaining writer ownership or altering its bytes. */
+	preview(path: string): Promise<FileEntry[] | undefined>;
+
+	/** Extract and publish one branch without obtaining writer ownership of its source. */
+	forkBranchFrom(sourcePath: string, leafId: string, targetCwd: string, sessionDir?: string): Promise<SessionManager>;
 
 	/**
 	 * Continue the most recent session, or create new if none.

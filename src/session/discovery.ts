@@ -1,8 +1,8 @@
-import { open, readdir, readFile, stat } from "node:fs/promises";
+import { open, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { isMissing } from "./journal.ts";
-import { decodeSession, parseSessionHeader } from "./migrate.ts";
+import { isMissing, readSession } from "./journal.ts";
+import { parseSessionHeader } from "./migrate.ts";
 import { SessionFormatError } from "./tree.ts";
 import type { SessionHeader, SessionInfo, SessionListProgress } from "./types.ts";
 
@@ -25,7 +25,7 @@ export function pathsEqual(first: string, second: string): boolean {
 }
 
 function matchesCwd(header: Pick<SessionHeader, "cwd">, cwd?: string): boolean {
-	return !cwd || !header.cwd || pathsEqual(header.cwd, cwd);
+	return cwd === undefined || (Boolean(header.cwd) && pathsEqual(header.cwd, cwd));
 }
 
 async function sessionFiles(directory: string): Promise<string[]> {
@@ -63,7 +63,7 @@ async function readHeader(path: string): Promise<SessionHeader | undefined> {
 	}
 }
 
-export async function findMostRecentSession(sessionDir: string, cwd?: string): Promise<string | null> {
+export async function findMostRecentSession(sessionDir: string, cwd: string): Promise<string | null> {
 	const files = await sessionFiles(sessionDir);
 	const candidates: { path: string; modified: number }[] = [];
 	for (const path of files) {
@@ -81,7 +81,7 @@ export async function findMostRecentSession(sessionDir: string, cwd?: string): P
 	return null;
 }
 
-export async function findSessionById(sessionDir: string, id: string, cwd?: string): Promise<string | undefined> {
+export async function findSessionById(sessionDir: string, id: string, cwd: string): Promise<string | undefined> {
 	for (const path of await sessionFiles(sessionDir)) {
 		const header = await readHeader(path);
 		if (header?.id === id && matchesCwd(header, cwd)) return path;
@@ -90,11 +90,13 @@ export async function findSessionById(sessionDir: string, id: string, cwd?: stri
 
 async function describeSession(path: string, cwd?: string, signal?: AbortSignal): Promise<SessionInfo | undefined> {
 	try {
-		const file = await readFile(path, { encoding: "utf8", signal });
-		const newline = file.indexOf("\n");
-		const header = parseSessionHeader(newline < 0 ? file : file.slice(0, newline));
-		if (!matchesCwd(header, cwd)) return undefined;
-		const { tree } = decodeSession(file);
+		if (cwd !== undefined) {
+			const candidate = await readHeader(path);
+			if (!candidate || !matchesCwd(candidate, cwd)) return undefined;
+		}
+		const tree = await readSession(path, signal);
+		if (!tree || !matchesCwd(tree.header, cwd)) return undefined;
+		const { header } = tree;
 		let messageCount = 0;
 		let firstMessage: string | undefined;
 		let activity = 0;
