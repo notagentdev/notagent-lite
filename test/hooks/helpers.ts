@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach } from "vitest";
 import type { HookDeclaration, HookEvent } from "../../src/hooks/index.ts";
 import { spawnOwned } from "../../src/process/index.ts";
-import type { ShellBackend } from "../../src/tools/shell/index.ts";
+import type { ShellBackend } from "../../src/tools/index.ts";
 
 export function workspace() {
 	let directory: string;

@@ -1,4 +1,4 @@
-import type { ShellBackend } from "../tools/shell/index.ts";
+import type { ShellBackend } from "../tools/index.ts";
 import { matcherNames } from "./load.ts";
 import { type HookIdentity, hookStdin } from "./payload.ts";
 import { HookRunner, type HookRunResult } from "./runner.ts";
@@ -7,6 +7,7 @@ import type { HookDeclaration, HookDispatchResult, HookEvent, HookInvocation, Ho
 export interface HookDispatcherOptions extends HookIdentity {
 	/** Load these declarations using the same workspace cwd as this dispatcher. */
 	hooks: readonly HookDeclaration[];
+	/** Workspace shell backend configured without a command prefix. */
 	backend: ShellBackend;
 }
 
@@ -46,14 +47,23 @@ function readVerdict(hook: HookDeclaration, run: HookRunResult): Verdict {
 	return { decision: output.decision, reason: output.reason };
 }
 
-function reportRun(hook: HookDeclaration, run: HookRunResult, blocking: boolean, diagnostics: HookRunDiagnostic[]) {
+function reportRun(
+	hook: HookDeclaration,
+	run: HookRunResult,
+	blocking: boolean,
+	cancelled: boolean,
+	diagnostics: HookRunDiagnostic[],
+) {
 	const { event, source, command } = hook;
 	const { outcome, output } = run;
 	function warn(kind: HookRunDiagnostic["kind"], message: string) {
 		diagnostics.push({ kind, level: "warning", event, source, command, message });
 	}
 
-	if (run.pipeCleanup) warn("pipe-cleanup", `${event} hook required output pipe cleanup (${command})`);
+	if (outcome.kind !== "spawn-error" && outcome.terminationError) {
+		warn("pipe-cleanup", `${event} hook cleanup failed: ${outcome.terminationError.message} (${command})`);
+	} else if (run.pipeCleanup) warn("pipe-cleanup", `${event} hook required output pipe cleanup (${command})`);
+	if (cancelled) return;
 	if (output.kind === "invalid") {
 		warn("fault", `${event} hook produced ${output.error} (${command})`);
 	} else if (outcome.kind !== "exited" || (outcome.code !== 0 && !(blocking && outcome.code === 2))) {
@@ -90,6 +100,7 @@ export class HookDispatcher {
 		this.#runner = new HookRunner(backend);
 	}
 
+	/** Pass the run signal for run-scoped events and a session lifetime for session events. */
 	dispatch<E extends HookEvent>(
 		invocation: HookInvocation<E> & { event: E },
 		signal?: AbortSignal,
@@ -107,8 +118,9 @@ export class HookDispatcher {
 
 		for (const [index, hook] of hooks.entries()) {
 			const run = await this.#runner.run(hook, this.#identity.cwd, stdin, signal);
-			if (signal?.aborted || run.outcome.kind === "aborted") return { status: "cancelled", diagnostics };
-			reportRun(hook, run, blocking, diagnostics);
+			const cancelled = signal?.aborted || run.outcome.kind === "aborted";
+			reportRun(hook, run, blocking, cancelled, diagnostics);
+			if (cancelled) return { status: "cancelled", diagnostics };
 			if (!blocking) continue;
 
 			const next = readVerdict(hook, run);

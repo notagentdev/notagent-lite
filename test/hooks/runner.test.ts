@@ -5,7 +5,7 @@ import { setTimeout } from "node:timers/promises";
 import { expect, test } from "vitest";
 import { HookDispatcher, HookRunner } from "../../src/hooks/index.ts";
 import { execFileCaptured, type OwnedProcess, spawnOwned } from "../../src/process/index.ts";
-import { resolveShellBackend } from "../../src/tools/shell/index.ts";
+import { resolveShellBackend } from "../../src/tools/index.ts";
 import { backend, command, declaration, emit, workspace } from "./helpers.ts";
 
 const cwd = workspace();
@@ -295,4 +295,26 @@ test.skipIf(process.platform === "win32")(
 		}
 	},
 	6_000,
+);
+
+test.skipIf(process.platform === "win32")(
+	"A session shell prefix does not alter a hook’s structured verdict",
+	async () => {
+		const prefixed = await resolveShellBackend({ shell: "bash", shellCommandPrefix: "printf 'session banner\\n'" });
+		const unprefixed = await resolveShellBackend({ shell: "bash", shellPath: prefixed.executable });
+		const hook = declaration(
+			"UserPromptSubmit",
+			emit(JSON.stringify({ hook_output: { decision: "deny", reason: "guard" } })),
+		);
+		const sessionOutput = await new HookRunner(prefixed).run(hook, cwd(), "{}\n");
+		expect(sessionOutput.stdout.text).toMatch(/^session banner\n/);
+
+		const dispatch = new HookDispatcher({ cwd: cwd(), backend: unprefixed, hooks: [hook] });
+		expect(await dispatch.dispatch(prompt)).toEqual({
+			status: "completed",
+			decision: "deny",
+			reason: "guard",
+			diagnostics: [],
+		});
+	},
 );

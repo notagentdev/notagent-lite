@@ -42,15 +42,19 @@ function call(name: string, id = name, args = { count: 1 }) {
 
 function expectBalancedTurns(events: AgentEvent[]): void {
 	let open = false;
+	let messageOpen = false;
 	for (const { type } of events) {
 		if (type === "turn_start") {
 			expect(open, "a turn cannot start while another is open").toBe(false);
 			open = true;
 		} else if (type === "turn_end") {
+			expect(messageOpen, "a message must end before its turn").toBe(false);
 			expect(open, "a turn must start before it ends").toBe(true);
 			open = false;
 		} else if (type === "message_start" || type === "message_update" || type === "message_end") {
 			expect(open, "messages must be announced inside a turn").toBe(true);
+			expect(messageOpen).toBe(type !== "message_start");
+			messageOpen = type !== "message_end";
 		} else if (type === "agent_end") {
 			expect(open, "a turn must end before the run settles").toBe(false);
 		}
@@ -165,6 +169,54 @@ describe("runLoop", () => {
 			error: new Error("Provider stream closed without a final message"),
 		});
 		expect(events.at(-1)?.type).toBe("agent_end");
+	});
+
+	it("A provider failure after message_start closes the started message exactly once", async () => {
+		const { run, host, events } = setup([]);
+		const stream = createAssistantMessageEventStream();
+		const latest = fauxAssistantMessage("latest text", { stopReason: "pending" });
+		stream.push({ type: "start", partial: fauxAssistantMessage("first text", { stopReason: "pending" }) });
+		stream.push({ type: "text_delta", contentIndex: 0, delta: "latest text", partial: latest });
+		stream.end();
+		host.stream.mockReturnValueOnce(stream);
+
+		const outcome = await run();
+		expect(outcome).toMatchObject({
+			status: "error",
+			message: {
+				content: latest.content,
+				stopReason: "error",
+				errorMessage: "Provider stream closed without a final message",
+			},
+		});
+		expect(host.commit).toHaveBeenCalledWith(outcome.messages[0]);
+		expect(outcome.messages).toHaveLength(1);
+		expect(events.map(({ type }) => type)).toEqual([
+			"agent_start",
+			"turn_start",
+			"message_start",
+			"message_update",
+			"message_end",
+			"turn_end",
+			"agent_end",
+		]);
+		expect(events.find(({ type }) => type === "message_end")).toMatchObject({ message: outcome.messages[0] });
+	});
+
+	it("Closes a started assistant when the journal commit fails", async () => {
+		const { run, events } = setup([stop()]);
+		const failure = new Error("assistant append failed");
+		expect(await run({ commit: () => Promise.reject(failure) })).toEqual({
+			status: "failed",
+			error: failure,
+			messages: [],
+		});
+		expect(events.filter(({ type }) => type === "message_end")).toEqual([
+			expect.objectContaining({
+				uncommitted: true,
+				message: expect.objectContaining({ stopReason: "error", errorMessage: failure.message }),
+			}),
+		]);
 	});
 
 	it("returns a host failure and only durably committed messages when a result commit rejects", async () => {
@@ -556,6 +608,32 @@ describe("runLoop", () => {
 		},
 	);
 
+	it("Returns an ordinary tool denial to the model even beside a terminating result", async () => {
+		const blocked = vi.fn<ExecutableTool["execute"]>();
+		const { run, host, faux } = setup(
+			[toolTurn(call("allowed"), call("blocked")), stop()],
+			[tool("allowed", async () => ({ ...result("allowed"), terminate: true })), tool("blocked", blocked)],
+		);
+		expect(
+			(
+				await run({
+					beforeToolCall: ({ toolCall }) =>
+						toolCall.name === "blocked" ? { block: true, reason: "denied" } : undefined,
+				})
+			).status,
+		).toBe("completed");
+		expect(blocked).not.toHaveBeenCalled();
+		expect(faux.state.callCount).toBe(2);
+		expect(host.stream.mock.calls[1]?.[1].messages).toContainEqual(
+			expect.objectContaining({
+				role: "toolResult",
+				toolCallId: "blocked",
+				isError: true,
+				content: result("denied").content,
+			}),
+		);
+	});
+
 	it("honors finishTurn continue and end decisions without fetching input after end", async () => {
 		const { run, host, faux } = setup(
 			[stop("continue"), toolTurn(call("echo")), stop()],
@@ -592,6 +670,91 @@ describe("runLoop", () => {
 		expect(await running).toEqual({ status: "aborted", messages: [] });
 		expect(host.stream).not.toHaveBeenCalled();
 	});
+
+	it("A cancelled run settles when request preparation never resolves", async () => {
+		const { run, host, signal, timer } = setup([]);
+		const pending = Promise.withResolvers<never>();
+		host.prepareRequest.mockReturnValueOnce(pending.promise);
+		const running = run();
+		signal.abort();
+		expect(host.scheduleTimer).toHaveBeenCalledTimes(1);
+		(await timer.promise)();
+		expect(await running).toEqual({ status: "aborted", messages: [] });
+		expect(host.stream).not.toHaveBeenCalled();
+		pending.reject(new Error("late failure"));
+	});
+
+	it.each(["beforeToolCall", "afterToolCall", "finishTurn"] as const)(
+		"Aborting bounds a stalled %s callback at the grace deadline",
+		async (port) => {
+			const toolResult = result("kept");
+			const execute = vi.fn<ExecutableTool["execute"]>(async () => toolResult);
+			const { run, host, signal, timer } = setup([toolTurn(call("echo"))], [tool("echo", execute)]);
+			const entered = Promise.withResolvers<void>();
+			const pending = Promise.withResolvers<never>();
+			const running = run({
+				[port]: () => {
+					entered.resolve();
+					return pending.promise;
+				},
+			});
+			await entered.promise;
+			signal.abort();
+			expect(host.scheduleTimer).toHaveBeenCalledTimes(1);
+			(await timer.promise)();
+			const outcome = await running;
+			expect(outcome.status).toBe("aborted");
+			expect(execute).toHaveBeenCalledTimes(port === "beforeToolCall" ? 0 : 1);
+			expect(toolMessages(outcome.messages)).toMatchObject([
+				port === "beforeToolCall"
+					? { isError: true, details: { aborted: true } }
+					: { isError: false, content: toolResult.content },
+			]);
+			pending.reject(new Error("late failure"));
+		},
+	);
+
+	it.each(["commit", "commitInput"] as const)(
+		"Waits for the in-flight %s journal write after the abort deadline",
+		async (port) => {
+			const { run, host, signal, timer, queue } = setup([stop()]);
+			const queued = queue.enqueue("followUp", user("queued"));
+			const entered = Promise.withResolvers<void>();
+			const write = Promise.withResolvers<void>();
+			let settled = false;
+			const running = run(
+				port === "commit"
+					? {
+							async commit(message) {
+								entered.resolve();
+								await write.promise;
+								return host.commit(message);
+							},
+						}
+					: {
+							async commitInput(reservation, id) {
+								entered.resolve();
+								return queue.admit(reservation, id, async () => {
+									await write.promise;
+									return host.commit(queued.message);
+								});
+							},
+						},
+			).then((outcome) => {
+				settled = true;
+				return outcome;
+			});
+			await entered.promise;
+			signal.abort();
+			(await timer.promise)();
+			await Promise.resolve();
+			expect(settled).toBe(false);
+			write.resolve();
+			const outcome = await running;
+			expect(outcome.status).toBe("aborted");
+			expect(outcome.messages.at(-1)?.role).toBe(port === "commit" ? "assistant" : "user");
+		},
+	);
 
 	it("commits a provider's aborted terminal message with content and billed usage and never executes its tool calls", async () => {
 		const execute = vi.fn<ExecutableTool["execute"]>(async () => result("never"));

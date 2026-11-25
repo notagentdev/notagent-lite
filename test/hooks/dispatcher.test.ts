@@ -1,7 +1,9 @@
-import { readFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { HookDispatcher, type HookInvocation } from "../../src/hooks/index.ts";
+import { finishedProcess, type ProcessHost, type ProcessOutcome, spawnOwned } from "../../src/process/index.ts";
 import { backend, command, declaration, emit, workspace } from "./helpers.ts";
 
 const cwd = workspace();
@@ -288,4 +290,83 @@ test("Reports observational faults and ignored decisions while running every sel
 		],
 	});
 	expect(await readFile(join(cwd(), "last"), "utf8")).toBe("ran");
+});
+
+test("A timed-out blocking hook refuses even when tree cleanup fails", async () => {
+	let root: ReturnType<typeof spawn> | undefined;
+	const processHost: ProcessHost = {
+		platform: "win32",
+		env: {},
+		spawn: new Proxy(spawn, {
+			apply(target, receiver, args) {
+				if (args[0] === process.execPath) {
+					root = Reflect.apply(target, receiver, args);
+					return root;
+				}
+				return spawn(process.execPath, ["-e", "process.exit(128)"], args[2]);
+			},
+		}),
+	};
+	const hook = declaration("UserPromptSubmit", "timeout", { timeout_ms: 15 });
+	const dispatch = new HookDispatcher({
+		hooks: [hook],
+		cwd: cwd(),
+		backend: {
+			...backend,
+			run: (script, options) =>
+				spawnOwned(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], options, processHost),
+		},
+	});
+	try {
+		expect(await dispatch.dispatch(prompt)).toMatchObject({
+			status: "completed",
+			decision: "deny",
+			reason: expect.stringContaining("timed out after 15ms"),
+			diagnostics: [
+				expect.objectContaining({ kind: "pipe-cleanup", message: expect.stringContaining("termination failed") }),
+				expect.objectContaining({ kind: "fault", message: expect.stringContaining("timed out after 15ms") }),
+			],
+		});
+	} finally {
+		root?.kill();
+	}
+});
+
+test("Aborting a turn stops its active observational hook and skips the remaining declarations", async () => {
+	const controller = new AbortController();
+	const hooks = [
+		declaration(
+			"TurnStarted",
+			command("require('node:fs').writeFileSync('started', 'yes'); setInterval(() => {}, 1000);"),
+		),
+		declaration("TurnStarted", command("require('node:fs').writeFileSync('later', 'ran');")),
+		declaration("SessionEnd", command("require('node:fs').writeFileSync('shutdown', 'yes');")),
+	];
+	const dispatch = dispatcher(...hooks);
+	const running = dispatch.dispatch({ event: "TurnStarted", turn_number: 1 }, controller.signal);
+	try {
+		await expect.poll(() => readFile(join(cwd(), "started"), "utf8")).toBe("yes");
+	} finally {
+		controller.abort();
+	}
+	expect(await running).toEqual({ status: "cancelled", diagnostics: [] });
+	await expect(access(join(cwd(), "later"))).rejects.toMatchObject({ code: "ENOENT" });
+	expect(await dispatch.dispatch({ event: "SessionEnd", reason: "quit" })).toMatchObject({ status: "completed" });
+	expect(await readFile(join(cwd(), "shutdown"), "utf8")).toBe("yes");
+});
+
+test("A cancelled blocking hook reports cancellation and its cleanup failure", async () => {
+	const terminationError = new Error("could not terminate process tree");
+	const outcome = { kind: "aborted", terminationError } satisfies ProcessOutcome;
+	const dispatch = new HookDispatcher({
+		hooks: [declaration("UserPromptSubmit", "cancelled")],
+		cwd: cwd(),
+		backend: { ...backend, run: () => finishedProcess(outcome) },
+	});
+	expect(await dispatch.dispatch(prompt)).toMatchObject({
+		status: "cancelled",
+		diagnostics: [
+			expect.objectContaining({ kind: "pipe-cleanup", message: expect.stringContaining(terminationError.message) }),
+		],
+	});
 });

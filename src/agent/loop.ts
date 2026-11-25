@@ -1,34 +1,11 @@
-import type { AgentEvent, AgentMessage } from "@earendil-works/pi-agent-core";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, AssistantMessageEventStream, ToolResultMessage } from "@earendil-works/pi-ai";
+import { type AbortGrace, createAbortGrace } from "./abort-grace.ts";
+import { createObserver } from "./observe.ts";
 import { runTools } from "./tools.ts";
-import type { InputReservation, RunHost, RunOutcome } from "./types.ts";
+import type { InputReservation, RunEvent, RunHost, RunOutcome } from "./types.ts";
 
-type MessageEvent = Extract<AgentEvent, { type: "message_start" | "message_update" | "message_end" }>;
-
-function createObserver(host: RunHost): (event: AgentEvent) => void {
-	const report = (error: unknown) => {
-		try {
-			const reporting = host.reportObserverError(error);
-			if (reporting) void Promise.resolve(reporting).catch(() => undefined);
-		} catch {
-			// Error reporting itself is observational and cannot recursively report its own failure.
-			return;
-		}
-	};
-	return (event) => {
-		try {
-			const emitting = host.emit(event);
-			if (emitting) void Promise.resolve(emitting).catch(report);
-		} catch (error) {
-			report(error);
-		}
-	};
-}
-
-function scheduleTimer(callback: () => void, delayMs: number): () => void {
-	const timer = setTimeout(callback, delayMs);
-	return () => clearTimeout(timer);
-}
+type MessageEvent = Extract<RunEvent, { type: "message_start" | "message_update" | "message_end" }>;
 
 function markAborted(message: AssistantMessage): AssistantMessage {
 	return message.stopReason === "aborted"
@@ -36,78 +13,90 @@ function markAborted(message: AssistantMessage): AssistantMessage {
 		: { ...message, stopReason: "aborted", errorMessage: message.errorMessage ?? "Request was aborted" };
 }
 
-async function receiveAssistant(host: RunHost, signal: AbortSignal, emit: (event: MessageEvent) => void) {
-	const request = await host.prepareRequest(signal);
-	if (signal.aborted) return undefined;
-	let response: AssistantMessageEventStream | undefined;
-	let cancelTimer: (() => void) | undefined;
-	let expired = false;
-	const deadline = Promise.withResolvers<undefined>();
-	const onAbort = () => {
-		const expire = () => {
-			expired = true;
-			response?.end();
-			deadline.resolve(undefined);
-		};
-		const delay = host.abortGraceMs ?? 2000;
-		cancelTimer = host.scheduleTimer ? host.scheduleTimer(expire, delay) : scheduleTimer(expire, delay);
+function markFailed(message: AssistantMessage, error: unknown): AssistantMessage {
+	return {
+		...message,
+		stopReason: "error",
+		errorMessage: error instanceof Error ? error.message : String(error),
 	};
-	signal.addEventListener("abort", onAbort, { once: true });
+}
+
+async function receiveAssistant(
+	host: RunHost,
+	signal: AbortSignal,
+	grace: AbortGrace,
+	emit: (event: MessageEvent) => void,
+) {
+	const request = await grace.wait(() => host.prepareRequest(signal));
+	if (!request || signal.aborted) return undefined;
+
 	let started = false;
 	let partial: AssistantMessage | undefined;
+	let response: AssistantMessageEventStream | undefined;
+	const expired = grace.expired;
+	const close = () => response?.end();
 	const finalize = (message: AssistantMessage) => ({
 		started,
 		message: { ...(signal.aborted ? markAborted(message) : message), thinkingLevel: request.thinkingLevel },
 	});
-	try {
-		const opening = Promise.resolve(
-			host.stream(request.model, request.context, {
-				...request.options,
-				signal,
-				reasoning: request.thinkingLevel === "off" ? undefined : request.thinkingLevel,
-			}),
-		).then((stream) => {
-			if (expired) {
-				stream.end();
-				return undefined;
-			}
-			response = stream;
-			return stream;
+
+	const receive = async () => {
+		const stream = await host.stream(request.model, request.context, {
+			...request.options,
+			signal,
+			reasoning: request.thinkingLevel === "off" ? undefined : request.thinkingLevel,
 		});
-		const stream = await Promise.race([opening, deadline.promise]);
-		if (!stream || expired) return undefined;
+		if (expired.aborted) {
+			stream.end();
+			return undefined;
+		}
+		response = stream;
 		for await (const event of stream) {
-			if (expired) break;
+			if (expired.aborted) break;
 			switch (event.type) {
 				case "start":
-					started = true;
 					partial = event.partial;
-					emit({ type: "message_start", message: { ...event.partial } });
+					if (!started) {
+						started = true;
+						emit({ type: "message_start", message: { ...event.partial } });
+					}
 					break;
 				case "done":
-					return finalize(event.message);
+					return event.message;
 				case "error":
-					return finalize(event.error);
+					return event.error;
 				default:
 					partial = event.partial;
 					if (started) emit({ type: "message_update", message: { ...event.partial }, assistantMessageEvent: event });
 			}
 		}
-		// A stream may close via end(message) without a terminal event. A closed stream
-		// with no result is a failed port, even though pi-ai's result promise stays pending.
-		const message = await Promise.race([stream.result(), Promise.resolve(undefined)]);
+		if (expired.aborted) return undefined;
+		// Closing without a terminal result leaves pi-ai's result promise pending.
+		return Promise.race([stream.result(), Promise.resolve(undefined)]);
+	};
+
+	expired.addEventListener("abort", close, { once: true });
+	try {
+		const message = await grace.wait(receive);
 		if (message) return finalize(message);
 		if (signal.aborted) return partial ? finalize(structuredClone(partial)) : undefined;
 		throw new Error("Provider stream closed without a final message");
+	} catch (error) {
+		if (signal.aborted) return partial ? finalize(structuredClone(partial)) : undefined;
+		if (!started || !partial) throw error;
+		return finalize(markFailed(structuredClone(partial), error));
 	} finally {
-		signal.removeEventListener("abort", onAbort);
-		cancelTimer?.();
+		expired.removeEventListener("abort", close);
 	}
 }
 
 export async function runLoop(host: RunHost, signal: AbortSignal): Promise<RunOutcome> {
 	const messages: AgentMessage[] = [];
-	const emit = createObserver(host);
+	const emit = createObserver<RunEvent>(
+		(event) => host.emit(event),
+		(error) => host.reportObserverError(error),
+	);
+	const grace = createAbortGrace(host, signal);
 	const complete = (): RunOutcome => ({ status: "completed", messages });
 	const abort = (): RunOutcome => ({ status: "aborted", messages });
 
@@ -175,24 +164,27 @@ export async function runLoop(host: RunHost, signal: AbortSignal): Promise<RunOu
 			if (signal.aborted) return abort();
 			if (!needsRequest) return complete();
 
-			let response: Awaited<ReturnType<typeof receiveAssistant>>;
-			try {
-				response = await receiveAssistant(host, signal, publishMessage);
-			} catch (error) {
-				if (signal.aborted) return abort();
-				throw error;
-			}
+			const response = await receiveAssistant(host, signal, grace, publishMessage);
 			if (!response) return abort();
 
 			const abortedResponse = signal.aborted || response.message.stopReason === "aborted";
-			const message = await host.commit(abortedResponse ? markAborted(response.message) : response.message);
-			if (message.role !== "assistant") throw new Error("Assistant commit changed the message role");
+			let message: AssistantMessage;
+			try {
+				const committed = await host.commit(abortedResponse ? markAborted(response.message) : response.message);
+				if (committed.role !== "assistant") throw new Error("Assistant commit changed the message role");
+				message = committed;
+			} catch (error) {
+				if (response.started) {
+					publishMessage({ type: "message_end", message: markFailed(response.message, error), uncommitted: true });
+				}
+				throw error;
+			}
 			announce(message, response.started);
 
 			const terminate =
 				abortedResponse || message.stopReason === "error" || message.stopReason === "aborted"
 					? false
-					: await runTools({ host, signal, assistantMessage: message, emit }, async (result) => {
+					: await runTools({ host, signal, grace, assistantMessage: message, emit }, async (result) => {
 							const committed = await host.commit(result);
 							if (!matchesCall(result, committed)) throw new Error("Tool result commit changed the tool call identity");
 							toolResults.push(committed);
@@ -201,7 +193,7 @@ export async function runLoop(host: RunHost, signal: AbortSignal): Promise<RunOu
 			const toolsNeedRequest = toolResults.length > 0 && !terminate;
 			const decision = signal.aborted
 				? undefined
-				: await host.finishTurn?.({ message, toolResults: toolResults.slice() }, signal);
+				: await grace.wait(() => host.finishTurn?.({ message, toolResults: toolResults.slice() }, signal));
 			endTurn();
 			if (signal.aborted || abortedResponse || message.stopReason === "aborted") return abort();
 			if (message.stopReason === "error") return { status: "error", message, messages };
@@ -219,6 +211,7 @@ export async function runLoop(host: RunHost, signal: AbortSignal): Promise<RunOu
 	} catch (error) {
 		return { status: "failed", error, messages };
 	} finally {
+		grace.dispose();
 		endTurn();
 		emit({ type: "agent_end", messages: messages.slice() });
 	}

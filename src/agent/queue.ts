@@ -1,11 +1,26 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { InputItem, InputKind, InputMode, InputReservation, InputState } from "./types.ts";
+import { createObserver } from "./observe.ts";
+import type {
+	Awaitable,
+	InputItem,
+	InputKind,
+	InputMode,
+	InputQueueUpdate,
+	InputReservation,
+	InputState,
+} from "./types.ts";
 
 interface Lane {
 	ids: number[];
 	head: number;
 	size: number;
-	active?: { token: InputReservation; start: number; remaining: Set<number> };
+	active?: {
+		token: InputReservation;
+		start: number;
+		remaining: Set<number>;
+		admitting?: number;
+		releaseRequested?: boolean;
+	};
 }
 
 export class InputQueue {
@@ -15,10 +30,17 @@ export class InputQueue {
 		steer: { ids: [], head: 0, size: 0 },
 		followUp: { ids: [], head: 0, size: 0 },
 	};
-	private readonly onChange?: () => void;
+	private readonly publish: (update: InputQueueUpdate) => void;
 
-	constructor(onChange?: () => void) {
-		this.onChange = onChange;
+	constructor(
+		onChange?: (update: InputQueueUpdate) => Awaitable<void>,
+		reportObserverError?: (error: unknown) => Awaitable<void>,
+	) {
+		this.publish = createObserver(onChange, reportObserverError);
+	}
+
+	get pendingCount(): number {
+		return this.pending.size;
 	}
 
 	enqueue(kind: InputKind, message: AgentMessage): InputItem<"queued"> {
@@ -27,7 +49,7 @@ export class InputQueue {
 		const lane = this.lanes[kind];
 		lane.ids.push(item.id);
 		lane.size++;
-		this.onChange?.();
+		this.publish({ type: "enqueue", kind, id: item.id, pendingCount: this.pendingCount });
 		return item;
 	}
 
@@ -49,7 +71,7 @@ export class InputQueue {
 		if (items.length === 0) return undefined;
 		const token = Object.freeze({ kind, items: Object.freeze(items) });
 		lane.active = { token, start, remaining: new Set(items.map((item) => item.id)) };
-		this.onChange?.();
+		this.publish({ type: "reserve", kind, pendingCount: this.pendingCount });
 		return token;
 	}
 
@@ -58,7 +80,7 @@ export class InputQueue {
 	commit(reservation: InputReservation, id?: number): InputItem<"committed">[] | InputItem<"committed"> | undefined {
 		const lane = this.lanes[reservation.kind];
 		const active = lane.active;
-		if (active?.token !== reservation) return id === undefined ? [] : undefined;
+		if (active?.token !== reservation || active.admitting !== undefined) return id === undefined ? [] : undefined;
 		const committed: InputItem<"committed">[] = [];
 		for (const itemId of id === undefined ? active.remaining : [id]) {
 			if (!active.remaining.delete(itemId)) continue;
@@ -69,45 +91,86 @@ export class InputQueue {
 			committed.push(this.withState(item, "committed"));
 		}
 		if (active.remaining.size === 0) lane.active = undefined;
-		if (committed.length > 0) this.onChange?.();
+		if (committed.length > 0)
+			this.publish({ type: "commit", kind: reservation.kind, id, pendingCount: this.pendingCount });
 		return id === undefined ? committed : committed[0];
+	}
+
+	/**
+	 * Protect an item from cancellation while the append is in flight. A rejected
+	 * append releases the reservation and restores its remaining items in place.
+	 */
+	async admit<T>(reservation: InputReservation, id: number, append: () => Awaitable<T>): Promise<T | undefined> {
+		const active = this.lanes[reservation.kind].active;
+		if (
+			active?.token !== reservation ||
+			active.admitting !== undefined ||
+			active.releaseRequested ||
+			!active.remaining.has(id)
+		)
+			return undefined;
+		active.admitting = id;
+		let result: T;
+		try {
+			result = await append();
+		} catch (error) {
+			active.admitting = undefined;
+			this.release(reservation);
+			throw error;
+		}
+		active.admitting = undefined;
+		this.commit(reservation, id);
+		if (active.releaseRequested) this.release(reservation);
+		return result;
 	}
 
 	release(reservation: InputReservation): void {
 		const lane = this.lanes[reservation.kind];
 		const active = lane.active;
 		if (active?.token !== reservation) return;
+		if (active.admitting !== undefined) {
+			active.releaseRequested = true;
+			return;
+		}
 		for (const id of active.remaining) {
 			const item = this.pending.get(id);
 			if (item) this.pending.set(id, this.withState(item, "queued"));
 		}
 		lane.head = active.start;
 		lane.active = undefined;
-		this.onChange?.();
+		this.publish({ type: "release", kind: reservation.kind, pendingCount: this.pendingCount });
 	}
 
 	cancel(id: number): InputItem<"cancelled"> | undefined {
 		const item = this.pending.get(id);
 		if (!item) return undefined;
-		this.pending.delete(id);
 		const lane = this.lanes[item.kind];
+		if (lane.active?.admitting === id) return undefined;
+		this.pending.delete(id);
 		if (lane.active?.remaining.delete(id) && lane.active.remaining.size === 0) lane.active = undefined;
 		lane.size--;
 		if (!lane.active) this.compact(lane);
-		this.onChange?.();
+		this.publish({ type: "cancel", kind: item.kind, id, pendingCount: this.pendingCount });
 		return this.withState(item, "cancelled");
 	}
 
 	clear(): InputItem<"cancelled">[] {
-		const cancelled = Array.from(this.pending.values(), (item) => this.withState(item, "cancelled"));
-		this.pending.clear();
+		const cancelled: InputItem<"cancelled">[] = [];
+		for (const item of this.pending.values()) {
+			const lane = this.lanes[item.kind];
+			if (lane.active?.admitting === item.id) continue;
+			this.pending.delete(item.id);
+			lane.active?.remaining.delete(item.id);
+			lane.size--;
+			cancelled.push(this.withState(item, "cancelled"));
+		}
 		for (const lane of Object.values(this.lanes)) {
+			if (lane.active?.admitting !== undefined) continue;
 			lane.ids = [];
 			lane.head = 0;
-			lane.size = 0;
 			lane.active = undefined;
 		}
-		if (cancelled.length > 0) this.onChange?.();
+		if (cancelled.length > 0) this.publish({ type: "clear", pendingCount: this.pendingCount });
 		return cancelled;
 	}
 

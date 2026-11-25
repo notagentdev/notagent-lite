@@ -1,5 +1,5 @@
 import type { ProcessOutcome } from "../process/index.ts";
-import type { ShellBackend } from "../tools/shell/index.ts";
+import type { ShellBackend } from "../tools/index.ts";
 import { HOOK_OUTPUT_LIMIT, type HookOutput, parseHookOutput, truncateText } from "./output.ts";
 import type { HookDeclaration } from "./types.ts";
 

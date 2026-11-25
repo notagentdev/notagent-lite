@@ -5,6 +5,7 @@ import type {
 	AgentToolCallOutcome,
 } from "@earendil-works/pi-agent-core";
 import { type AssistantMessage, type ToolResultMessage, validateToolArguments } from "@earendil-works/pi-ai";
+import type { AbortGrace } from "./abort-grace.ts";
 import type { ExecutableTool, RunHost } from "./types.ts";
 
 type ToolResult = AgentToolCallOutcome["result"];
@@ -14,6 +15,7 @@ type CommitResult = (message: ToolResultMessage) => Promise<void>;
 interface Batch {
 	host: RunHost;
 	signal: AbortSignal;
+	grace: AbortGrace;
 	assistantMessage: AssistantMessage;
 	emit: Emit;
 }
@@ -93,7 +95,9 @@ async function prepareCall(batch: Batch, { toolCall, tool }: Call): Promise<Prep
 	try {
 		const preparedArgs = tool.prepareArguments ? tool.prepareArguments(rawArgs) : rawArgs;
 		args = validateToolArguments(tool, { ...toolCall, arguments: preparedArgs });
-		policy = signal.aborted ? undefined : await host.beforeToolCall?.({ assistantMessage, toolCall, args }, signal);
+		policy = signal.aborted
+			? undefined
+			: await batch.grace.wait(() => host.beforeToolCall?.({ assistantMessage, toolCall, args }, signal));
 	} catch (error) {
 		return finishCall(batch, toolCall, signal.aborted ? undefined : failure(error));
 	}
@@ -133,9 +137,8 @@ async function executeCall(batch: Batch, toolCall: AgentToolCall, tool: Executab
 
 	if (!signal.aborted && host.afterToolCall) {
 		try {
-			const overrides = await host.afterToolCall(
-				{ assistantMessage, toolCall, args, result, isError: result.isError === true },
-				signal,
+			const overrides = await batch.grace.wait(() =>
+				host.afterToolCall?.({ assistantMessage, toolCall, args, result, isError: result.isError === true }, signal),
 			);
 			if (!signal.aborted && overrides) result = applyOverrides(result, overrides);
 		} catch (error) {
