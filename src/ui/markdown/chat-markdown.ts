@@ -116,6 +116,7 @@ export class ChatMarkdown {
 			{
 				...this.style.options,
 				transform: normalizeHeadings,
+				tableFallback: "records",
 			},
 		);
 		return { source, markdown };

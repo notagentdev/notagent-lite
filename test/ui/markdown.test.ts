@@ -8,8 +8,27 @@ import { darkTheme, expectWithinWidth, frame, WIDTHS } from "./helpers.ts";
 const theme = darkTheme();
 
 function whole(text: string, width: number): readonly string[] {
-	return new Markdown(text, 0, 0, getMarkdownTheme(theme), undefined, { transform: normalizeHeadings }).render(width);
+	return new Markdown(text, 0, 0, getMarkdownTheme(theme), undefined, {
+		transform: normalizeHeadings,
+		tableFallback: "records",
+	}).render(width);
 }
+
+describe("tables", () => {
+	const table = "| Name | Value |\n| --- | --- |\n| alpha | first entry |\n| beta | second entry |";
+
+	it("draws a box table when the terminal is wide enough", () => {
+		const lines = frame(new ChatMarkdown({ paddingX: 0 }).render(theme, table, false, 60));
+		expect(lines[0]).toMatch(/^┌─+┬─+┐$/);
+	});
+
+	it("falls back to records, separated by a rule, when the table is too cramped", () => {
+		const lines = frame(new ChatMarkdown({ paddingX: 0 }).render(theme, table, false, 8));
+		expect(lines.join("\n")).not.toMatch(/[┌┬┐│]/);
+		expect(lines).toContain("─".repeat(8));
+		expectWithinWidth(new ChatMarkdown({ paddingX: 0 }).render(theme, table, false, 8), 8);
+	});
+});
 
 describe("headings", () => {
 	it("draws no # prefix at any level", () => {
