@@ -229,3 +229,19 @@ describe("status region", () => {
 		expect(region.animationDemand()).toEqual({ shimmer: false, blink: false, timers: false });
 	});
 });
+
+it("Schedules arbitrary spinner deadlines without polling at the shimmer interval", () => {
+	const timers = new FakeTimers();
+	const times: number[] = [];
+	const scheduler = new AnimationScheduler(timers, () => times.push(timers.time));
+	scheduler.start();
+	scheduler.setDemand({ shimmer: false, blink: false, timers: false, deadline: 180 });
+	timers.advance(179);
+	expect(times).toEqual([]);
+	timers.advance(1);
+	expect(times).toEqual([180]);
+	scheduler.setDemand({ shimmer: false, blink: false, timers: false, deadline: 185 });
+	timers.advance(20);
+	expect(times).toEqual([180, 185]);
+	expect(timers.count).toBe(0);
+});

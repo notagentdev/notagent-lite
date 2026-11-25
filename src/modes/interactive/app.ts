@@ -2,30 +2,29 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+	type Component,
 	Container,
 	getCapabilities,
 	getKeybindings,
+	isFocusable,
 	matchesKey,
 	ProcessTerminal,
 	ScrollView,
 	setKeybindings,
-	type Terminal,
 	TruncatedText,
 	TuiAltScreen,
 	TuiMainScreen,
-	type TuiMode,
 	VStack,
 } from "@better-pi/tui";
-import type { ImageContent } from "@earendil-works/pi-ai";
 import { getActiveTheme, setActiveTheme } from "../../compat/active-theme.ts";
 import { getAgentDir, VERSION } from "../../config/index.ts";
 import type { RuntimeEvent, SessionRuntime } from "../../core/index.ts";
 import type { EditorFactory } from "../../extensions/index.ts";
-import type { HookDeclaration, HookLoadDiagnostic } from "../../hooks/index.ts";
 import {
 	type AnimationDemand,
 	AnimationScheduler,
 	AppKeybindingsManager,
+	adaptTheme,
 	CombinedProvider,
 	CustomEditor,
 	createKeybindingHints,
@@ -41,15 +40,17 @@ import {
 	StartupHeader,
 	StatusRegion,
 	sanitizeLine,
-	Theme,
+	type Theme,
 	Transcript,
 	type TrustChoice,
 } from "../../ui/index.ts";
 import { findFiles } from "./attachments.ts";
 import { createCommands } from "./commands.ts";
 import { Dialogs, type DisposableComponent } from "./dialogs.ts";
+import { ChatDocument } from "./document.ts";
 import { createExtensionUI } from "./extension-ui.ts";
 import { watchGitBranch } from "./git-branch.ts";
+import type { InteractiveModeOptions } from "./index.ts";
 import { createInput } from "./input.ts";
 import { errorText, Notices } from "./notices.ts";
 import { copyText, editExternally } from "./platform.ts";
@@ -58,35 +59,6 @@ import { TerminalSession } from "./terminal-session.ts";
 import { Themes } from "./themes.ts";
 import { TranscriptFeed } from "./transcript-feed.ts";
 import { WorkingStatus } from "./working-status.ts";
-
-type TrustOptions = {
-	decision: "trusted" | "untrusted" | "undecided";
-	apply(choice: TrustChoice, signal: AbortSignal): void | Promise<void>;
-};
-
-export interface InteractiveModeOptions {
-	terminal?: Terminal;
-	tuiMode?: TuiMode;
-	/** The CLI can delay SessionStart until the renderer and trust gate are mounted. */
-	initializeRuntime?: boolean;
-	trust?: TrustOptions;
-	themes?: () => readonly Theme[];
-	themePaths?: readonly string[];
-	agentDir?: string;
-	hooks?: () => readonly HookDeclaration[];
-	hookDiagnostics?: readonly HookLoadDiagnostic[];
-	startupEvents?: readonly RuntimeEvent[];
-	keybindingsPath?: string;
-	readKeybindings?: () => unknown;
-	copyText?: (text: string) => Promise<void>;
-	pasteImage?: () => Promise<ImageContent | undefined>;
-	workspaceInFooter?: boolean;
-	initialMessage?: string;
-	initialImages?: ImageContent[];
-	messages?: readonly string[];
-	signal?: AbortSignal;
-	reportError?: (error: unknown) => void;
-}
 
 export class InteractiveApp {
 	readonly tui: TuiAltScreen | TuiMainScreen;
@@ -108,6 +80,7 @@ export class InteractiveApp {
 	private readonly working: WorkingStatus;
 	private readonly footer: Footer;
 	private readonly feed: TranscriptFeed;
+	private document?: ChatDocument;
 	private readonly notices: Notices;
 	private readonly commands: ReturnType<typeof createCommands>;
 	private readonly extension: ReturnType<typeof createExtensionUI>;
@@ -120,6 +93,7 @@ export class InteractiveApp {
 	private editor: ReturnType<EditorFactory>;
 	private generation: SessionRuntime["extensionRunner"];
 	private session: SessionRuntime["sessionManager"];
+	private readonly launchCwd: string;
 	private trackedLeaf: string | null;
 	private theme: Theme;
 	private git?: AbortController;
@@ -133,16 +107,22 @@ export class InteractiveApp {
 	private demand = NO_ANIMATION;
 	private keyConfig: unknown;
 	private providerCount = 0;
+	private shortcuts: ReturnType<SessionRuntime["extensionRunner"]["getShortcuts"]> = new Map();
 	private programStatus = "";
 	private focused = true;
 	private readonly cleanupErrors: unknown[] = [];
+	private readonly failures: unknown[] = [];
+	private themeLoad = 0;
+	private themeChoice = 0;
 	private acceptingInput = false;
+	private startupDiagnostics = true;
 	private title?: string;
 
 	constructor(runtime: SessionRuntime, options: InteractiveModeOptions = {}) {
 		this.runtime = runtime;
 		this.options = options;
 		this.session = runtime.sessionManager;
+		this.launchCwd = this.session.getCwd();
 		this.trackedLeaf = this.session.getLeafId();
 		this.generation = runtime.extensionRunner;
 		const settings = runtime.settingsManager;
@@ -170,8 +150,11 @@ export class InteractiveApp {
 		this.scheduler = new AnimationScheduler<ReturnType<typeof setTimeout>>(
 			{ now: Date.now, setTimeout, clearTimeout },
 			() => {
+				const deadline = this.demand.deadline;
+				const spinnerDue = deadline !== undefined && deadline <= this.scheduler.current().now;
 				this.dialogs.checkExpiry();
-				this.tui.requestRender();
+				this.changed();
+				if (spinnerDue && this.terminalSession.started) this.tui.renderNow();
 			},
 		);
 		this.terminalSession = new TerminalSession({
@@ -193,6 +176,7 @@ export class InteractiveApp {
 		);
 		this.transcript = new Transcript({
 			theme: this.theme,
+			markPrompts: mode === "fullscreen",
 			clock: this.scheduler,
 			hints,
 			keys: {
@@ -264,6 +248,7 @@ export class InteractiveApp {
 					});
 		this.editor = newEditor(undefined);
 		this.extension = createExtensionUI({
+			current: () => this.syncGeneration(),
 			tui: this.tui,
 			dialogs: this.dialogs,
 			keys: this.keys,
@@ -272,14 +257,11 @@ export class InteractiveApp {
 			themes: () => this.themes.list().flatMap(({ name, sourcePath }) => (name ? [{ name, path: sourcePath }] : [])),
 			getTheme: (name) => this.themes.get(name),
 			setTheme: (input) => {
-				const theme = typeof input === "string" ? this.themes.get(input) : input;
-				if (!(theme instanceof Theme))
-					return {
-						success: false,
-						error: typeof input === "string" ? `Unknown theme ${input}` : "Theme must be created by better-pi",
-					};
 				try {
+					const theme = typeof input === "string" ? this.themes.get(input) : adaptTheme(input);
+					if (!theme) return { success: false, error: `Unknown theme ${input}` };
 					if (typeof input === "string") this.runtime.settingsManager.setTheme(input);
+					this.themeChoice++;
 					this.applyTheme(theme);
 					return { success: true };
 				} catch (error) {
@@ -293,7 +275,7 @@ export class InteractiveApp {
 				next.setText(previous.getExpandedText?.() ?? previous.getText());
 				this.bindEditor(next);
 				this.editor = next;
-				this.dialogs.setEditor(next);
+				this.dialogs.setEditor(this.editorControls(next));
 				previous.onChange = undefined;
 				previous.onSubmit = undefined;
 				if (previous instanceof CustomEditor) {
@@ -320,8 +302,7 @@ export class InteractiveApp {
 				this.changed();
 			},
 			hiddenThinkingLabel: (label) => {
-				if (label !== undefined)
-					this.notices.show("The transcript view lacks a custom collapsed-thinking label.", "warning");
+				this.transcript.setHiddenThinkingLabel(label);
 				this.changed();
 			},
 			getToolsExpanded: () => this.expanded,
@@ -370,7 +351,7 @@ export class InteractiveApp {
 			footerData: {
 				getGitBranch: () => this.branch ?? null,
 				getAvailableProviderCount: () => this.providerCount,
-				getExtensionStatuses: () => new Map(),
+				getExtensionStatuses: () => new Map(this.extension.statuses),
 				onBranchChange: (callback) => {
 					this.footerListeners.add(callback);
 					return () => {
@@ -411,7 +392,11 @@ export class InteractiveApp {
 				await clipboard(this.feed.lastAnswer);
 				this.notices.show("Copied the last assistant answer.");
 			},
-			hooks: () => options.hooks?.(),
+			hooks: () => {
+				for (const diagnostic of this.hookDiagnostics()) this.notices.recordHookDeclaration(diagnostic);
+				return options.hooks?.();
+			},
+			credentialsChanged: () => this.refreshProviders(),
 			previewTheme: (name) => {
 				const theme = this.themes.get(name);
 				if (theme) this.applyTheme(theme);
@@ -420,6 +405,7 @@ export class InteractiveApp {
 		});
 		this.input = createInput({
 			runtime,
+			keys: this.keys,
 			signal,
 			editor: () => this.editor,
 			notices: this.notices,
@@ -437,8 +423,9 @@ export class InteractiveApp {
 			},
 			toggleThinking: () => this.setThinkingHidden(!runtime.settingsManager.getHideThinkingBlock()),
 		});
+		this.refreshShortcuts();
 		this.bindEditor(this.editor);
-		this.dialogs.setEditor(this.editor);
+		this.dialogs.setEditor(this.editorControls(this.editor));
 		this.extension.ui.setFooter(undefined);
 		this.mountHeader();
 		this.mountLayout();
@@ -460,12 +447,30 @@ export class InteractiveApp {
 		});
 	}
 
+	get presentationStats() {
+		return { ...this.feed.stats };
+	}
+
+	get transcriptRowsCopied(): number {
+		return this.document?.rowsCopied ?? 0;
+	}
+
 	get isAcceptingInput(): boolean {
 		return this.acceptingInput && !this.lifetime.signal.aborted;
 	}
 
 	private mountLayout(): void {
-		const document = new VStack([this.header, this.transcript]);
+		let scroll: ScrollView | undefined;
+		let dockHeight = 0;
+		const fullscreen = this.tui instanceof TuiAltScreen;
+		const document = new ChatDocument(
+			this.header,
+			this.transcript,
+			() => this.feed.flush(),
+			() => scroll?.scrollTop ?? Math.max(0, (this.document?.rowCount ?? 0) + dockHeight - this.tui.terminal.rows),
+			fullscreen,
+		);
+		this.document = document;
 		const dock = [
 			this.pending,
 			this.shells.slot,
@@ -476,16 +481,24 @@ export class InteractiveApp {
 			this.footerSlot,
 		];
 		if (this.tui instanceof TuiAltScreen) {
-			const scroll = new ScrollView(document, {
+			scroll = new ScrollView(document, {
 				follow: "end",
 				primary: true,
 				scrollbar: this.runtime.settingsManager.getFullscreenScrollbar(),
 				scrollbarThumbStyle: (line) => this.theme.style(line, { bg: this.theme.colors.scrollbarThumb }),
 			});
-			this.tui.setLayoutRoot(new VStack([{ component: scroll, grow: 1 }, ...dock]));
+			this.tui.setLayoutRoot(new VStack([{ component: scroll, grow: 1, basis: 0 }, ...dock]));
 		} else {
 			this.tui.addChild(document);
-			for (const component of dock) this.tui.addChild(component);
+			const composer = new VStack(dock);
+			this.tui.addChild({
+				render(width) {
+					const rows = composer.render(width);
+					dockHeight = rows.length;
+					return rows;
+				},
+				invalidate: () => composer.invalidate(),
+			});
 		}
 	}
 
@@ -600,13 +613,27 @@ export class InteractiveApp {
 		} catch (error) {
 			if (!(error instanceof Error)) throw error;
 		}
+		const previousSession = this.session;
 		this.generation = generation;
 		this.session = this.runtime.sessionManager;
+		const preserveDraft = previousSession === this.session;
+		this.themeLoad++;
 		this.dialogs.reset();
 		this.footerListeners.clear();
 		this.extension.reset();
+		this.input.reset(preserveDraft);
+		this.title = undefined;
+		if (this.terminalSession.started) this.tui.terminal.setTitle("better-pi");
+		this.notices.reset();
+		this.startupDiagnostics = false;
+		this.refreshPending();
+		if (previousSession.getCwd() !== this.session.getCwd()) this.themes.clearFiles();
+		const theme = this.themes.selected(this.runtime.settingsManager) ?? this.themes.fallback();
+		this.applyTheme(theme);
+		this.mountHeader();
 		this.shells.clear();
 		this.extension.autocomplete();
+		this.refreshShortcuts();
 		this.bindEditor(this.editor);
 		this.refreshProviders();
 		this.watchBranch();
@@ -614,6 +641,20 @@ export class InteractiveApp {
 		this.status.setState(undefined);
 		this.compactionId = undefined;
 		this.replay();
+		this.refreshGenerationThemes(generation);
+	}
+
+	private refreshGenerationThemes(generation: SessionRuntime["extensionRunner"]): void {
+		void this.runtime
+			.waitForIdle()
+			.then(async () => {
+				if (this.generation === generation && !this.lifetime.signal.aborted) await this.loadThemes();
+			})
+			.catch((error: unknown) => {
+				if (this.generation !== generation || this.lifetime.signal.aborted) return;
+				this.notices.error(error);
+				this.changed();
+			});
 	}
 
 	private syncLeaf(): void {
@@ -774,22 +815,61 @@ export class InteractiveApp {
 
 	private bindEditor(editor: ReturnType<EditorFactory>): void {
 		this.input.bind(editor);
-		if (!(editor instanceof CustomEditor)) return;
-		const shortcuts = this.runtime.extensionRunner.getShortcuts(this.keys.getEffectiveConfig());
-		editor.onExtensionShortcut = (data) => {
-			for (const shortcut of shortcuts.values()) {
-				if (!matchesKey(data, shortcut.shortcut)) continue;
-				const runner = this.runtime.extensionRunner;
-				void Promise.resolve()
-					.then(() => shortcut.handler(runner.createContext(shortcut.extensionPath)))
-					.catch((error: unknown) => {
-						if (!this.lifetime.signal.aborted) this.notices.error(error);
-					})
-					.finally(() => this.sync());
-				return true;
-			}
-			return false;
-		};
+		if (editor instanceof CustomEditor) editor.onExtensionShortcut = (data) => this.extensionShortcut(data);
+	}
+
+	private editorControls(editor: ReturnType<EditorFactory>): Component {
+		if (editor instanceof CustomEditor) return editor;
+		const focusable = isFocusable(editor) ? editor : undefined;
+		return Object.assign(
+			{
+				get focused() {
+					return focusable?.focused ?? false;
+				},
+				set focused(value: boolean) {
+					if (focusable) focusable.focused = value;
+				},
+				get wantsKeyRelease() {
+					return editor.wantsKeyRelease;
+				},
+				get capturesViewportInput() {
+					return editor.capturesViewportInput;
+				},
+				render: (width: number) => editor.render(width),
+				invalidate: () => editor.invalidate(),
+				handleInput: (data: string) => {
+					if (this.extensionShortcut(data)) return;
+					if (
+						this.keys.matches(data, "app.interrupt") &&
+						"isShowingAutocomplete" in editor &&
+						typeof editor.isShowingAutocomplete === "function" &&
+						editor.isShowingAutocomplete()
+					) {
+						editor.handleInput(data);
+						return;
+					}
+					if (!this.input.control(data)) editor.handleInput(data);
+				},
+			},
+			editor.handleMouse ? { handleMouse: editor.handleMouse.bind(editor) } : {},
+		);
+	}
+
+	private extensionShortcut(data: string): boolean {
+		const runner = this.runtime.extensionRunner;
+		const shortcut = [...this.shortcuts.values()].find(({ shortcut }) => matchesKey(data, shortcut));
+		if (!shortcut) return false;
+		void Promise.resolve()
+			.then(() => shortcut.handler(runner.createContext(shortcut.extensionPath)))
+			.catch((error: unknown) => {
+				if (!this.lifetime.signal.aborted && runner === this.runtime.extensionRunner) this.notices.error(error);
+			})
+			.finally(() => this.sync());
+		return true;
+	}
+
+	private refreshShortcuts(): void {
+		this.shortcuts = this.runtime.extensionRunner.getShortcuts(this.keys.getEffectiveConfig());
 	}
 
 	private refreshProviders(): void {
@@ -805,22 +885,39 @@ export class InteractiveApp {
 		);
 	}
 
-	private async loadThemes(): Promise<void> {
+	private workspaceThemePaths(): readonly string[] {
+		const paths = this.options.themePaths;
+		if (typeof paths === "function") return paths(this.session.getCwd());
+		return this.session.getCwd() === this.launchCwd ? (paths ?? []) : [];
+	}
+
+	private hookDiagnostics() {
+		const diagnostics = this.options.hookDiagnostics;
+		return typeof diagnostics === "function" ? diagnostics() : this.startupDiagnostics ? (diagnostics ?? []) : [];
+	}
+
+	private async loadThemes(applySelection = true, trusted = this.runtime.projectTrusted): Promise<void> {
 		const settings = this.runtime.settingsManager;
+		const revision = ++this.themeLoad;
+		const previousChoice = this.themeChoice;
 		await this.themes.load(
 			settings,
 			{
 				cwd: this.session.getCwd(),
 				agentDir: this.agentDir,
-				trusted: this.runtime.projectTrusted,
+				trusted,
 			},
 			[
-				...(this.options.themePaths ?? []),
+				...this.workspaceThemePaths(),
 				...(this.runtime.extensionResourcePaths.themePaths ?? []).map(({ path }) => path),
 			],
 			this.lifetime.signal,
-			(error) => this.notices.error(error),
+			(error) => {
+				if (this.themeLoad === revision) this.notices.error(error);
+			},
+			() => revision === this.themeLoad,
 		);
+		if (!applySelection || revision !== this.themeLoad || previousChoice !== this.themeChoice) return;
 		const theme = this.themes.selected(settings);
 		if (theme) this.applyTheme(theme);
 		else this.notices.show(`Theme ${settings.getThemeSetting()} is unavailable.`, "warning");
@@ -839,6 +936,7 @@ export class InteractiveApp {
 			}
 		}
 		this.keys.reload();
+		this.refreshShortcuts();
 		this.bindEditor(this.editor);
 		this.transcript.invalidate();
 		for (const problem of this.keys.getProblems()) this.notices.show(problem, "warning");
@@ -884,6 +982,8 @@ export class InteractiveApp {
 
 	private async startupGate(): Promise<void> {
 		const { trust, initializeRuntime, initialMessage, initialImages, messages = [] } = this.options;
+		let trusted = this.runtime.projectTrusted;
+		const beforeTrust = this.runtime.extensionRunner;
 		if (trust?.decision === "undecided") {
 			const choice = await this.dialogs.open<TrustChoice>(
 				(done) =>
@@ -899,11 +999,19 @@ export class InteractiveApp {
 				{ blocked: { kind: "permission", message: "Trust this project?" } },
 			);
 			this.lifetime.signal.throwIfAborted();
+			trusted = choice !== "deny";
+			await this.loadThemes(true, trusted);
 			await trust.apply(choice, this.lifetime.signal);
 			this.syncGeneration();
-			this.notices.trust(choice !== "deny");
-		} else if (trust) this.notices.trust(trust.decision === "trusted");
-		if (initializeRuntime || trust?.decision === "undecided") await this.runtime.initialize();
+			this.notices.trust(trusted);
+		} else if (trust) {
+			trusted = trust.decision === "trusted";
+			this.notices.trust(trusted);
+		}
+		if (trust?.decision !== "undecided" || beforeTrust === this.runtime.extensionRunner) {
+			await this.loadThemes(true, trusted);
+			if (initializeRuntime || trust?.decision === "undecided") await this.runtime.initialize();
+		}
 		this.sync();
 		if (!this.runtime.model)
 			this.notices.show(
@@ -912,8 +1020,9 @@ export class InteractiveApp {
 			);
 		this.showLoadedResources();
 		this.extension.autocomplete();
-		await this.loadThemes();
+		if (this.runtime.extensionResourcePaths.themePaths?.length) await this.loadThemes(false);
 		this.refreshProviders();
+		this.refreshShortcuts();
 		this.acceptingInput = true;
 		this.changed();
 		const pending =
@@ -935,6 +1044,7 @@ export class InteractiveApp {
 		setKeybindings(this.keys);
 		setActiveTheme(this.theme);
 		const fatal = (error: unknown) => {
+			if (!this.failures.includes(error)) this.failures.push(error);
 			try {
 				this.notices.error(error);
 				this.tui.requestRender();
@@ -964,12 +1074,7 @@ export class InteractiveApp {
 		});
 		try {
 			this.runtime.bindExtensions({
-				uiContext: new Proxy(this.extension.ui, {
-					get: (target, key) => {
-						this.syncGeneration();
-						return Reflect.get(target, key);
-					},
-				}),
+				uiContext: this.extension.ui,
 				mode: "tui",
 				shutdownHandler: () => this.quit.resolve(0),
 			});
@@ -981,7 +1086,7 @@ export class InteractiveApp {
 			if (recovery && !this.options.initializeRuntime && !events.some(({ type }) => type === "session_recovered")) {
 				this.notices.event({ type: "session_recovered", recovery });
 			}
-			for (const diagnostic of this.options.hookDiagnostics ?? []) this.notices.hookDeclaration(diagnostic);
+			for (const diagnostic of this.hookDiagnostics()) this.notices.hookDeclaration(diagnostic);
 			try {
 				await this.readKeybindings();
 			} catch (error) {
@@ -1042,20 +1147,49 @@ export class InteractiveApp {
 				setActiveTheme(previousTheme);
 			}
 		}
-		if (this.cleanupErrors.length) {
-			const error = new AggregateError(this.cleanupErrors, "Interactive mode cleanup failed");
-			this.notices.error(error);
-			this.options.reportError?.(error);
-			return exitCode || 1;
-		}
+		if (this.cleanupErrors.length)
+			this.failures.push(new AggregateError(this.cleanupErrors, "Interactive mode cleanup failed"));
+		for (const error of this.failures) reportFailure(error, this.options);
+		if (this.failures.length && exitCode === 0) return 1;
 		return exitCode;
 	}
 }
 
 function sameDemand(left: AnimationDemand, right: AnimationDemand): boolean {
-	return left.blink === right.blink && left.shimmer === right.shimmer && left.timers === right.timers;
+	return (
+		left.blink === right.blink &&
+		left.shimmer === right.shimmer &&
+		left.timers === right.timers &&
+		left.deadline === right.deadline
+	);
 }
 
 export async function runInteractiveMode(runtime: SessionRuntime, options?: InteractiveModeOptions): Promise<number> {
-	return new InteractiveApp(runtime, options).run();
+	let app: InteractiveApp;
+	try {
+		app = new InteractiveApp(runtime, options);
+	} catch (error) {
+		try {
+			await runtime.dispose();
+		} catch (cleanup) {
+			reportFailure(new AggregateError([error, cleanup], "Interactive mode startup and cleanup failed"), options);
+			return 1;
+		}
+		reportFailure(error, options);
+		return 1;
+	}
+	return app.run();
+}
+
+function reportFailure(error: unknown, options?: InteractiveModeOptions): void {
+	if (options?.stderr || !options?.reportError) {
+		const sink = options?.stderr ?? process.stderr;
+		sink.write(`bpi: ${diagnosticText(error)}\n`);
+	}
+	options?.reportError?.(error);
+}
+
+function diagnosticText(error: unknown): string {
+	if (!(error instanceof AggregateError)) return sanitizeLine(errorText(error));
+	return `${sanitizeLine(error.message)} (${error.errors.map(diagnosticText).join(", ")})`;
 }

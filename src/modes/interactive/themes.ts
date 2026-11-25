@@ -24,6 +24,10 @@ export class Themes {
 		this.builtins = [createBuiltinTheme("dark", this.colorMode), createBuiltinTheme("light", this.colorMode)];
 	}
 
+	clearFiles(): void {
+		this.files = [];
+	}
+
 	list(): Theme[] {
 		const themes = new Map<string, Theme>();
 		for (const theme of [...this.builtins, ...this.files, ...(this.provided?.() ?? [])]) {
@@ -54,6 +58,7 @@ export class Themes {
 		additional: readonly string[],
 		signal: AbortSignal,
 		report: (error: unknown) => void,
+		current: () => boolean,
 	): Promise<void> {
 		if (this.provided) return;
 		const { cwd, agentDir, trusted } = workspace;
@@ -92,7 +97,7 @@ export class Themes {
 			}
 		}
 		signal.throwIfAborted();
-		this.files = themes;
+		if (current()) this.files = themes;
 	}
 }
 

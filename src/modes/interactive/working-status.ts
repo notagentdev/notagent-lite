@@ -14,6 +14,7 @@ export class WorkingStatus {
 	private message?: string;
 	private visible = true;
 	private indicator?: WorkingIndicatorOptions;
+	private indicatorStart?: number;
 
 	constructor(region: StatusRegion, clock: FrameClock) {
 		this.region = region;
@@ -23,19 +24,27 @@ export class WorkingStatus {
 	configure(message: string | undefined, visible: boolean, indicator: WorkingIndicatorOptions | undefined): void {
 		this.message = message === undefined ? undefined : sanitizeText(message);
 		this.visible = visible;
-		this.indicator = indicator && { ...indicator, frames: indicator.frames?.slice() };
+		if (this.indicator !== indicator) {
+			this.indicator = indicator;
+			this.indicatorStart = undefined;
+		}
 		const state = this.region.getState();
 		if (state?.kind === "working") this.region.setState({ ...state, message: this.message });
 	}
 
 	started(startedAt: number): void {
+		this.indicatorStart = undefined;
 		this.region.setState({ kind: "working", startedAt, message: this.message });
 	}
 
 	animationDemand(): AnimationDemand {
 		if (this.region.getState()?.kind !== "working") return this.region.animationDemand();
 		if (!this.visible || this.indicator?.frames?.length === 0) return NO_ANIMATION;
-		if (this.indicator?.frames?.length) return { ...NO_ANIMATION, shimmer: this.indicator.frames.length > 1 };
+		if (this.indicator?.frames?.length) {
+			if (this.indicator.frames.length === 1) return NO_ANIMATION;
+			const { elapsed, interval, now } = this.indicatorTime();
+			return { ...NO_ANIMATION, deadline: now + interval - (elapsed % interval) };
+		}
 		return this.region.animationDemand();
 	}
 
@@ -45,13 +54,17 @@ export class WorkingStatus {
 		const frames = this.indicator?.frames;
 		if (!this.visible || frames?.length === 0) return ["", ""];
 		if (!frames) return this.region.render(width);
-		const now = this.clock.current().now;
-		const interval = this.indicator?.intervalMs;
-		const frame =
-			frames[
-				Math.floor(Math.max(0, now - state.startedAt) / (interval && interval > 0 ? interval : 80)) % frames.length
-			];
+		const { elapsed, interval } = this.indicatorTime();
+		const frame = frames[Math.floor(elapsed / interval) % frames.length];
 		return ["", truncateToWidth(`${frame ?? ""} ${state.message ?? "Working..."}`, width)];
+	}
+
+	private indicatorTime() {
+		const now = this.clock.current().now;
+		this.indicatorStart ??= now;
+		const configured = this.indicator?.intervalMs;
+		const interval = configured && Number.isFinite(configured) && configured >= 1 ? configured : 80;
+		return { now, elapsed: Math.max(0, now - this.indicatorStart), interval };
 	}
 
 	invalidate(): void {

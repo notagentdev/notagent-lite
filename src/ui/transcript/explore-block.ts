@@ -3,7 +3,7 @@ import { formatLiveDuration, formatPreciseDuration, pluralize } from "../text/fo
 import { blankRow, fitLine } from "../text/layout.ts";
 import { oneLine } from "../text/sanitize.ts";
 import type { RenderContext } from "./context.ts";
-import type { ExploreEntry, ExploreItem } from "./items.ts";
+import type { ExploreEntry, ExploreItem, ExploreTotals } from "./items.ts";
 
 const COLLAPSED_ENTRIES = 4;
 
@@ -28,7 +28,7 @@ export function renderExploreBlock(item: ExploreItem, ctx: RenderContext): strin
 		if (many) rows.push("  ...");
 		for (const entry of item.entries.slice(-COLLAPSED_ENTRIES)) rows.push(`  ${entryText(ctx, entry)}`);
 	}
-	rows.push(`  ${theme.fg("muted", summary(item.entries))}`);
+	rows.push(`  ${theme.fg("muted", summary(exploreTotals(item)))}`);
 	if (many) {
 		const hint = ctx.expanded
 			? "(ctrl+o to collapse)"
@@ -40,7 +40,8 @@ export function renderExploreBlock(item: ExploreItem, ctx: RenderContext): strin
 
 /** Closed and every call completed, or loaded from a session. */
 export function isExploreSettled(item: ExploreItem): boolean {
-	return item.replayed || (!item.open && item.entries.every((entry) => isComplete(entry.status)));
+	const { queued, running } = exploreTotals(item);
+	return item.replayed || (!item.open && queued === 0 && running === 0);
 }
 
 /**
@@ -48,16 +49,23 @@ export function isExploreSettled(item: ExploreItem): boolean {
  * success once settled, queued otherwise.
  */
 export function exploreState(item: ExploreItem): DotState {
-	const started = item.entries.filter((entry) => entry.status !== "queued");
-	if (!item.replayed && (started.some((entry) => entry.status === "running") || (item.open && started.length > 0))) {
-		return "running";
-	}
-	if (item.entries.some((entry) => entry.status === "error")) return "error";
+	const { queued, running, failed } = exploreTotals(item);
+	if (!item.replayed && (running > 0 || (item.open && queued < item.entries.length))) return "running";
+	if (failed > 0) return "error";
 	return isExploreSettled(item) ? "success" : "queued";
 }
 
-function isComplete(status: DotState): boolean {
-	return status === "success" || status === "error";
+export function exploreTotals(item: ExploreItem): ExploreTotals {
+	if (item.totals) return item.totals;
+	const counts = { searches: 0, reads: 0, listings: 0, failed: 0, queued: 0, running: 0 };
+	for (const { toolName, status } of item.entries) {
+		if (toolName === "read") counts.reads++;
+		else if (toolName === "ls") counts.listings++;
+		else counts.searches++;
+		if (status === "error") counts.failed++;
+		else if (status === "queued" || status === "running") counts[status]++;
+	}
+	return counts;
 }
 
 function exploreRuntime(item: ExploreItem, label: string, now: number): string | undefined {
@@ -110,11 +118,7 @@ function basename(path: string): string {
 	);
 }
 
-function summary(entries: readonly ExploreEntry[]): string {
-	const searches = entries.filter((entry) => entry.toolName === "grep" || entry.toolName === "find").length;
-	const reads = entries.filter((entry) => entry.toolName === "read").length;
-	const listings = entries.filter((entry) => entry.toolName === "ls").length;
-	const failed = entries.filter((entry) => entry.status === "error").length;
+function summary({ searches, reads, listings, failed }: ExploreTotals): string {
 	return [
 		searches > 0 ? pluralize(searches, "search", "searches") : "",
 		reads > 0 ? pluralize(reads, "read", "reads") : "",

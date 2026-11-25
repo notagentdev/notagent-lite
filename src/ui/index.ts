@@ -96,6 +96,7 @@ export {
 export { detectColorFgBgTheme, detectTerminalTheme, resolveThemeSetting } from "./theme/detect.ts";
 export { getLanguageFromPath, highlightCode, supportsLanguage } from "./theme/highlight.ts";
 export {
+	adaptTheme,
 	type BuiltinThemeName,
 	createBuiltinTheme,
 	createTheme,
@@ -116,6 +117,7 @@ export type {
 	ExploreEntry,
 	ExploreItem,
 	ExploreToolName,
+	ExploreTotals,
 	NoticeItem,
 	SkillItem,
 	ToolItem,

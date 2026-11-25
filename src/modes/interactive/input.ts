@@ -1,13 +1,14 @@
 import { type EditorComponent, getNativeClipboard } from "@better-pi/tui";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { SessionRuntime } from "../../core/index.ts";
-import { CustomEditor, type ExternalEditResult } from "../../ui/index.ts";
+import { type AppKeybindingsManager, CustomEditor, type ExternalEditResult } from "../../ui/index.ts";
 import type { AppKeybinding } from "../../ui/types.ts";
 import { imageAttachment, resolveAttachments } from "./attachments.ts";
 import type { Notices } from "./notices.ts";
 
 interface InputHost {
 	runtime: SessionRuntime;
+	keys: AppKeybindingsManager;
 	editor(): EditorComponent;
 	command(text: string): Promise<void> | undefined;
 	shell(text: string): Promise<void>;
@@ -29,6 +30,9 @@ export function createInput(host: InputHost) {
 	let escapeAt = Number.NEGATIVE_INFINITY;
 	let clearAt = Number.NEGATIVE_INFINITY;
 	let preparation = Promise.resolve();
+	let generation = new AbortController();
+	const current = (signal: AbortSignal) => !signal.aborted && !host.signal.aborted;
+	const readDraft = () => host.editor().getExpandedText?.() ?? host.editor().getText();
 
 	const launch = (work: () => unknown) => {
 		void Promise.resolve()
@@ -60,10 +64,9 @@ export function createInput(host: InputHost) {
 		}
 		const images = attachments;
 		attachments = [];
-		const session = runtime.extensionRunner;
+		const signal = AbortSignal.any([generation.signal, host.signal]);
 		const start = async () => {
-			host.signal.throwIfAborted();
-			if (session !== runtime.extensionRunner) return;
+			if (signal.aborted) return;
 			const command = host.command(text);
 			if (command) {
 				attachments = [...images, ...attachments];
@@ -77,17 +80,17 @@ export function createInput(host: InputHost) {
 			}
 			try {
 				const resolved = /(?:^|\s)@\S/.test(text)
-					? await resolveAttachments(text, runtime.sessionManager.getCwd(), host.signal)
+					? await resolveAttachments(text, runtime.sessionManager.getCwd(), signal)
 					: { text, images: [] };
-				host.signal.throwIfAborted();
-				if (session !== runtime.extensionRunner) return;
+				if (signal.aborted) return;
 				void runtime
 					.prompt(resolved.text, { streamingBehavior: mode, images: [...images, ...resolved.images] })
 					.catch((error: unknown) => {
-						if (!host.signal.aborted) host.notices.error(error);
+						if (!signal.aborted) host.notices.error(error);
 					})
 					.finally(host.changed);
 			} catch (error) {
+				if (signal.aborted) return;
 				restore([text]);
 				attachments = [...images, ...attachments];
 				throw error;
@@ -102,14 +105,17 @@ export function createInput(host: InputHost) {
 	};
 
 	const paste = async () => {
-		const clipboard = getNativeClipboard();
+		const signal = generation.signal;
+		const clipboard = host.pasteImage ? undefined : getNativeClipboard();
 		const paths = await clipboard?.getFilePaths?.();
+		if (!current(signal)) return;
 		if (paths?.length) {
 			pasteText(`${paths.map((path) => (/\s/.test(path) ? `@"${path}"` : `@${path}`)).join(" ")} `);
 			return;
 		}
 		const rawImage = host.pasteImage ? undefined : await clipboard?.getImage();
 		const image = host.pasteImage ? await host.pasteImage() : rawImage ? imageAttachment(rawImage) : undefined;
+		if (!current(signal)) return;
 		if (image) {
 			if (attachments.length === 16) throw new Error("At most 16 clipboard images can be attached per message");
 			attachments.push(image);
@@ -118,7 +124,7 @@ export function createInput(host: InputHost) {
 		}
 		if (rawImage) throw new Error("Unsupported clipboard image");
 		const text = await clipboard?.getText();
-		if (text) pasteText(text);
+		if (text && current(signal)) pasteText(text);
 	};
 	const pasteText = (text: string) => host.editor().handleInput(`\x1b[200~${text}\x1b[201~`);
 	const command = (name: string) => launch(() => host.command(`/${name}`));
@@ -162,8 +168,10 @@ export function createInput(host: InputHost) {
 		"app.editor.external": () =>
 			launch(async () => {
 				const editor = host.editor();
+				const signal = generation.signal;
 				const result = await host.edit(editor.getExpandedText?.() ?? editor.getText());
-				if ("text" in result && result.text !== undefined && editor === host.editor()) editor.setText(result.text);
+				if ("text" in result && result.text !== undefined && editor === host.editor() && current(signal))
+					editor.setText(result.text);
 			}),
 		"app.tools.expand": host.toggleExpanded,
 		"app.thinking.toggle": host.toggleThinking,
@@ -185,7 +193,34 @@ export function createInput(host: InputHost) {
 			host.changed();
 		},
 	};
+	const pasteImage = () => launch(paste);
 	return {
+		reset(preserveDraft: boolean) {
+			generation.abort();
+			generation = new AbortController();
+			preparation = Promise.resolve();
+			escapeAt = clearAt = Number.NEGATIVE_INFINITY;
+			if (!preserveDraft) {
+				attachments = [];
+				host.editor().setText("");
+			}
+		},
+		control(data: string): boolean {
+			const keys = host.keys;
+			if (keys.matches(data, "tui.editor.historyPrevious") || keys.matches(data, "tui.editor.historyNext"))
+				return false;
+			if (keys.matches(data, "app.clipboard.pasteImage")) {
+				pasteImage();
+				return true;
+			}
+			for (const [action, handler] of Object.entries(actions)) {
+				if (!isAction(action) || !handler || !keys.matches(data, action)) continue;
+				if (action === "app.exit" && readDraft()) return false;
+				handler();
+				return true;
+			}
+			return false;
+		},
 		bind(editor: EditorComponent) {
 			editor.onSubmit = (text) => submit(text, "steer");
 			editor.onChange = host.changed;
@@ -194,7 +229,7 @@ export function createInput(host: InputHost) {
 				for (const [action, handler] of Object.entries(actions)) {
 					if (isAction(action) && handler) editor.onAction(action, handler);
 				}
-				editor.onPasteImage = () => launch(paste);
+				editor.onPasteImage = pasteImage;
 			}
 		},
 		submit,

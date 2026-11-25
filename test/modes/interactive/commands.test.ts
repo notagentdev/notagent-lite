@@ -1,3 +1,4 @@
+import { Text } from "@better-pi/tui";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { afterEach, expect, it, vi } from "vitest";
 import { fixture } from "../../core/fixture.ts";
@@ -133,7 +134,26 @@ it("passes compact instructions to the runtime and renders the checkpoint or its
 });
 
 it("logs in through a masked credential prompt and removes the stored credential with confirmation", async () => {
-	const { runtime, models } = await fixture();
+	const { runtime, models } = await fixture([], {
+		extensions: [
+			(pi) =>
+				pi.registerCommand("provider-footer", {
+					async handler(args, ctx) {
+						expect(args).toBe("");
+						ctx.ui.setFooter((tui, theme, data) => {
+							const text = new Text("");
+							return {
+								render(width) {
+									text.setText(theme.fg("text", `Provider count: ${data.getAvailableProviderCount()} (${tui.mode})`));
+									return text.render(width);
+								},
+								invalidate: () => text.invalidate(),
+							};
+						});
+					},
+				}),
+		],
+	});
 	const faux = fauxProvider({ provider: "login-fixture" });
 	models.registerProvider({
 		...faux.provider,
@@ -150,7 +170,10 @@ it("logs in through a masked credential prompt and removes the stored credential
 			},
 		},
 	});
+	await models.getAvailable("runtime-test");
 	const ui = await run(runtime);
+	ui.terminal.enter("/provider-footer");
+	await ui.see("Provider count: 1");
 	ui.terminal.enter("/login");
 	await ui.see("Select a provider to log in to");
 	for (const key of "Fixture Login") ui.terminal.key(key);
@@ -160,6 +183,7 @@ it("logs in through a masked credential prompt and removes the stored credential
 	expect(ui.screen()).not.toContain("private-credential");
 	ui.terminal.key("\r");
 	await ui.see("Logged in to Fixture Login.");
+	await ui.see("Provider count: 2");
 	expect(await models.listCredentials()).toContainEqual({ providerId: "login-fixture", type: "api_key" });
 	ui.terminal.enter("/logout");
 	await ui.see(/\n\s*Log out\n/);
@@ -168,6 +192,7 @@ it("logs in through a masked credential prompt and removes the stored credential
 	await ui.see("Remove stored credentials");
 	ui.terminal.key("\r");
 	await ui.see("Logged out");
+	await ui.see("Provider count: 1");
 	expect(await models.listCredentials()).not.toContainEqual({ providerId: "login-fixture", type: "api_key" });
 	await ui.quit();
 });

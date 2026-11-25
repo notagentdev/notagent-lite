@@ -47,6 +47,7 @@ export interface RenderContext {
 	readonly width: number;
 	readonly expanded: boolean;
 	readonly hideThinking: boolean;
+	readonly hiddenThinkingLabel?: string;
 	readonly frame: FrameTime;
 	readonly keys: ChatKeys;
 	/** Handed to extension renderers (`keyText`, `keyHint`). */

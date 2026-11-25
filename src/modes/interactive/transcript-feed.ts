@@ -1,11 +1,12 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, AssistantMessageEvent, Usage } from "@earendil-works/pi-ai";
 import type { RuntimeEvent, SessionRuntime } from "../../core/index.ts";
 import type { SessionEntry } from "../../session/index.ts";
 import type {
 	AssistantItem,
 	ExploreEntry,
 	ExploreItem,
+	ExploreTotals,
 	FooterPrompt,
 	FooterUsage,
 	ToolItem,
@@ -24,6 +25,14 @@ export function messageText(content: Extract<AgentMessage, { role: "user" }>["co
 		: content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
 }
 
+type LiveExplore = Omit<ExploreItem, "entries" | "open" | "durationMs" | "totals"> & {
+	totals: Record<keyof ExploreTotals, number>;
+	dirty: Set<number>;
+	entries: ExploreEntry[];
+	open: boolean;
+	durationMs?: number;
+};
+
 function exploreName(name: string): name is ExploreEntry["toolName"] {
 	return name === "read" || name === "grep" || name === "find" || name === "ls";
 }
@@ -36,9 +45,15 @@ export class TranscriptFeed {
 	private readonly view: Transcript;
 	private readonly runtime: SessionRuntime;
 	private readonly tools = new Map<string, ToolItem>();
-	private readonly groups = new Map<string, ExploreItem>();
-	private openGroup?: ExploreItem;
+	private readonly groups = new Map<string, { group: LiveExplore; index: number }>();
+	private readonly dirtyGroups = new Set<LiveExplore>();
+	private openGroup?: LiveExplore;
 	private assistant?: AssistantItem;
+	private pendingAssistant?: AssistantMessage;
+	private assistantBlocks: AssistantMessage["content"] = [];
+	private readonly changedBlocks = new Map<number, AssistantMessage["content"][number]>();
+	private readonly pendingCalls = new Map<number, Extract<AssistantMessage["content"][number], { type: "toolCall" }>>();
+	readonly stats = { assistantSnapshots: 0, exploreUpdates: 0 };
 	private assistantVisible = false;
 	private revision = 0;
 	private serial = 0;
@@ -66,9 +81,14 @@ export class TranscriptFeed {
 	}
 
 	replay(): void {
+		this.pendingAssistant = undefined;
+		this.assistantBlocks = [];
+		this.changedBlocks.clear();
+		this.pendingCalls.clear();
 		this.view.clear();
 		this.tools.clear();
 		this.groups.clear();
+		this.dirtyGroups.clear();
 		this.openGroup = undefined;
 		this.assistant = undefined;
 		this.assistantVisible = false;
@@ -81,6 +101,7 @@ export class TranscriptFeed {
 		try {
 			for (const entry of session.getBranch()) this.entry(entry);
 			this.closeGroup();
+			this.flush();
 			for (const entry of session.getEntries()) this.charge(entry);
 		} finally {
 			this.replaying = false;
@@ -90,15 +111,39 @@ export class TranscriptFeed {
 	event(event: RuntimeEvent): void {
 		switch (event.type) {
 			case "message_start":
+				if (event.message.role === "assistant") {
+					this.pendingAssistant = event.message;
+					this.assistantBlocks = event.message.content.map((part) => ({ ...part }));
+					this.changedBlocks.clear();
+					this.assistant = {
+						id: this.id("assistant"),
+						kind: "assistant",
+						revision: 0,
+						content: [],
+						stopReason: "stop",
+						streaming: true,
+					};
+				}
+				break;
 			case "message_update":
 				if (event.message.role === "assistant") {
-					this.renderAssistant(event.message, true);
-					for (const part of event.message.content) {
-						if (part.type === "toolCall") this.call(part.id, part.name, part.arguments, false);
+					this.pendingAssistant = event.message;
+					const delta = event.assistantMessageEvent;
+					if ("contentIndex" in delta) {
+						const block = event.message.content[delta.contentIndex];
+						if (block) this.changedBlocks.set(delta.contentIndex, block);
 					}
+					this.toolDelta(delta);
 				}
 				break;
 			case "message_end":
+				if (event.message.role === "assistant") {
+					// The journaled message supersedes unpainted partial blocks and transient tool arguments.
+					this.pendingAssistant = undefined;
+					this.assistantBlocks = [];
+					this.changedBlocks.clear();
+					this.pendingCalls.clear();
+				}
 				if (event.uncommitted) {
 					if (event.message.role === "assistant") this.renderAssistant(event.message, false);
 				} else {
@@ -116,6 +161,7 @@ export class TranscriptFeed {
 				this.charge(event.entry);
 				break;
 			case "agent_settled":
+				this.flush();
 				this.closeGroup();
 				this.tools.clear();
 				this.groups.clear();
@@ -124,6 +170,34 @@ export class TranscriptFeed {
 					this.assistant = undefined;
 					this.assistantVisible = false;
 				}
+				break;
+		}
+	}
+
+	flush(): void {
+		const pending = this.pendingAssistant;
+		if (pending) {
+			this.pendingAssistant = undefined;
+			for (const [index, block] of this.changedBlocks) this.assistantBlocks[index] = { ...block };
+			this.changedBlocks.clear();
+			this.renderAssistant(pending, true, undefined, this.assistantBlocks);
+		}
+		for (const part of this.pendingCalls.values()) this.call(part.id, part.name, part.arguments, false);
+		this.pendingCalls.clear();
+		for (const group of this.dirtyGroups) this.flushExplore(group);
+		this.dirtyGroups.clear();
+	}
+
+	private toolDelta(event: AssistantMessageEvent): void {
+		switch (event.type) {
+			case "toolcall_start":
+			case "toolcall_delta": {
+				const part = event.partial.content[event.contentIndex];
+				if (part?.type === "toolCall") this.pendingCalls.set(event.contentIndex, part);
+				break;
+			}
+			case "toolcall_end":
+				this.pendingCalls.set(event.contentIndex, event.toolCall);
 				break;
 		}
 	}
@@ -246,9 +320,9 @@ export class TranscriptFeed {
 		}
 	}
 
-	private renderAssistant(message: AssistantMessage, streaming: boolean, id?: string): void {
+	private renderAssistant(message: AssistantMessage, streaming: boolean, id?: string, content = message.content): void {
 		const active = this.assistant;
-		const content = message.content.map((part) => ({ ...part }));
+		this.stats.assistantSnapshots++;
 		const hasThinking = content.some((part) => part.type === "thinking" && part.thinking.trim());
 		const hasBody = content.some((part) => part.type === "text" && part.text.trim());
 		const visible = hasBody || hasThinking;
@@ -342,41 +416,53 @@ export class TranscriptFeed {
 			this.upsert(item);
 			return;
 		}
-		const priorGroup = this.groups.get(toolCallId);
-		const group = priorGroup ? this.groups.get(priorGroup.entries[0]?.toolCallId ?? "") : this.openGroup;
-		const row: ExploreEntry = { toolCallId, toolName, args, status };
-		const entries =
-			priorGroup && group
-				? group.entries.map((entry) => (entry.toolCallId === toolCallId ? row : entry))
-				: [...(group?.entries ?? []), row];
-		const next: ExploreItem = {
-			kind: "explore",
-			id: group?.id ?? this.id("explore"),
-			revision: 0,
-			entries,
-			open: group?.open ?? true,
-			replayed: this.replaying,
-			startedAt: group?.startedAt ?? Date.now(),
-			durationMs: group?.durationMs,
-		};
-		this.groups.set(toolCallId, next);
-		const anchor = entries[0]?.toolCallId;
-		if (anchor) this.groups.set(anchor, next);
-		if (next.open) this.openGroup = next;
-		this.upsert(next);
+		const previous = this.groups.get(toolCallId);
+		const group = previous?.group ??
+			this.openGroup ?? {
+				kind: "explore",
+				id: this.id("explore"),
+				revision: 0,
+				entries: [],
+				totals: { reads: 0, searches: 0, listings: 0, queued: 0, running: 0, failed: 0 },
+				dirty: new Set<number>(),
+				open: true,
+				replayed: this.replaying,
+				startedAt: Date.now(),
+			};
+		const index = previous?.index ?? group.entries.length;
+		const old = group.entries[index];
+		if (old) countExplore(group.totals, old, -1);
+		const entry = { toolCallId, toolName, args, status };
+		countExplore(group.totals, entry, 1);
+		group.entries[index] = entry;
+		group.dirty.add(index);
+		this.stats.exploreUpdates++;
+		if (!previous) this.groups.set(toolCallId, { group, index });
+		if (group.open) this.openGroup = group;
+		if (index === 0 && !previous) this.flushExplore(group);
+		else this.dirtyGroups.add(group);
+	}
+
+	private flushExplore(group: LiveExplore): void {
+		const { dirty, totals, ...item } = group;
+		this.view.updateExplore({ ...item, totals: { ...totals }, revision: ++this.revision }, dirty);
+		dirty.clear();
 	}
 
 	private closeGroup(): void {
 		const group = this.openGroup;
 		if (!group) return;
 		this.openGroup = undefined;
-		const closed = {
-			...group,
-			open: false,
-			durationMs: group.startedAt === undefined ? undefined : Date.now() - group.startedAt,
-		};
-		const anchor = group.entries[0]?.toolCallId;
-		if (anchor) this.groups.set(anchor, closed);
-		this.upsert(closed);
+		group.open = false;
+		group.durationMs = group.startedAt === undefined ? undefined : Date.now() - group.startedAt;
+		this.dirtyGroups.delete(group);
+		this.flushExplore(group);
 	}
+}
+
+function countExplore(totals: LiveExplore["totals"], { toolName, status }: ExploreEntry, amount: number): void {
+	const kind = toolName === "read" ? "reads" : toolName === "ls" ? "listings" : "searches";
+	totals[kind] += amount;
+	if (status === "running" || status === "queued") totals[status] += amount;
+	else if (status === "error") totals.failed += amount;
 }

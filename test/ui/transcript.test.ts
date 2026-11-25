@@ -299,3 +299,32 @@ describe("width", () => {
 		});
 	}
 });
+
+it("Updates one entry in a large collapsed exploration without sanitizing completed entries again", async () => {
+	const { harness } = await import("./transcript-helpers.ts");
+	const { transcript } = harness();
+	const entries = Array.from({ length: 20_000 }, (value) => ({
+		toolCallId: String(value),
+		toolName: "read" as const,
+		args: { path: `earlier-${value}.txt` },
+		status: "success" as const,
+	}));
+	const item = {
+		kind: "explore" as const,
+		id: "long-exploration",
+		revision: 1,
+		entries,
+		open: true,
+		replayed: false,
+		totals: { reads: 20_000, listings: 0, searches: 0, failed: 0, queued: 0, running: 0 },
+	};
+	transcript.updateExplore(item, new Set());
+	transcript.render(80);
+	const before = transcript.stats.exploreEntriesUpdated;
+	const last = entries.at(-1);
+	if (!last) throw new Error("Expected an exploration entry");
+	entries[entries.length - 1] = { ...last, args: { path: "updated-tail.txt" } };
+	transcript.updateExplore({ ...item, revision: 2 }, new Set([entries.length - 1]));
+	expect(transcript.render(80).join("\n")).toContain("updated-tail.txt");
+	expect(transcript.stats.exploreEntriesUpdated - before).toBe(1);
+});

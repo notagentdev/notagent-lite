@@ -20,6 +20,8 @@ export interface AnimationDemand {
 	readonly blink: boolean;
 	/** A running time that is shown in seconds: a check every 250 ms. */
 	readonly timers: boolean;
+	/** Absolute deadline for a caller-defined frame cadence. */
+	readonly deadline?: number;
 }
 
 export const NO_ANIMATION: AnimationDemand = { shimmer: false, blink: false, timers: false };
@@ -38,7 +40,9 @@ const TIMER_CHECK_MS = 250;
 
 /** Merges the demands of several views. */
 export function mergeDemand(...demands: readonly AnimationDemand[]): AnimationDemand {
+	const deadlines = demands.flatMap(({ deadline }) => (deadline === undefined ? [] : [deadline]));
 	return {
+		...(deadlines.length ? { deadline: Math.min(...deadlines) } : {}),
 		shimmer: demands.some((demand) => demand.shimmer),
 		blink: demands.some((demand) => demand.blink),
 		timers: demands.some((demand) => demand.timers),
@@ -115,14 +119,18 @@ export class AnimationScheduler<Handle = ReturnType<typeof setTimeout>> implemen
 		this.timer = this.host.setTimeout(() => {
 			this.timer = undefined;
 			this.refresh();
+			if (this.demand.deadline !== undefined && this.demand.deadline <= this.frame.now) {
+				this.demand = { ...this.demand, deadline: undefined };
+			}
 			this.onFrame();
 			this.schedule();
 		}, delay);
 	}
 
 	private nextDelay(): number | undefined {
-		if (this.demand.shimmer) return SHIMMER_FRAME_MS;
 		const delays: number[] = [];
+		if (this.demand.shimmer) delays.push(SHIMMER_FRAME_MS);
+		if (this.demand.deadline !== undefined) delays.push(Math.max(1, this.demand.deadline - this.frame.now));
 		if (this.demand.timers) delays.push(TIMER_CHECK_MS);
 		if (this.demand.blink && this.blinkAllowed) {
 			delays.push(BLINK_HALF_MS - ((this.frame.now - this.epoch) % BLINK_HALF_MS));

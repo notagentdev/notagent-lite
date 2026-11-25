@@ -1,16 +1,19 @@
 import type { IncrementalComponent } from "@better-pi/tui";
 import { type AnimationDemand, type FrameClock, mergeDemand, NO_ANIMATION } from "../status/scheduler.ts";
 import { blankRow, fitLines } from "../text/layout.ts";
+import { sanitizeLine } from "../text/sanitize.ts";
 import type { Theme } from "../theme/theme.ts";
 import type { KeybindingHints } from "../types.ts";
 import { type ChatEnvironment, type ChatKeys, DEFAULT_CHAT_KEYS, type RenderContext } from "./context.ts";
 import { EntryState } from "./entry-state.ts";
-import type { TranscriptItem } from "./items.ts";
-import { neutralizeItem } from "./neutralize-item.ts";
+import type { ExploreEntry, ExploreItem, TranscriptItem } from "./items.ts";
+import { neutralizeExploreEntry, neutralizeItem } from "./neutralize-item.ts";
 import { itemAnimation, itemTimeKey, renderItem } from "./render-item.ts";
 
 export interface TranscriptOptions {
 	readonly theme: Theme;
+	/** Mark user rows for the fullscreen renderer's prompt-jump actions. */
+	readonly markPrompts?: boolean;
 	readonly clock: FrameClock;
 	readonly hints: KeybindingHints;
 	readonly env: ChatEnvironment;
@@ -29,6 +32,7 @@ export interface TranscriptStats {
 	compositions: number;
 	/** Rows written into the document: bounded by the changed tail, not by the transcript's length. */
 	rowsWritten: number;
+	exploreEntriesUpdated: number;
 }
 
 interface Entry {
@@ -49,7 +53,7 @@ interface Entry {
  * Updates only mark elements dirty; the rows are built once per frame, when the renderer calls `render`.
  */
 export class Transcript implements IncrementalComponent {
-	readonly stats: TranscriptStats = { itemRenders: 0, compositions: 0, rowsWritten: 0 };
+	readonly stats: TranscriptStats = { itemRenders: 0, compositions: 0, rowsWritten: 0, exploreEntriesUpdated: 0 };
 	private readonly clock: FrameClock;
 	private readonly hints: KeybindingHints;
 	private readonly env: ChatEnvironment;
@@ -58,10 +62,13 @@ export class Transcript implements IncrementalComponent {
 	private readonly onRenderError: ((error: Error, source: string) => void) | undefined;
 	private readonly byId = new Map<string, Entry>();
 	private readonly live = new Set<Entry>();
+	private readonly exploreEntries = new Map<string, ExploreEntry[]>();
 	private entries: Entry[] = [];
 	private theme: Theme;
 	private expanded = false;
 	private hideThinking = false;
+	private hiddenThinkingLabel?: string;
+	private readonly markPrompts: boolean;
 	/** Raised whenever every element must render again (width, theme, expansion, thinking visibility). */
 	private generation = 0;
 	private renderedWidth = -1;
@@ -82,6 +89,7 @@ export class Transcript implements IncrementalComponent {
 
 	constructor(options: TranscriptOptions) {
 		this.theme = options.theme;
+		this.markPrompts = options.markPrompts ?? false;
 		this.clock = options.clock;
 		this.hints = options.hints;
 		this.env = options.env;
@@ -98,7 +106,31 @@ export class Transcript implements IncrementalComponent {
 		const existing = this.byId.get(incoming.id);
 		if (existing !== undefined && existing.item.revision === incoming.revision && existing.item.kind === incoming.kind)
 			return;
-		const item = neutralizeItem(incoming);
+		this.exploreEntries.delete(incoming.id);
+		this.commitItem(neutralizeItem(incoming));
+	}
+
+	/** Apply changed positions in a streaming exploration without copying settled entries. */
+	updateExplore(item: ExploreItem, positions: ReadonlySet<number>): void {
+		let entries = this.exploreEntries.get(item.id);
+		if (entries === undefined) {
+			entries = item.entries.map(neutralizeExploreEntry);
+			this.exploreEntries.set(item.id, entries);
+			this.stats.exploreEntriesUpdated += entries.length;
+		} else {
+			for (const position of positions) {
+				const entry = item.entries[position];
+				if (entry) {
+					entries[position] = neutralizeExploreEntry(entry);
+					this.stats.exploreEntriesUpdated++;
+				}
+			}
+		}
+		this.commitItem({ ...item, entries });
+	}
+
+	private commitItem(item: TranscriptItem): void {
+		const existing = this.byId.get(item.id);
 		if (existing === undefined) {
 			const entry = this.createEntry(item, this.entries.length);
 			this.entries.push(entry);
@@ -117,6 +149,7 @@ export class Transcript implements IncrementalComponent {
 		const entry = this.byId.get(id);
 		if (entry === undefined) return;
 		this.byId.delete(id);
+		this.exploreEntries.delete(id);
 		this.live.delete(entry);
 		this.entries.splice(entry.index, 1);
 		for (let index = entry.index; index < this.entries.length; index++) {
@@ -129,6 +162,7 @@ export class Transcript implements IncrementalComponent {
 	/** Removes every element. */
 	clear(): void {
 		this.byId.clear();
+		this.exploreEntries.clear();
 		this.live.clear();
 		this.entries = [];
 		this.markDirty(0);
@@ -145,6 +179,17 @@ export class Transcript implements IncrementalComponent {
 		if (this.hideThinking === hide) return;
 		this.hideThinking = hide;
 		this.rerenderAll();
+	}
+
+	setHiddenThinkingLabel(label?: string): void {
+		const clean = label === undefined ? undefined : sanitizeLine(label);
+		if (this.hiddenThinkingLabel === clean) return;
+		this.hiddenThinkingLabel = clean;
+		for (const entry of this.entries) {
+			if (entry.item.kind !== "assistant" || !entry.item.content.some((part) => part.type === "thinking")) continue;
+			entry.localRevision++;
+			this.markDirty(entry.index);
+		}
 	}
 
 	setTheme(theme: Theme): void {
@@ -279,7 +324,10 @@ export class Transcript implements IncrementalComponent {
 		this.stats.itemRenders++;
 		this.rendering = entry;
 		try {
-			entry.lines = Object.freeze(fitLines(renderItem(entry.item, entry.state, ctx), ctx.width));
+			const lines = fitLines(renderItem(entry.item, entry.state, ctx), ctx.width);
+			const first = lines[0];
+			if (this.markPrompts && entry.item.kind === "user" && first !== undefined) lines[0] = `\x1b]133;A\x07${first}`;
+			entry.lines = Object.freeze(lines);
 		} finally {
 			this.rendering = undefined;
 		}
@@ -303,6 +351,7 @@ export class Transcript implements IncrementalComponent {
 			width,
 			expanded: this.expanded,
 			hideThinking: this.hideThinking,
+			hiddenThinkingLabel: this.hiddenThinkingLabel,
 			frame: this.clock.current(),
 			keys: this.keys,
 			hints: this.hints,

@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { Text, TuiMainScreen } from "@better-pi/tui";
+import { Text, TuiAltScreen, TuiMainScreen } from "@better-pi/tui";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
@@ -296,13 +296,15 @@ it("drains input and restores the cursor after renderer startup throws", async (
 it("renders only the active tail while a long session streams", async () => {
 	const { runtime, session } = await fixture([fauxAssistantMessage("The streamed answer is `here`.")], {
 		tokensPerSecond: 80,
+		models: [{ id: "large-window", contextWindow: 2_000_000 }],
 	});
-	for (let i = 0; i < 1000; i++) {
+	for (let i = 0; i < 15001; i++) {
 		await session.appendMessage({ role: "user", content: `historical message ${i}`, timestamp: i });
 	}
 	const ui = await run(runtime);
-	await ui.see("historical message 999");
+	await ui.see("historical message 15000");
 	const before = { ...ui.app.transcript.stats };
+	const presentationBefore = ui.app.presentationStats.assistantSnapshots;
 	const renderer = ui.app.tui;
 	expect(renderer).toBeInstanceOf(TuiMainScreen);
 	if (!(renderer instanceof TuiMainScreen)) throw new Error("Expected regular renderer");
@@ -321,6 +323,7 @@ it("renders only the active tail while a long session streams", async () => {
 	expect(ui.app.transcript.stats.itemRenders - before.itemRenders).toBeLessThan(60);
 	expect(ui.app.transcript.stats.rowsWritten - before.rowsWritten).toBeLessThan(150);
 	expect(largestDiff).toBeLessThan(100);
+	expect(ui.app.presentationStats.assistantSnapshots - presentationBefore).toBeLessThanOrEqual(updates + 2);
 	await ui.quit();
 });
 
@@ -487,4 +490,65 @@ it("stops the renderer and reports a cleanup failure when input draining rejects
 	expect(terminal.output).toContain("stop");
 	expect(terminal.output.at(-1)).toBe("show");
 	expect(reportError).toHaveBeenCalledWith(expect.any(AggregateError));
+});
+
+it.each([200, 15_001])("Fullscreen copies only the changed tail with %i historical messages", async (count) => {
+	const { runtime, session } = await fixture(
+		[fauxAssistantMessage("Bounded fullscreen streaming answer ".repeat(12))],
+		{
+			models: [{ id: "large-window", contextWindow: 2_000_000 }],
+			tokensPerSecond: 2500,
+		},
+	);
+	for (let index = 0; index < count; index++) {
+		await session.appendMessage({ role: "user", content: `History row ${index}`, timestamp: index });
+	}
+	const ui = await run(runtime, { tuiMode: "fullscreen" });
+	await ui.see(`History row ${count - 1}`);
+	const rowsCopied = ui.app.transcriptRowsCopied;
+	const written = ui.app.transcript.stats.rowsWritten;
+	ui.terminal.enter("Stream bounded output");
+	await ui.see("Bounded fullscreen streaming answer");
+	await vi.waitFor(() => expect(runtime.isIdle).toBe(true));
+	expect(ui.app.transcriptRowsCopied - rowsCopied).toBeGreaterThan(0);
+	expect(ui.app.transcriptRowsCopied - rowsCopied).toBeLessThan(500);
+	expect(ui.app.transcript.stats.rowsWritten - written).toBeLessThan(500);
+	await ui.quit();
+});
+
+it("Writes a renderer startup error to stderr after restoring the terminal", async () => {
+	const { runtime } = await fixture();
+	class BrokenStartup extends RecordingTerminal {
+		override start(): void {
+			super.start();
+			throw new Error("startup stderr fixture");
+		}
+	}
+	const terminal = new BrokenStartup();
+	const write = vi.fn((message: string) => {
+		expect(message).toContain("startup stderr fixture");
+		expect(terminal.output.at(-1)).toBe("show");
+		return true;
+	});
+	const { runInteractiveMode } = await import("../../../src/modes/interactive/index.ts");
+	expect(await runInteractiveMode(runtime, { terminal, stderr: { write }, readKeybindings: () => undefined })).toBe(1);
+	expect(write).toHaveBeenCalledOnce();
+});
+
+it("Fullscreen prompt navigation jumps to the marked user rows", async () => {
+	const { runtime, session } = await fixture();
+	for (let index = 0; index < 35; index++) {
+		await session.appendMessage({ role: "user", content: `Marked message ${index}`, timestamp: index });
+	}
+	const ui = await run(runtime, { tuiMode: "fullscreen" });
+	await ui.see("Marked message 34");
+	const renderer = ui.app.tui;
+	if (!(renderer instanceof TuiAltScreen)) throw new Error("Expected fullscreen");
+	const initial = renderer.viewportTop;
+	ui.terminal.key("\x1b[1;5A");
+	await vi.waitFor(() => expect(renderer.viewportTop).toBeLessThan(initial));
+	const previous = renderer.viewportTop;
+	ui.terminal.key("\x1b[1;5B");
+	await vi.waitFor(() => expect(renderer.viewportTop).toBeGreaterThan(previous));
+	await ui.quit();
 });

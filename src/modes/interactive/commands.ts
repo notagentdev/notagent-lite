@@ -35,6 +35,7 @@ interface CommandHost {
 	quit(): void;
 	copy(): Promise<void>;
 	hooks(): readonly HookDeclaration[] | undefined;
+	credentialsChanged(): void;
 	previewTheme(name: string): void;
 	toggleThinking(hide: boolean): void;
 	signal: AbortSignal;

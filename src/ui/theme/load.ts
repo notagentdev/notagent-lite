@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
-import { parseColor, type TerminalColorMode } from "@better-pi/tui";
-import type { ThemeColorValue } from "../types.ts";
+import { type Color, colorToHex, parseColor, type TerminalColorMode } from "@better-pi/tui";
+import type { ThemeColorValue, Theme as ThemeContract } from "../types.ts";
 import { DARK_THEME, LIGHT_THEME } from "./builtin.ts";
 import { type ResolvedColorValue, Theme, type ThemeOptions } from "./theme.ts";
 import { isUiToken, THEME_TOKENS, TOKEN_NAMES, tokenRecord, type UiThemeJson, type UiToken } from "./tokens.ts";
@@ -15,6 +15,27 @@ const EXPORT_KEYS = new Set(["pageBg", "cardBg", "infoBg"]);
 /** One of the built-in themes. */
 export function createBuiltinTheme(name: BuiltinThemeName, mode: TerminalColorMode, options: ThemeOptions = {}): Theme {
 	return createTheme(BUILTIN_THEMES[name], mode, options);
+}
+
+/** Adapt a compatible extension theme to the additional tokens used by chat. */
+export function adaptTheme(theme: ThemeContract): Theme {
+	if (theme instanceof Theme) return theme;
+	const mode = theme.getColorMode();
+	const fallback = createBuiltinTheme(theme.appearance, mode);
+	const colors: Partial<Record<UiToken, Color>> = theme.colors;
+	return new Theme(
+		tokenRecord((token) => {
+			const color = colors[token] ?? fallback.colors[token];
+			return color.kind === "indexed" ? color.index : colorToHex(color);
+		}),
+		mode,
+		{
+			name: theme.name,
+			sourcePath: theme.sourcePath,
+			sourceInfo: theme.sourceInfo,
+			appearance: theme.appearance,
+		},
+	);
 }
 
 /** A theme from a validated document: variables resolved, optional tokens filled from their fallbacks. */

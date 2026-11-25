@@ -90,7 +90,7 @@ function neutralizeContentBlock(block: TextContent | ImageContent): TextContent 
 		: { ...block, mimeType: sanitizeText(block.mimeType) };
 }
 
-function neutralizeExploreEntry(entry: ExploreEntry): ExploreEntry {
+export function neutralizeExploreEntry(entry: ExploreEntry): ExploreEntry {
 	return { ...entry, args: sanitizeRecord(entry.args) };
 }
 

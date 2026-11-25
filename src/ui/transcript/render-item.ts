@@ -8,7 +8,7 @@ import { renderBashMode } from "./bash-mode.ts";
 import type { RenderContext } from "./context.ts";
 import { renderCustomMessage } from "./custom-message.ts";
 import type { EntryState } from "./entry-state.ts";
-import { exploreState, isExploreSettled, renderExploreBlock } from "./explore-block.ts";
+import { exploreState, exploreTotals, isExploreSettled, renderExploreBlock } from "./explore-block.ts";
 import type { TranscriptItem } from "./items.ts";
 import { renderBranchSummary, renderCompaction, renderSkill } from "./message-blocks.ts";
 import { renderNotice } from "./notices.ts";
@@ -66,7 +66,7 @@ export function itemAnimation(item: TranscriptItem, theme: Theme): AnimationDema
 		case "explore":
 			return {
 				shimmer: false,
-				blink: exploreState(item) === "running" || item.entries.some((entry) => entry.status === "running"),
+				blink: exploreState(item) === "running" || exploreTotals(item).running > 0,
 				timers: !isExploreSettled(item) && item.startedAt !== undefined,
 			};
 		case "bashMode":

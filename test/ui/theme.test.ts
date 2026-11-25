@@ -264,3 +264,12 @@ describe("component themes and highlighting", () => {
 		expect(getLanguageFromPath("notes")).toBeUndefined();
 	});
 });
+
+it("Adapts a structural extension theme to chat tokens", async () => {
+	const { liveTheme } = await import("../../src/compat/active-theme.ts");
+	const { adaptTheme } = await import("../../src/ui/index.ts");
+	const adapted = adaptTheme(liveTheme);
+	expect(adapted.name).toBe(liveTheme.name);
+	expect(adapted.colors.text).toEqual(liveTheme.colors.text);
+	expect(adapted.getRgb("scrollbarThumb")).toBeDefined();
+});

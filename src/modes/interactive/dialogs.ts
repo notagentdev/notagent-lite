@@ -126,10 +126,7 @@ export class Dialogs {
 			if (options.overlay) {
 				const getOptions = options.overlayOptions;
 				// The renderer retains the options object and reads it when resolving each frame.
-				const overlayOptions =
-					typeof getOptions === "function"
-						? new Proxy<OverlayOptions>({}, { get: (_target, key) => Reflect.get(getOptions(), key) })
-						: getOptions;
+				const overlayOptions = typeof getOptions === "function" ? dynamicOptions(getOptions) : getOptions;
 				dialog.overlay = this.tui.showOverlay(component, overlayOptions);
 				options.onHandle?.(dialog.overlay);
 			}
@@ -200,4 +197,42 @@ function captureInput(component: Component): Component {
 		component.handleInput ? { handleInput: component.handleInput.bind(component) } : {},
 		component.handleMouse ? { handleMouse: component.handleMouse.bind(component) } : {},
 	);
+}
+
+function dynamicOptions(options: () => OverlayOptions): OverlayOptions {
+	return {
+		get width() {
+			return options().width;
+		},
+		get minWidth() {
+			return options().minWidth;
+		},
+		get maxHeight() {
+			return options().maxHeight;
+		},
+		get anchor() {
+			return options().anchor;
+		},
+		get offsetX() {
+			return options().offsetX;
+		},
+		get offsetY() {
+			return options().offsetY;
+		},
+		get row() {
+			return options().row;
+		},
+		get col() {
+			return options().col;
+		},
+		get margin() {
+			return options().margin;
+		},
+		get visible() {
+			return options().visible;
+		},
+		get nonCapturing() {
+			return options().nonCapturing;
+		},
+	};
 }

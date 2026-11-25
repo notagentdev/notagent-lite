@@ -18,6 +18,7 @@ interface AuthHost {
 	ui: ExtensionUIContext;
 	notices: Notices;
 	signal: AbortSignal;
+	credentialsChanged(): void;
 }
 
 function present(event: AuthEvent, notices: Notices): void {
@@ -135,6 +136,7 @@ export function authCommands(host: AuthHost) {
 				prompt: promptUser,
 				notify: (event) => present(event, host.notices),
 			});
+			host.credentialsChanged();
 			host.notices.show(`Logged in to ${provider.name}.`);
 		},
 		async logout(args: string) {
@@ -163,6 +165,7 @@ export function authCommands(host: AuthHost) {
 			if (!stored.some(({ providerId }) => providerId === id)) throw new Error(`No stored credentials for ${id}`);
 			if (!(await host.ui.confirm("Log out", `Remove stored credentials for ${id}?`))) return;
 			await models.logout(id, { signal: host.signal });
+			host.credentialsChanged();
 			host.notices.show(`Logged out of ${id}.`);
 		},
 	};

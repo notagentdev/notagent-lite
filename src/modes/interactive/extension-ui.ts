@@ -30,6 +30,7 @@ import type { ReadonlyFooterDataProvider, Theme } from "../../ui/types.ts";
 import type { Blocked, Dialogs, DisposableComponent } from "./dialogs.ts";
 
 interface ExtensionView {
+	current(): void;
 	tui: TUI;
 	dialogs: Dialogs;
 	clock: FrameClock;
@@ -83,8 +84,10 @@ export function createExtensionUI(view: ExtensionView) {
 			all.filter(({ below }) => below).map(({ component }) => component),
 		);
 	};
+	const current = view.current;
 	const ui: ExtensionUIContext = {
 		select(title, options, opts) {
+			current();
 			const config = dialogOptions(title, "question", opts);
 			return view.dialogs.open<string | undefined>(
 				(onDone) =>
@@ -100,6 +103,7 @@ export function createExtensionUI(view: ExtensionView) {
 			);
 		},
 		confirm(title, message, opts) {
+			current();
 			const config = dialogOptions(title, "permission", opts);
 			return view.dialogs.open<boolean>(
 				(onDone) => createConfirmDialog(context(), { title, message, ...config, onDone }),
@@ -108,6 +112,7 @@ export function createExtensionUI(view: ExtensionView) {
 			);
 		},
 		input(title, placeholder, opts) {
+			current();
 			const config = dialogOptions(title, "question", opts);
 			return view.dialogs.open<string | undefined>(
 				(onDone) => new InputDialog(context(), { title, placeholder, ...config, onDone }),
@@ -116,6 +121,7 @@ export function createExtensionUI(view: ExtensionView) {
 			);
 		},
 		editor(title, prefill) {
+			current();
 			return view.dialogs.open<string | undefined>(
 				(onDone) =>
 					new EditorDialog(view.tui, context(), {
@@ -128,8 +134,12 @@ export function createExtensionUI(view: ExtensionView) {
 				{ blocked: { kind: "question", message: title } },
 			);
 		},
-		notify: view.notify,
+		notify(message, type) {
+			current();
+			view.notify(message, type);
+		},
 		onTerminalInput(handler) {
+			current();
 			const remove = view.tui.addInputListener(handler);
 			const dispose = () => {
 				remove();
@@ -139,6 +149,7 @@ export function createExtensionUI(view: ExtensionView) {
 			return dispose;
 		},
 		setStatus(key, value) {
+			current();
 			if (value === undefined) statuses.delete(key);
 			else statuses.set(key, sanitizeText(value));
 			view.changed();
@@ -148,6 +159,7 @@ export function createExtensionUI(view: ExtensionView) {
 			content: string[] | ((tui: TUI, theme: Theme) => DisposableComponent) | undefined,
 			options?: ExtensionWidgetOptions,
 		) {
+			current();
 			const previous = widgets.get(key);
 			const component =
 				typeof content === "function"
@@ -161,11 +173,12 @@ export function createExtensionUI(view: ExtensionView) {
 			updateWidgets();
 		},
 		setFooter(factory) {
+			current();
 			const subscriptions = new Set<() => void>();
 			try {
 				const component = factory?.(view.tui, view.theme(), {
 					...view.footerData,
-					getExtensionStatuses: () => new Map(statuses),
+
 					onBranchChange(callback) {
 						const remove = view.footerData.onBranchChange(callback);
 						const dispose = () => {
@@ -186,9 +199,13 @@ export function createExtensionUI(view: ExtensionView) {
 			}
 		},
 		setHeader(factory) {
+			current();
 			view.replaceHeader(factory?.(view.tui, view.theme()));
 		},
-		setTitle: view.setTitle,
+		setTitle(title) {
+			current();
+			view.setTitle(title);
+		},
 		custom<T>(
 			factory: (
 				tui: TUI,
@@ -203,6 +220,7 @@ export function createExtensionUI(view: ExtensionView) {
 				blocked?: Blocked;
 			},
 		) {
+			current();
 			return view.dialogs.open<T>(
 				(done) => factory(view.tui, view.theme(), view.keys, done),
 				() => {
@@ -212,48 +230,92 @@ export function createExtensionUI(view: ExtensionView) {
 			);
 		},
 		pasteToEditor(text) {
+			current();
 			view.editor().handleInput(`\x1b[200~${text}\x1b[201~`);
 			view.changed();
 		},
 		setEditorText(text) {
+			current();
 			view.editor().setText(text);
 			view.changed();
 		},
 		getEditorText() {
+			current();
 			const editor = view.editor();
 			return editor.getExpandedText?.() ?? editor.getText();
 		},
 		addAutocompleteProvider(factory) {
+			current();
+			if (!view.editor().setAutocompleteProvider)
+				throw new Error("The current editor does not support autocomplete providers");
 			providers.push(factory);
-			autocomplete();
+			try {
+				autocomplete();
+			} catch (error) {
+				providers.pop();
+				throw error;
+			}
 		},
 		setEditorComponent(factory) {
-			view.makeEditor(factory);
+			current();
+			const create =
+				factory && providers.length > 0
+					? (...args: Parameters<EditorFactory>) => {
+							const editor = factory(...args);
+							if (!editor.setAutocompleteProvider)
+								throw new Error("The replacement editor does not support registered autocomplete providers");
+							return editor;
+						}
+					: factory;
+			view.makeEditor(create);
 			editorFactory = factory;
 			autocomplete();
 		},
-		getEditorComponent: () => editorFactory,
+		getEditorComponent() {
+			current();
+			return editorFactory;
+		},
 		get theme() {
+			current();
 			return view.theme();
 		},
-		getAllThemes: view.themes,
-		getTheme: view.getTheme,
-		setTheme: view.setTheme,
-		getToolsExpanded: view.getToolsExpanded,
-		setToolsExpanded: view.setToolsExpanded,
+		getAllThemes() {
+			current();
+			return view.themes();
+		},
+		getTheme(name) {
+			current();
+			return view.getTheme(name);
+		},
+		setTheme(theme) {
+			current();
+			return view.setTheme(theme);
+		},
+		getToolsExpanded() {
+			current();
+			return view.getToolsExpanded();
+		},
+		setToolsExpanded(expanded) {
+			current();
+			return view.setToolsExpanded(expanded);
+		},
 		setWorkingMessage(message) {
+			current();
 			workingMessage = message;
 			working();
 		},
 		setWorkingVisible(visible) {
+			current();
 			workingVisible = visible;
 			working();
 		},
 		setWorkingIndicator(indicator) {
-			workingIndicator = indicator;
+			current();
+			workingIndicator = indicator && { ...indicator, frames: indicator.frames?.slice() };
 			working();
 		},
 		setHiddenThinkingLabel(label) {
+			current();
 			view.hiddenThinkingLabel(label);
 		},
 	};
@@ -275,6 +337,7 @@ export function createExtensionUI(view: ExtensionView) {
 			workingVisible = true;
 			workingIndicator = undefined;
 			working();
+			view.hiddenThinkingLabel(undefined);
 		},
 	};
 }

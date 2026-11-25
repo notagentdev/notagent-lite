@@ -146,3 +146,17 @@ describe("JSON answers", () => {
 		expect(frame(view.render(theme, '{"a":1}', false, 40))).toEqual(["```json", "  {", '    "a": 1', "  }", "```"]);
 	});
 });
+
+it.each([
+	["fenced code", `\`\`\`text\n${"large code row\n".repeat(2500)}\`\`\``],
+	["a completed simple list", "- Large list item\n".repeat(2500).trimEnd()],
+])("Keeps %s unchanged as the following paragraph streams", (kind, block) => {
+	expect(kind).toBeTruthy();
+	const markdown = new ChatMarkdown({ paddingX: 0 });
+	const text = `${block}\n\nFirst tail`;
+	markdown.renderRows(theme, text, true, 60);
+	const before = markdown.stats.sourceCharacters;
+	const after = `${text} grew`;
+	expect([...markdown.renderRows(theme, after, true, 60)]).toEqual([...whole(after, 60)]);
+	expect(markdown.stats.sourceCharacters - before).toBeLessThan(100);
+});

@@ -88,10 +88,21 @@ export interface ExploreEntry {
 	readonly status: DotState;
 }
 
+export interface ExploreTotals {
+	readonly reads: number;
+	readonly searches: number;
+	readonly listings: number;
+	readonly failed: number;
+	readonly running: number;
+	readonly queued: number;
+}
+
 /** Consecutive read-only calls grouped into one block. */
 export interface ExploreItem extends ItemBase {
 	readonly kind: "explore";
 	readonly entries: readonly ExploreEntry[];
+	/** Indexed totals maintained by a streaming owner. */
+	readonly totals?: ExploreTotals;
 	/** Still accepting calls: no other row, message or the end of the run has closed it. */
 	readonly open: boolean;
 	/** Loaded from a session: settled, without a runtime. */

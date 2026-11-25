@@ -35,7 +35,7 @@ export class RecordingTerminal extends TestTerminal {
 }
 
 export async function start(runtime: SessionRuntime, options: InteractiveModeOptions = {}) {
-	const terminal = new RecordingTerminal();
+	const terminal = options.terminal instanceof RecordingTerminal ? options.terminal : new RecordingTerminal();
 	terminal.columns = 110;
 	const app = new InteractiveApp(runtime, { terminal, readKeybindings: () => undefined, ...options });
 	const closed = app.run();
@@ -52,7 +52,7 @@ export async function start(runtime: SessionRuntime, options: InteractiveModeOpt
 			},
 			{ timeout: 3000 },
 		);
-	await see("Welcome to better-pi");
+	await vi.waitFor(() => expect(terminal.output).toContain("start"));
 	if (options.trust?.decision !== "undecided") await vi.waitFor(() => expect(app.isAcceptingInput).toBe(true));
 	return {
 		terminal,

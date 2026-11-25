@@ -11,9 +11,15 @@ export class Notices {
 	private readonly transcript: Transcript;
 	private serial = 0;
 	private faults: string[] = [];
+	private loadDiagnostics = new Set<string>();
 
 	constructor(transcript: Transcript) {
 		this.transcript = transcript;
+	}
+
+	reset(): void {
+		this.faults = [];
+		this.loadDiagnostics.clear();
 	}
 
 	show(text: string, level: NoticeItem["level"] = "status"): void {
@@ -36,8 +42,16 @@ export class Notices {
 	}
 
 	hookDeclaration(diagnostic: HookLoadDiagnostic): void {
+		const text = this.recordHookDeclaration(diagnostic);
+		if (text) this.show(text, "warning");
+	}
+
+	recordHookDeclaration(diagnostic: HookLoadDiagnostic): string | undefined {
 		const prefix = `Hook declaration in ${diagnostic.source}: `;
-		this.show(diagnostic.message.startsWith(prefix) ? diagnostic.message : prefix + diagnostic.message, "warning");
+		const text = diagnostic.message.startsWith(prefix) ? diagnostic.message : prefix + diagnostic.message;
+		if (this.loadDiagnostics.has(text)) return;
+		this.loadDiagnostics.add(text);
+		return text;
 	}
 
 	hooks(declarations: readonly HookDeclaration[] | undefined): void {
@@ -52,6 +66,7 @@ export class Notices {
 					)
 					.join("\n"),
 			);
+		if (this.loadDiagnostics.size) this.show([...this.loadDiagnostics].join("\n"), "warning");
 		if (this.faults.length) this.show(this.faults.join("\n"), "warning");
 	}
 

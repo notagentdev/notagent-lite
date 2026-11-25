@@ -68,7 +68,7 @@ function textBlockRows(
 ): string[] {
 	const layout = markerLayout(ctx.width, ctx.env.outputPad);
 	const markdown = state.markdown(`text-${index}`, ASSISTANT_TEXT);
-	const content = markdown.render(ctx.theme, text.trim(), item.streaming, layout.contentWidth);
+	const content = markdown.renderRows(ctx.theme, text.trim(), item.streaming, layout.contentWidth);
 	return applyMarker(content, ctx.theme.fg("text", ASSISTANT_MARKER), layout, ctx.width);
 }
 
@@ -83,7 +83,7 @@ function thinkingRows(
 	const { theme, width } = ctx;
 	const isLastRun = !rest.some((block) => block.type === "thinking");
 	const running = isLastRun && isThinkingRunning(item);
-	let heading = `${theme.fg("muted", "*")} ${theme.fg("muted", running ? "Thinking" : "Thought")}`;
+	let heading = `${theme.fg("muted", "*")} ${theme.fg("muted", running ? "Thinking" : !ctx.expanded && ctx.hiddenThinkingLabel !== undefined ? ctx.hiddenThinkingLabel : "Thought")}`;
 	const duration = thinkingDuration(item, running, isLastRun, ctx.frame.now);
 	if (duration !== undefined) {
 		heading += ` ${theme.fg("dim", "(")}${theme.fg("thinkingText", duration)}${theme.fg("dim", ")")}`;
@@ -93,7 +93,7 @@ function thinkingRows(
 	if (!ctx.expanded) return rows;
 	const padding = Math.max(ctx.env.outputPad + 1, 2);
 	const markdown = state.markdown(`thinking-${runStart}`, thinkingText(padding));
-	return [...rows, ...markdown.render(theme, text, item.streaming, width)];
+	return [...rows, ...markdown.renderRows(theme, text, item.streaming, width)];
 }
 
 function thinkingDuration(item: AssistantItem, running: boolean, isLastRun: boolean, now: number): string | undefined {

@@ -17,6 +17,8 @@ export interface MarkdownStyle {
 /** Counters for tests and diagnostics: how often a markdown chunk was laid out. */
 export interface MarkdownStats {
 	chunkRenders: number;
+	/** Source characters laid out in changed or newly committed chunks. */
+	sourceCharacters: number;
 }
 
 interface Chunk {
@@ -40,29 +42,44 @@ const STRUCTURAL_CHARACTERS = /[|<[\]]/;
  * rendering the whole text at once.
  */
 export class ChatMarkdown {
-	readonly stats: MarkdownStats = { chunkRenders: 0 };
+	readonly stats: MarkdownStats = { chunkRenders: 0, sourceCharacters: 0 };
 	private readonly style: MarkdownStyle;
 	private theme: Theme | undefined;
 	private chunks: Chunk[] = [];
 	private committedPrefix = "";
 	private tail: Chunk | undefined;
+	private frameWidth?: number;
+	private renderedChunks = 0;
+	private settledRows = 0;
+	private rows: string[] = [];
 
 	constructor(style: MarkdownStyle) {
 		this.style = style;
 	}
 
-	/** The rows of `text` at `width`; rows are padded to the width by the renderer. */
+	/** The rows at this width, valid until the next render of this slot. */
 	render(theme: Theme, text: string, streaming: boolean, width: number): string[] {
+		return [...this.renderRows(theme, text, streaming, width)];
+	}
+
+	renderRows(theme: Theme, text: string, streaming: boolean, width: number): readonly string[] {
 		this.update(theme, text, streaming);
-		const rows: string[] = [];
-		for (const chunk of this.chunks) {
-			appendRows(rows, this.renderChunk(chunk, width));
-			rows.push(blankRow(width));
+		if (width !== this.frameWidth) {
+			this.frameWidth = width;
+			this.renderedChunks = this.settledRows = 0;
 		}
+		this.rows.length = this.settledRows;
+		while (this.renderedChunks < this.chunks.length) {
+			const chunk = this.chunks[this.renderedChunks++];
+			if (!chunk) break;
+			appendRows(this.rows, this.renderChunk(chunk, width));
+			this.rows.push(blankRow(width));
+		}
+		this.settledRows = this.rows.length;
 		const tailRows = this.tail ? this.renderChunk(this.tail, width) : [];
-		if (tailRows.length === 0) rows.pop();
-		appendRows(rows, tailRows);
-		return rows;
+		if (tailRows.length === 0 && this.rows.length > 0) return this.rows.slice(0, -1);
+		appendRows(this.rows, tailRows);
+		return this.rows;
 	}
 
 	private update(theme: Theme, text: string, streaming: boolean): void {
@@ -82,15 +99,16 @@ export class ChatMarkdown {
 		this.chunks = [];
 		this.committedPrefix = "";
 		this.tail = undefined;
+		this.rows = [];
+		this.renderedChunks = this.settledRows = 0;
 	}
 
 	private commitParagraphs(theme: Theme, text: string): void {
 		for (;;) {
 			const start = this.committedPrefix.length;
-			const end = text.indexOf("\n\n", start);
-			if (end < 0) return;
+			const end = closedBlock(text, start);
+			if (end === undefined) return;
 			const paragraph = text.slice(start, end);
-			if (!isPlainParagraph(paragraph)) return;
 			let next = end + 2;
 			while (text.charAt(next) === "\n") next++;
 			this.chunks.push(this.createChunk(theme, paragraph));
@@ -132,6 +150,7 @@ export class ChatMarkdown {
 			chunk.lines = chunk.markdown.render(width);
 			chunk.width = width;
 			this.stats.chunkRenders++;
+			this.stats.sourceCharacters += chunk.source.length;
 		}
 		return chunk.lines;
 	}
@@ -141,4 +160,30 @@ export class ChatMarkdown {
 function isPlainParagraph(paragraph: string): boolean {
 	if (paragraph.trim() === "" || STRUCTURAL_CHARACTERS.test(paragraph.replace(SELF_CONTAINED_INLINE, ""))) return false;
 	return paragraph.split("\n").every((line) => !STRUCTURAL_LINE_START.test(line));
+}
+
+/** Fences are independent once their closing delimiter and following blank row have arrived. */
+function closedBlock(text: string, start: number): number | undefined {
+	const blank = text.indexOf("\n\n", start);
+	if (blank < 0) return undefined;
+	const headerEnd = text.indexOf("\n", start);
+	const opening = /^( {0,3})(`{3,}|~{3,})[^\n]*$/.exec(text.slice(start, headerEnd));
+	const marker = opening?.[2];
+	if (marker) {
+		const closing = new RegExp(`^ {0,3}${marker[0]}{${marker.length},}[ \t]*\n\n`, "gm");
+		closing.lastIndex = headerEnd + 1;
+		const match = closing.exec(text);
+		return match ? text.indexOf("\n", match.index) : undefined;
+	}
+	const paragraph = text.slice(start, blank);
+	if (isPlainParagraph(paragraph)) return blank;
+	// A simple list can terminate safely at an unindented, non-list paragraph. Keep mixed blocks and
+	// reference markup together so that later definitions can still affect the open tail.
+	const next = /^\n+([^\n]+)/.exec(text.slice(blank))?.[1];
+	const listLine = /^(?:[-*+] |\d+[.)] )(.+)$/;
+	const isSimpleList = paragraph.split("\n").every((line) => {
+		const content = listLine.exec(line)?.[1];
+		return content !== undefined && isPlainParagraph(content);
+	});
+	return isSimpleList && next && isPlainParagraph(next) ? blank : undefined;
 }
