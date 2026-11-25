@@ -8,6 +8,7 @@ interface SpawnedProcess {
 	readonly stdin: Writable | null;
 	readonly stdout: Readable | null;
 	readonly stderr: Readable | null;
+	once(event: "spawn", listener: () => void): void;
 	once(event: "error", listener: (error: Error) => void): void;
 	once(event: "exit" | "close", listener: (code: number | null, signal: NodeJS.Signals | null) => void): void;
 	kill(): void;
@@ -22,6 +23,7 @@ export type SpawnProcess = (
 		env?: NodeJS.ProcessEnv;
 		detached?: boolean;
 		windowsHide: boolean;
+		windowsVerbatimArguments?: boolean;
 		stdio: "ignore" | ["ignore" | "pipe", "pipe", "pipe"];
 	},
 ) => SpawnedProcess;
@@ -49,13 +51,13 @@ function signalProcess(pid: number, signal: NodeJS.Signals | 0, kill: typeof pro
 	}
 }
 
-export async function terminateTree(pid: number, host: ProcessHost): Promise<boolean> {
+export async function terminateTree(pid: number, host: ProcessHost): Promise<"gone" | "terminated" | "unknown"> {
 	const kill = host.kill ?? process.kill;
 	if (host.platform !== "win32") {
-		if (!signalProcess(-pid, "SIGTERM", kill)) return true;
+		if (!signalProcess(-pid, "SIGTERM", kill)) return "gone";
 		await delay(150);
 		signalProcess(-pid, "SIGKILL", kill);
-		return true;
+		return "terminated";
 	}
 
 	const systemRoot = Object.entries(host.env).find(([key]) => key.toLowerCase() === "systemroot")?.[1];
@@ -86,11 +88,11 @@ export async function terminateTree(pid: number, host: ProcessHost): Promise<boo
 				else reject(new Error(`taskkill failed for PID ${pid} (exit ${code ?? signal})`));
 			});
 		});
-		return true;
+		return "terminated";
 	} catch (error) {
 		// The root can exit before its JavaScript exit event is delivered.
 		try {
-			if (!signalProcess(pid, 0, kill)) return false;
+			if (!signalProcess(pid, 0, kill)) return "unknown";
 		} catch (probeError) {
 			throw new AggregateError([error, probeError], error instanceof Error ? error.message : String(error));
 		}

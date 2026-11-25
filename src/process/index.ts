@@ -1,9 +1,12 @@
 import { constants as bufferConstants } from "node:buffer";
 import { PassThrough } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
+import { exitStatus, type ProcessCleanup, type ProcessExit, type ProcessOutcome, validDeadline } from "./outcome.ts";
 import { type ProcessHost, processHost, terminateTree } from "./terminate.ts";
 
 export { InvalidBrowserUrlError, openBrowser } from "./open-browser.ts";
+export type { ProcessOutcome } from "./outcome.ts";
+export { type OwnedStdioProcess, type SpawnOwnedStdioOptions, type StdioStop, spawnOwnedStdio } from "./stdio.ts";
 export { type ProcessHost, processHost, type SpawnProcess } from "./terminate.ts";
 
 export interface SpawnOwnedOptions {
@@ -21,18 +24,6 @@ export interface SpawnOwnedOptions {
 	afterDrain?: "abandon" | "terminate";
 }
 
-type ProcessExit = { kind: "exited"; code: number } | { kind: "signaled"; signal: NodeJS.Signals };
-
-interface ProcessCleanup {
-	terminationError?: Error;
-	descendantsMayBeRunning?: boolean;
-}
-
-export type ProcessOutcome =
-	| (ProcessExit & { drained: boolean } & ProcessCleanup)
-	| (({ kind: "timeout" } | { kind: "aborted" }) & { drained?: false } & ProcessCleanup)
-	| { kind: "spawn-error"; error: Error };
-
 export interface OwnedProcess {
 	readonly pid: number | undefined;
 	readonly stdout: NodeJS.ReadableStream;
@@ -41,16 +32,6 @@ export interface OwnedProcess {
 	readonly done: Promise<ProcessOutcome>;
 	/** Terminates the process tree and waits for the termination attempt. Idempotent. */
 	kill(): Promise<void>;
-}
-
-const MAX_TIMER_MS = 2_147_483_647;
-
-function exitStatus(code: number | null, signal: NodeJS.Signals | null): ProcessExit {
-	return signal ? { kind: "signaled", signal } : { kind: "exited", code: code ?? 1 };
-}
-
-function validDeadline(value: number | undefined): boolean {
-	return value === undefined || (Number.isFinite(value) && value >= 0 && value <= MAX_TIMER_MS);
 }
 
 export function finishedProcess(outcome: ProcessOutcome): OwnedProcess {
@@ -119,7 +100,7 @@ export function spawnOwned(
 				const windowsRootGone = host.platform === "win32" && exit !== undefined;
 				const cleanup: ProcessCleanup = windowsRootGone ? { descendantsMayBeRunning: true } : {};
 				try {
-					if (pid !== undefined && !windowsRootGone && !(await terminateTree(pid, host))) {
+					if (pid !== undefined && !windowsRootGone && (await terminateTree(pid, host)) === "unknown") {
 						cleanup.descendantsMayBeRunning = true;
 					}
 				} catch (error) {
