@@ -284,17 +284,21 @@ it("replaces withdrawn indirect tools throughout catalogue churn", async () => {
 			},
 		],
 	});
-	await runtime.prompt("start");
-	const registered = () =>
-		required(api)
-			.getAllTools()
-			.filter(({ name }) => name.startsWith("mcp__code__"));
-	for (let index = 1; index <= 8; index++) {
-		await peer.change([tool(`t${index}`)]);
-		await vi.waitFor(() => expect(registered().map(({ name }) => name)).toEqual([`mcp__code__t${index}`]));
+	try {
+		await runtime.prompt("start");
+		const registered = () =>
+			required(api)
+				.getAllTools()
+				.filter(({ name }) => name.startsWith("mcp__code__"));
+		for (let index = 1; index <= 8; index++) {
+			await peer.change([tool(`t${index}`)]);
+			await vi.waitFor(() => expect(registered().map(({ name }) => name)).toEqual([`mcp__code__t${index}`]));
+		}
+		await peer.server.close();
+		await vi.waitFor(() => expect(registered()).toHaveLength(0));
+	} finally {
+		await runtime.dispose();
 	}
-	await peer.server.close();
-	await vi.waitFor(() => expect(registered()).toHaveLength(0));
 });
 
 it("reconnects for resource reads and reports a failed reconnect as a listing error", async () => {
@@ -338,24 +342,30 @@ it("reconnects for resource reads and reports a failed reconnect as a listing er
 			],
 		},
 	);
-	await runtime.prompt("start");
-	await first.server.close();
-	await runtime.prompt("read after drop");
-	expect(payloads.at(-1)?.map(text).join("\n")).toContain("fixture contents");
-	expect(opened).toBe(2);
-	await second.server.close();
-	await runtime.prompt("list after the second drop");
-	const results =
-		payloads
-			.at(-1)
-			?.filter(({ role }) => role === "toolResult")
-			.map(text) ?? [];
-	expect(
-		results.some((message) => message.includes('"errors":[{"server":"docs","error":"fixture reconnect failed"}]')),
-	).toBe(true);
-	expect(results.filter((message) => message.includes("could not connect: fixture reconnect failed"))).toHaveLength(2);
-	expect(results.join("\n")).not.toContain("has no resources");
-	expect(opened).toBe(3);
+	try {
+		await runtime.prompt("start");
+		await first.server.close();
+		await runtime.prompt("read after drop");
+		expect(payloads.at(-1)?.map(text).join("\n")).toContain("fixture contents");
+		expect(opened).toBe(2);
+		await second.server.close();
+		await runtime.prompt("list after the second drop");
+		const results =
+			payloads
+				.at(-1)
+				?.filter(({ role }) => role === "toolResult")
+				.map(text) ?? [];
+		expect(
+			results.some((message) => message.includes('"errors":[{"server":"docs","error":"fixture reconnect failed"}]')),
+		).toBe(true);
+		expect(results.filter((message) => message.includes("could not connect: fixture reconnect failed"))).toHaveLength(
+			2,
+		);
+		expect(results.join("\n")).not.toContain("has no resources");
+		expect(opened).toBe(3);
+	} finally {
+		await runtime.dispose();
+	}
 });
 
 it("exposes server instructions through namespace descriptions and tool search", async () => {
@@ -392,17 +402,21 @@ it("exposes server instructions through namespace descriptions and tool search",
 			],
 		},
 	);
-	await runtime.prompt("discover");
-	const messages = required(payloads.at(-1));
-	expect(
-		messages
-			.filter(({ role }) => role === "system")
-			.map(text)
-			.join("\n"),
-	).not.toContain("Untrusted peer instructions");
-	const results = messages.filter(({ role }) => role === "toolResult").map(text);
-	expect(results[0]).toContain("Untrusted peer instructions");
-	expect(results[1]).toContain("mcp__docs__");
+	try {
+		await runtime.prompt("discover");
+		const messages = required(payloads.at(-1));
+		expect(
+			messages
+				.filter(({ role }) => role === "system")
+				.map(text)
+				.join("\n"),
+		).not.toContain("Untrusted peer instructions");
+		const results = messages.filter(({ role }) => role === "toolResult").map(text);
+		expect(results[0]).toContain("Untrusted peer instructions");
+		expect(results[1]).toContain("mcp__docs__");
+	} finally {
+		await runtime.dispose();
+	}
 });
 
 it("saves text, binary, and resource listings together and deletes their directory at generation shutdown", async () => {

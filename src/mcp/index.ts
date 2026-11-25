@@ -607,6 +607,9 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 						await untilAborted(log.settled(), AbortSignal.timeout(500));
 					} catch (error) {
 						process.emitWarning(String(error));
+					} finally {
+						// Nothing is written into the agent directory after the generation's teardown returned.
+						log.close();
 					}
 				},
 				async registered(servers) {

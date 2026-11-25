@@ -9,6 +9,7 @@ export function createMcpLog(agentDir: string) {
 	const path = join(agentDir, "mcp.log");
 	let pending = Promise.resolve();
 	let queued = 0;
+	let closed = false;
 	return {
 		path,
 		write(
@@ -17,6 +18,7 @@ export function createMcpLog(agentDir: string) {
 			data: { level?: string; logger?: string; message: string },
 			onError: (error: unknown) => void,
 		) {
+			if (closed) return;
 			if (queued >= MAX_QUEUE) {
 				if (queued === MAX_QUEUE) {
 					queued++;
@@ -38,6 +40,7 @@ export function createMcpLog(agentDir: string) {
 			});
 			pending = pending
 				.then(async () => {
+					if (closed) return;
 					await mkdir(dirname(path), { recursive: true, mode: 0o700 });
 					await withFileLock(
 						path,
@@ -58,5 +61,9 @@ export function createMcpLog(agentDir: string) {
 				});
 		},
 		settled: () => pending,
+		/** Ends the log: lines that have not started to be written are dropped, and nothing new is written. */
+		close() {
+			closed = true;
+		},
 	};
 }
