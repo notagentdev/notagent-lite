@@ -2,18 +2,6 @@ import { type FoldAnalysis, type FoldInput, type IndexRange, type Step, toAnalys
 import { foldMessageTokenBound } from "./message.ts";
 import { defaultEnd, foldBalance, paysOff, WAIT_FOR_REMINDER } from "./plan.ts";
 
-/** How full the context is: estimated tokens of the live messages and the model's window (0 = unknown). */
-export interface ContextFill {
-	tokens: number;
-	contextWindow: number;
-}
-
-function fillLine(fill: ContextFill): string {
-	if (fill.contextWindow <= 0) return `Context: about ${fill.tokens} tokens.`;
-	const percent = Math.floor((fill.tokens * 100) / fill.contextWindow);
-	return `Context: about ${fill.tokens} of ${fill.contextWindow} tokens (${percent}%).`;
-}
-
 function startLine(analysis: FoldAnalysis, oldest: Step): string {
 	const preceding = analysis.foldBefore(oldest.start);
 	if (preceding) return `The next fold starts at ${oldest.id}, or at fold ${preceding.id} to extend it.`;
@@ -49,9 +37,9 @@ function defaultLine(analysis: FoldAnalysis, oldest: Step, newest: Step): string
 }
 
 /** The text of the `status` action. */
-export function foldStatus(input: FoldInput, fill: ContextFill): string {
+export function foldStatus(input: FoldInput, tokens: number): string {
 	const analysis = toAnalysis(input);
-	const lines = [fillLine(fill)];
+	const lines = [`Context: about ${tokens} tokens.`];
 	const foldable = analysis.foldable;
 	const oldest = foldable[0];
 	const newest = foldable.at(-1);

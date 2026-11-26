@@ -2,9 +2,10 @@ import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { type Static, Type } from "typebox";
 import type { ToolDefinition } from "../extensions/index.ts";
 import type { FoldAnalysis } from "./folds.ts";
-import { type PlannedFold, type PlannedUnfold, type PlanResult, planFold, planUnfold } from "./plan.ts";
+import { findActiveFold, type PlannedFold, type PlannedUnfold, type PlanResult, planFold, planUnfold } from "./plan.ts";
+import { saveFoldTranscript } from "./restore.ts";
 import { searchFolds } from "./search.ts";
-import { type ContextFill, foldStatus } from "./status.ts";
+import { foldStatus } from "./status.ts";
 
 const FOLD_WHEN =
 	"Fold when a context reminder asks. On your own, fold only after a long stretch of finished tool work. " +
@@ -16,14 +17,15 @@ const DESCRIPTION = `Manage your own context: fold finished work into a summary,
 Long tasks fill the context with tool output you no longer need verbatim: a search whose result you have used, a test run you have read, a dead end. Folding replaces such a stretch with a summary you write, which keeps the context small and the session going much longer. The original stays in the session and can be restored.
 
 Actions:
-- status: shows context usage, the default range, the steps available to fold, and active folds.
+- status: shows estimated context tokens, the default range, the steps available to fold, and active folds.
 - fold: with \`summary\` alone, folds from the oldest unfolded step through the newest finished step. Use an explicit \`from\` to extend the preceding fold, or an explicit \`to\` to leave recent steps out. User messages in the range are preserved.
-- unfold: restores the steps behind \`fold_id\` when you need their exact content again.
+- restore_to_file: when you need exact content, save the transcript behind \`fold_id\` and use read or grep on the returned path. The fold stays in force and the prompt cache is preserved.
+- unfold: restores the steps behind \`fold_id\` into the live context. This re-sends everything from the fold's start without the prompt cache unless the provider still has the restored prefix.
 - search: finds \`query\` inside active folds.
 
 Guidelines:
 - ${FOLD_WHEN} ${FOLD_WITH_TOOLS}
-- Write the summary for yourself later. Keep decisions and reasons, paths, exact identifiers, commands and outcomes, resolved errors, and open work. Leave out narration.
+- For your future self, keep the current goal and constraints, open work, decisions and reasons, paths with line numbers, exact identifiers and values, commands and outcomes, exact error strings and fixes, and lessons from dead ends. Omit narration, repeated reads, and logs whose results you have extracted.
 - Preserve any output you still need verbatim. The step making the fold call stays in context.`;
 
 const PROMPT_SNIPPET =
@@ -31,13 +33,13 @@ const PROMPT_SNIPPET =
 const PROMPT_GUIDELINE = `Use context_fold to manage finished work. ${FOLD_WHEN} ${FOLD_WITH_TOOLS}`;
 
 const contextFoldParameters = Type.Object({
-	action: Type.String({ enum: ["status", "fold", "unfold", "search"], description: "What to do." }),
+	action: Type.String({ enum: ["status", "fold", "restore_to_file", "unfold", "search"], description: "What to do." }),
 	from: Type.Optional(Type.String({ description: "fold: start id. Defaults to the oldest unfolded step." })),
 	to: Type.Optional(Type.String({ description: "fold: end id. Defaults to the newest finished step." })),
 	summary: Type.Optional(
 		Type.String({ description: "fold: what replaces the range; everything later steps need from it." }),
 	),
-	fold_id: Type.Optional(Type.String({ description: "unfold: id of the fold to restore." })),
+	fold_id: Type.Optional(Type.String({ description: "restore_to_file or unfold: id of an active fold." })),
 	query: Type.Optional(Type.String({ description: "search: text to look for inside folds, case-insensitive." })),
 });
 
@@ -50,8 +52,10 @@ export type FoldEntryAppend = PlannedFold | PlannedUnfold;
 export interface ContextFoldHost {
 	/** The fold analysis of the committed active branch, brought up to date (see {@link FoldAnalysis.update}). */
 	analysis(): FoldAnalysis;
-	/** Estimated tokens of the live context and the model's context window (0 = unknown). */
-	contextFill(): ContextFill;
+	/** Estimated tokens of the live context. */
+	contextTokens(): number;
+	/** Stable across reopenings of the same journal. */
+	sessionId: string;
 	/**
 	 * Validates and appends in one step, serialized with every other change to the session: reads the
 	 * committed active branch, passes its up-to-date analysis to `decide`, and appends the custom entry `decide` returns as a child
@@ -68,6 +72,7 @@ export interface ContextFoldHost {
 type FoldAction =
 	| { kind: "status" }
 	| { kind: "fold"; from?: string; to?: string; summary: string }
+	| { kind: "restore_to_file"; foldId: string }
 	| { kind: "unfold"; foldId: string }
 	| { kind: "search"; query: string };
 
@@ -103,10 +108,12 @@ function parseAction(params: Record<string, unknown>): FoldAction {
 			};
 		case "unfold":
 			return { kind: "unfold", foldId: required(params, "fold_id") };
+		case "restore_to_file":
+			return { kind: "restore_to_file", foldId: required(params, "fold_id") };
 		case "search":
 			return { kind: "search", query: required(params, "query") };
 		default:
-			throw new Error(`unknown action \`${action}\`; use status, fold, unfold or search`);
+			throw new Error(`unknown action \`${action}\`; use status, fold, restore_to_file, unfold or search`);
 	}
 }
 
@@ -141,6 +148,16 @@ async function unfold(host: ContextFoldHost, foldId: string): Promise<string> {
 	);
 }
 
+async function restoreToFile(host: ContextFoldHost, foldId: string): Promise<string> {
+	const analysis = host.analysis();
+	const fold = accepted(findActiveFold(analysis, foldId));
+	const path = await saveFoldTranscript(host.sessionId, analysis.branch, fold);
+	return (
+		`Saved the transcript of fold ${foldId} to ${path}. Use read or grep on this path. ` +
+		"The fold stays in force and the prompt cache is preserved."
+	);
+}
+
 function search(host: ContextFoldHost, query: string): string {
 	const hits = searchFolds(host.analysis(), query);
 	if (hits.length === 0) return `No match for "${query}" inside the folds in force.`;
@@ -151,11 +168,13 @@ function search(host: ContextFoldHost, query: string): string {
 async function run(host: ContextFoldHost, action: FoldAction): Promise<string> {
 	switch (action.kind) {
 		case "status":
-			return foldStatus(host.analysis(), host.contextFill());
+			return foldStatus(host.analysis(), host.contextTokens());
 		case "fold":
 			return fold(host, action);
 		case "unfold":
 			return unfold(host, action.foldId);
+		case "restore_to_file":
+			return restoreToFile(host, action.foldId);
 		case "search":
 			return search(host, action.query);
 	}

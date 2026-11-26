@@ -1,4 +1,12 @@
-import { contains, type FoldAnalysis, type FoldInput, type IndexRange, type Step, toAnalysis } from "./folds.ts";
+import {
+	type ActiveFold,
+	contains,
+	type FoldAnalysis,
+	type FoldInput,
+	type IndexRange,
+	type Step,
+	toAnalysis,
+} from "./folds.ts";
 import { foldMessageTokenBound } from "./message.ts";
 import { FOLD_ENTRY_TYPE, type FoldRecord, UNFOLD_ENTRY_TYPE, type UnfoldRecord } from "./records.ts";
 
@@ -186,15 +194,20 @@ export function planFold(input: FoldInput, { from, to, summary }: FoldRequest): 
 	return failure(`${result.error}. ${advice}`);
 }
 
+export function findActiveFold(analysis: FoldAnalysis, foldId: string): PlanResult<ActiveFold> {
+	const fold = analysis.fold(foldId);
+	if (fold !== undefined) return { ok: true, plan: fold };
+	const ids = analysis.folds.map((candidate) => candidate.id);
+	const inForce = ids.length > 0 ? `The folds in force are ${ids.join(", ")}.` : "No fold is in force.";
+	return failure(`${foldId} is not a fold in force. ${inForce}`);
+}
+
 /** Checks an unfold request: the fold must be in force. */
 export function planUnfold(input: FoldInput, foldId: string): PlanResult<PlannedUnfold> {
 	const analysis = toAnalysis(input);
-	const fold = analysis.fold(foldId);
-	if (fold === undefined) {
-		const ids = analysis.folds.map((candidate) => candidate.id);
-		const inForce = ids.length > 0 ? `The folds in force are ${ids.join(", ")}.` : "No fold is in force.";
-		return failure(`${foldId} is not a fold in force. ${inForce}`);
-	}
+	const active = findActiveFold(analysis, foldId);
+	if (!active.ok) return active;
+	const fold = active.plan;
 	const restored = [...analysis.folds.filter((candidate) => candidate !== fold), ...fold.covered];
 	const last = analysis.branch.length - 1;
 	const rewrittenTokens = analysis.contextUpTo(last, restored) - analysis.contextUpTo(fold.start - 1, restored);

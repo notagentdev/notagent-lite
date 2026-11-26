@@ -13,15 +13,15 @@ function scenario(): Log {
 }
 
 describe("fold status", () => {
-	it("lists the context fill, the foldable steps, the default range", () => {
+	it("lists the estimated context tokens, the foldable steps, and the default range", () => {
 		const log = scenario();
 		const branch = branchOf(log);
 		const [a1, a2, a3] = foldableSteps(branch);
 		const folded = (a1?.tokens ?? 0) + (a2?.tokens ?? 0) + (a3?.tokens ?? 0);
 		const tail = messageTokens(branch.slice(-2));
-		expect(foldStatus(branch, { tokens: 5000, contextWindow: 200_000 })).toBe(
+		expect(foldStatus(branch, 5000)).toBe(
 			[
-				"Context: about 5000 of 200000 tokens (2%).",
+				"Context: about 5000 tokens.",
 				"Foldable steps, oldest first (3):",
 				`- a1 ~${a1?.tokens} tokens: grep | step a1`,
 				`- a2 ~${a2?.tokens} tokens: grep | step a2`,
@@ -37,7 +37,7 @@ describe("fold status", () => {
 		const planned = planFold(branchOf(log), { from: "a1", to: "a2", summary: "first line\nsecond line" });
 		if (!planned.ok) throw new Error(planned.error);
 		addFold(log, "f1", planned.plan.data);
-		const text = foldStatus(branchOf(log), { tokens: 10, contextWindow: 0 });
+		const text = foldStatus(branchOf(log), 10);
 		const lines = text.split("\n");
 		expect(lines[0]).toBe("Context: about 10 tokens.");
 		expect(lines).toContain("The next fold starts at a3, or at fold f1 to extend it.");
@@ -53,15 +53,13 @@ describe("fold status", () => {
 		addStep(log, "a1", "small");
 		addStep(log, "now", "x".repeat(4000));
 		const branch = branchOf(log);
-		expect(foldStatus(branch, { tokens: 1, contextWindow: 3 }).split("\n").slice(-1)).toEqual([
+		expect(foldStatus(branch, 1).split("\n").slice(-1)).toEqual([
 			"The default fold ends at a1, the newest finished step. Nothing can be folded yet. Continue with the task until a context reminder arrives.",
 		]);
 
 		const empty = createLog();
 		addMessage(empty, "u1", user("go"));
 		addStep(empty, "now", "in flight");
-		expect(foldStatus(branchOf(empty), { tokens: 7, contextWindow: 100 })).toBe(
-			"Context: about 7 of 100 tokens (7%).\nNo finished steps to fold.",
-		);
+		expect(foldStatus(branchOf(empty), 7)).toBe("Context: about 7 tokens.\nNo finished steps to fold.");
 	});
 });

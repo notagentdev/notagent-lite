@@ -3,6 +3,7 @@
  * (`anthropic-simulator.ts`): the real session runtime, pi-ai's real Anthropic adapter, real HTTP and SSE,
  * billed by Anthropic's documented cache rules. See docs/cache-hit-rate.md for the method and its limits.
  */
+import { rm } from "node:fs/promises";
 import { afterAll, describe, expect, it } from "vitest";
 import { FOLD_ENTRY_TYPE, foldableSteps, planFold } from "../../src/fold/index.ts";
 import type { SessionManager } from "../../src/session/index.ts";
@@ -401,6 +402,75 @@ describe("SIMULATED Anthropic prompt cache: context folding", () => {
 			console.log(`SIMULATED E warm: unfold ${JSON.stringify(unfold)}`);
 			rows.push(formatRow("A (40 reads, no folding)", plain.totals));
 			rows.push(formatRow("E (40 reads, fold, extend, unfold 1 min later)", run.totals, plain.totals));
+		},
+		TIMEOUT,
+	);
+
+	it(
+		"H: recovering a fold to a file preserves the whole previous prompt prefix while unfolding rewrites it",
+		async () => {
+			async function recover(action: "restore_to_file" | "unfold") {
+				let id: string | undefined;
+				let foldedAt = 0;
+				const run = await investigate({
+					files: 42,
+					folding: true,
+					policy: (turn, state) => {
+						if (state.lastCall?.action === "fold" && turn.result && !turn.result.isError) {
+							id = foldedId(turn.result.text);
+							foldedAt = state.reads;
+						}
+						if (!id && turn.reminder)
+							return { toolCalls: [defaultFold(summaryOf(turn.reminder.from, turn.reminder.to))] };
+						if (id && state.lastCall?.name === "read" && state.reads === foldedAt + 16)
+							return { toolCalls: [{ name: "context_fold", input: { action, fold_id: id } }] };
+						return undefined;
+					},
+				});
+				const call = run.foldCalls.find((call) => call.input.action === action);
+				if (!id || !call?.result) throw new Error("Missing recovery exchange");
+				expect(call.result.isError).toBe(false);
+				const before = request(run, call.request);
+				const after = request(run, call.request + 1);
+				return { run, before, after, id, result: call.result.text };
+			}
+
+			const saved = await recover("restore_to_file");
+			const path = saved.result.match(/^Saved the transcript of fold \S+ to (.+)\. Use read or grep/)?.[1];
+			if (!path) throw new Error(saved.result);
+			try {
+				const live = await recover("unfold");
+				const normalized = ({ blocks }: BilledRequest) =>
+					blocks.map(({ block, source, messageIndex }) => {
+						const { cache_control, ...content } = block;
+						return { source, messageIndex, content };
+					});
+				const prefix = normalized(saved.before);
+				const withExchange = normalized(saved.after);
+				expect(JSON.stringify(withExchange.slice(0, prefix.length))).toBe(JSON.stringify(prefix));
+				expect(withExchange.slice(prefix.length).map(({ content }) => content.type)).toEqual([
+					"tool_use",
+					"tool_result",
+				]);
+				expect(saved.after.usage.cache_read_input_tokens).toBe(promptTokens(saved.before));
+				expect(saved.after.readEnd).toBe(prefix.length - 1);
+				expect(summaryIndex(saved.after, saved.id)).toBe(summaryIndex(saved.before, saved.id));
+				const summary = summaryIndex(live.before, live.id);
+				expect(normalized(live.after).slice(0, summary)).toEqual(normalized(live.before).slice(0, summary));
+				expect(live.after.usage.cache_read_input_tokens).toBeLessThan(promptTokens(live.before));
+				expect(
+					live.after.blocks.some(({ block }) => String(block.text).startsWith(`[Folded context ${live.id}:`)),
+				).toBe(false);
+				expect(live.run.totals.requests).toBe(saved.run.totals.requests);
+				expect(saved.run.totals.cost).toBeLessThan(live.run.totals.cost);
+				console.log(
+					`SIMULATED H: file ${JSON.stringify(saved.after.usage)}; unfold ${JSON.stringify(live.after.usage)}`,
+				);
+				rows.push(formatRow("H (42 reads, fold, unfold after 16 reads)", live.run.totals));
+				rows.push(formatRow("H (42 reads, fold, restore to file after 16 reads)", saved.run.totals, live.run.totals));
+			} finally {
+				await rm(path, { force: true });
+			}
 		},
 		TIMEOUT,
 	);

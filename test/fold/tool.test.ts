@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { readFile, rm, stat } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import {
 	type ContextFoldHost,
@@ -6,7 +8,20 @@ import {
 	type FoldEntryAppend,
 	foldReplacements,
 } from "../../src/fold/index.ts";
-import { addCustom, addMessage, addStep, branchOf, createLog, type Log, user } from "./fixtures.ts";
+import {
+	addCustom,
+	addFold,
+	addMessage,
+	addStep,
+	addUnfold,
+	assistant,
+	branchOf,
+	createLog,
+	type Log,
+	project,
+	toolResult,
+	user,
+} from "./fixtures.ts";
 
 interface TestHost extends ContextFoldHost {
 	decisions: number;
@@ -20,7 +35,8 @@ function createHost(log: Log, write: () => Promise<void> = async () => {}): Test
 	const host: TestHost = {
 		decisions: 0,
 		analysis: () => analysis.update(branchOf(log)),
-		contextFill: () => ({ tokens: 1234, contextWindow: 200_000 }),
+		contextTokens: () => 1234,
+		sessionId: randomUUID(),
 		appendAtomically<T extends FoldEntryAppend>(decide: (current: FoldAnalysis) => T) {
 			const run = queue.then(async () => {
 				host.decisions++;
@@ -66,6 +82,15 @@ describe("the context_fold tool", () => {
 		expect(tool.description).toContain(
 			"- Preserve any output you still need verbatim. The step making the fold call stays in context.",
 		);
+		expect(tool.description).toContain(
+			"- restore_to_file: when you need exact content, save the transcript behind `fold_id` and use read or grep on the returned path. The fold stays in force and the prompt cache is preserved.",
+		);
+		expect(tool.description).toContain(
+			"- unfold: restores the steps behind `fold_id` into the live context. This re-sends everything from the fold's start without the prompt cache unless the provider still has the restored prefix.",
+		);
+		expect(tool.description).toContain(
+			"- For your future self, keep the current goal and constraints, open work, decisions and reasons, paths with line numbers, exact identifiers and values, commands and outcomes, exact error strings and fixes, and lessons from dead ends. Omit narration, repeated reads, and logs whose results you have extracted.",
+		);
 		expect(tool.promptSnippet).toBe(
 			"Fold when reminded or after a long finished stretch. Use a summary alone, skip status, and never fold after every step.",
 		);
@@ -75,11 +100,15 @@ describe("the context_fold tool", () => {
 		expect(JSON.parse(JSON.stringify(tool.parameters))).toEqual({
 			type: "object",
 			properties: {
-				action: { type: "string", enum: ["status", "fold", "unfold", "search"], description: "What to do." },
+				action: {
+					type: "string",
+					enum: ["status", "fold", "restore_to_file", "unfold", "search"],
+					description: "What to do.",
+				},
 				from: { type: "string", description: "fold: start id. Defaults to the oldest unfolded step." },
 				to: { type: "string", description: "fold: end id. Defaults to the newest finished step." },
 				summary: { type: "string", description: "fold: what replaces the range; everything later steps need from it." },
-				fold_id: { type: "string", description: "unfold: id of the fold to restore." },
+				fold_id: { type: "string", description: "restore_to_file or unfold: id of an active fold." },
 				query: { type: "string", description: "search: text to look for inside folds, case-insensitive." },
 			},
 			required: ["action"],
@@ -102,23 +131,21 @@ describe("the context_fold tool", () => {
 	it("rejects unknown actions and missing action-specific fields", async () => {
 		const host = createHost(scenario());
 		await expect(call(host, { action: "squash" })).rejects.toThrow(
-			"unknown action `squash`; use status, fold, unfold or search",
+			"unknown action `squash`; use status, fold, restore_to_file, unfold or search",
 		);
 		await expect(call(host, { action: " fold ", to: "a2" })).rejects.toThrow("summary must not be empty");
 		await expect(call(host, { action: "fold", from: "a1", to: "a2", summary: "  " })).rejects.toThrow(
 			"summary must not be empty",
 		);
 		await expect(call(host, { action: "unfold" })).rejects.toThrow("fold_id is required for this action");
+		await expect(call(host, { action: "restore_to_file" })).rejects.toThrow("fold_id is required for this action");
 		await expect(call(host, { action: "search", query: " " })).rejects.toThrow("query is required for this action");
 		expect(host.decisions).toBe(2);
 	});
 
-	it("reports the status from the host's branch and context fill", async () => {
+	it("reports the status from the host's branch and estimated context tokens", async () => {
 		const text = await call(createHost(scenario()), { action: "status" });
-		expect(text.split("\n").slice(0, 2)).toEqual([
-			"Context: about 1234 of 200000 tokens (0%).",
-			"Foldable steps, oldest first (3):",
-		]);
+		expect(text.split("\n").slice(0, 2)).toEqual(["Context: about 1234 tokens.", "Foldable steps, oldest first (3):"]);
 	});
 
 	it("folds through one atomic append and reports the new fold", async () => {
@@ -177,6 +204,113 @@ describe("the context_fold tool", () => {
 		const text = await call(host, { action: "search", query: "needle" });
 		expect(text.split("\n")[0]).toBe('1 match(es) for "needle":');
 		expect(text.split("\n")[1]).toMatch(/^- fold e1 \(entry r-a1\): x+ needle$/);
+	});
+
+	it("restores an ordered transcript with original messages, calls, results, images, and a nested fold", async () => {
+		const log = createLog();
+		addMessage(
+			log,
+			"a1",
+			assistant("First assistant text", [
+				{ id: "call-read", name: "read", arguments: { path: "source.ts" } },
+				{ id: "call-image", name: "read", arguments: { path: "image.png" } },
+			]),
+		);
+		addMessage(log, "r1", toolResult("call-read", "line one\nline two", "read"));
+		addMessage(log, "r2", {
+			...toolResult("call-image", "Image result", "read"),
+			content: [
+				{ type: "text", text: "Image result" },
+				{ type: "image", mimeType: "image/png", data: "aW1hZ2U=" },
+			],
+		});
+		addMessage(log, "u1", user("What about the other result?"));
+		addStep(log, "a2", "needle");
+		addFold(log, "inner", {
+			firstEntryId: "a1",
+			lastEntryId: "r2",
+			summary: "First summary",
+			steps: 1,
+			foldedTokens: 1000,
+		});
+		addMessage(log, "u2", user("Record that as well."));
+		addMessage(log, "a3", assistant("Last assistant text"));
+		addMessage(log, "now", assistant("Newest step"));
+		addFold(log, "outer", {
+			firstEntryId: "a1",
+			lastEntryId: "a3",
+			summary: "Outer summary",
+			steps: 3,
+			foldedTokens: 2000,
+		});
+		addMessage(log, "outside", user("Outside this fold"));
+		const host = createHost(log);
+		expect(
+			host
+				.analysis()
+				.fold("outer")
+				?.covered.map(({ id }) => id),
+		).toEqual(["inner"]);
+		const prior = project(log);
+		const input = { action: "restore_to_file", fold_id: "outer" };
+		const result = await call(host, input);
+		const path = result.match(/^Saved the transcript of fold outer to (.+)\. Use read or grep/)?.[1];
+		if (!path) throw new Error(result);
+		try {
+			expect(result).toBe(
+				`Saved the transcript of fold outer to ${path}. Use read or grep on this path. The fold stays in force and the prompt cache is preserved.`,
+			);
+			const file = await readFile(path, "utf8");
+			expect(file.match(/^\[\w[\w-]*\] (?:assistant|toolResult|custom|user)\b/gm)).toEqual([
+				"[a1] assistant",
+				"[r1] toolResult",
+				"[r2] toolResult",
+				"[u1] user",
+				"[a2] assistant",
+				"[r-a2] toolResult",
+				"[inner] custom",
+				"[u2] user",
+				"[a3] assistant",
+			]);
+			for (const text of [
+				"First assistant text",
+				'[Tool call call-read: read]\n{\n  "path": "source.ts"\n}',
+				'[Tool call call-image: read]\n{\n  "path": "image.png"\n}',
+				"[r1] toolResult call-read: read\nline one\nline two",
+				"[r2] toolResult call-image: read\nImage result\n[Image: image/png, 5 bytes, not included]",
+				'"summary": "First summary"',
+				"[u1] user\nWhat about the other result?",
+				"[r-a2] toolResult call-a2: grep\nneedle",
+				"[u2] user\nRecord that as well.",
+				"Last assistant text",
+			])
+				expect(file).toContain(text);
+			expect(file).not.toContain("Outside this fold");
+			const first = await stat(path);
+			const reopenedHost = { ...createHost(log), sessionId: host.sessionId };
+			expect(await call(reopenedHost, input)).toBe(result);
+			expect(await stat(path)).toMatchObject({ ino: first.ino, mtimeMs: first.mtimeMs });
+			expect(host.decisions).toBe(0);
+			expect(log.leaf).toBe("outside");
+			expect(project(log)).toEqual(prior);
+		} finally {
+			await rm(path, { force: true });
+		}
+	});
+
+	it("rejects unknown and inactive fold ids without appending anything", async () => {
+		const log = scenario();
+		const host = createHost(log);
+		await call(host, { action: "fold", summary: "first" });
+		await expect(call(host, { action: "restore_to_file", fold_id: "unknown" })).rejects.toThrow(
+			"unknown is not a fold in force. The folds in force are e1.",
+		);
+		addUnfold(log, "unfolded", "e1");
+		await expect(call(host, { action: "restore_to_file", fold_id: "e1" })).rejects.toThrow(
+			"e1 is not a fold in force. No fold is in force.",
+		);
+		expect(log.leaf).toBe("unfolded");
+		expect(host.decisions).toBe(1);
 	});
 
 	it("appends nothing when the plan is rejected", async () => {

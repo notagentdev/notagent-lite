@@ -77,7 +77,9 @@ extension's title takes precedence.
   `autoSessionName: false` or the **Automatic session names** row in `/settings`.
 - **Context folding**: `context_fold` with a summary covers the oldest unfolded step through the newest
   finished step. A reminder names the range, and the model can fold alongside its next tool calls.
-  The original work can be restored. Setting `contextFolding` (default on). See `docs/spec/context-folding.md`.
+  Use `restore_to_file` to inspect the original transcript with `read` or `grep` and preserve the prompt
+  cache. Use `unfold` to bring the work back into live context, which can re-send everything from the
+  fold's start. Setting `contextFolding` (default on). See `docs/spec/context-folding.md`.
 - **Compaction** when the context window fills up, as in pi.
 - **Hooks**: shell commands in `~/.notagent-lite/agent/hooks.json` and, for trusted projects, `.notagent-lite/hooks.json`,
   run at lifecycle events; `PreToolUse` and `UserPromptSubmit` can refuse. See `docs/spec/hooks.md`.

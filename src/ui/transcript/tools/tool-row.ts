@@ -37,15 +37,15 @@ export function renderToolRow(item: ToolItem, state: EntryState, ctx: RenderCont
 	}
 }
 
-/** `● Context_fold (fold <from> .. <to>)`, `(unfold <id>)`, `(search <query>)`; the result uncoloured at column 2. */
+/** Shows the fold action and its target, with the result uncoloured at column 2. */
 function renderContextFoldTool(item: ToolItem, state: EntryState, ctx: RenderContext): FittedRow[] {
 	const text = (...names: string[]) => oneLine(stringArg(item.args, ...names) ?? "").trim();
 	const action = text("action");
 	const detail =
 		action === "fold"
 			? foldDetail(text("from"), text("to"))
-			: action === "unfold"
-				? `unfold ${text("fold_id")}`
+			: action === "unfold" || action === "restore_to_file"
+				? `${action} ${text("fold_id")}`
 				: action === "search"
 					? `search ${text("query")}`
 					: action;

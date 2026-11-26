@@ -1,7 +1,9 @@
 # Prompt-cache hit rate of context folding (simulated)
 
-Measured on 2026-11-25 by `test/cache/chr.test.ts` (`npx vitest run test/cache`). The numbers below are
-printed by that test.
+Scenarios A–G were measured on 2026-11-25 by `test/cache/chr.test.ts` (`npx vitest run test/cache`).
+Scenario H was measured on 2026-11-26 by the same test with the file recovery declaration. The new
+declaration increases the frame size, and status exchanges are slightly shorter without the window and
+percentage. The recovery row includes the path returned by the tool.
 
 ## Method
 
@@ -74,6 +76,8 @@ Only one model's minimum length (1,024 tokens) is exercised.
 | F2, out-of-order and short fold refused, then fold to newest step (vs A, 34 reads) | 40 | 985,473 | 77,705 | 0 | 92.7 % | 195,679 | −11.5 % |
 | F2, the same, then fold to the old guard minimum | 40 | 1,234,913 | 102,649 | 0 | 92.3 % | 251,803 | +13.9 % |
 | F2, the short fold forced past the guard | 39 | 1,396,233 | 124,300 | 0 | 91.8 % | 294,998 | +33.5 % |
+| H, 42 reads, fold, unfold after 16 reads | 45 | 1,131,717 | 182,842 | 0 | 86.1 % | 341,724 | – |
+| H, same session, restore to file after 16 reads | 45 | 1,062,429 | 94,675 | 0 | 91.8 % | 224,587 | −34.3 % |
 
 Cost changes are against the matching A row, except G3, which is compared with G1.
 B, C and E retain the old reminder policy and explicitly stop one step short of the new default.
@@ -99,6 +103,10 @@ B around its fold (request 24 calls `context_fold`):
 - **Recovery.** From the next request on, each request again reads the whole previous request from cache.
   This is the baseline's steady state; in A it holds for every request. Only the request after each fold
   (and, in D, after the pause) misses.
+- **File recovery.** H folds at the first reminder and recovers the fold after 16 more reads, when the
+  pre-fold checkpoint has expired. The request after file recovery reads all 37,549 tokens of the prior
+  prompt from cache and writes 75 tokens for the new tool exchange. The request after `unfold` reads
+  1,867 tokens from cache and writes 88,242 tokens.
 - **Totals.** B costs 19.7 % less than A, C costs 52.0 % less, and D costs 16.5 % less than A with the same
   pause. B pays back after 3 reads, including the request for the fold itself.
 - **Default range.** G1 succeeds on its only fold call. The cache write drops from 2,581 tokens in B to
@@ -161,6 +169,7 @@ B around its fold (request 24 calls `context_fold`):
   (D).
 - Extending a fold rewrites everything after its start. An unfold rewrites the restored range and the rest of
   the context: up to the number the tool reports, and less within a few minutes of the fold.
+- Restore to a file when you need to look up exact content with `read` or `grep` while preserving the prompt cache.
 - Many small folds, or short folds that leave a large tail, cost more than not folding. The guard refuses
   them.
 

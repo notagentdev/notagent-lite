@@ -6,6 +6,7 @@ import { expect, it, vi } from "vitest";
 import { SessionFoldIndex } from "../../src/core/fold-index.ts";
 import { convertToLlm } from "../../src/core/index.ts";
 import { FOLD_ENTRY_TYPE, FOLD_REMINDER_TYPE, pinFoldFrontier } from "../../src/fold/index.ts";
+import * as fs from "../../src/fs/index.ts";
 import { SessionManager } from "../../src/session/index.ts";
 import { deferred, fixture, required, text } from "./fixture.ts";
 
@@ -42,6 +43,58 @@ async function anthropicPayload(messages: Message[]) {
 	});
 	return { system: JSON.stringify(payload.system), tools: JSON.stringify(payload.tools), blocks };
 }
+
+it.each([0, 200_000])("reports estimated context tokens for a model with window %s", async (contextWindow) => {
+	const status = fauxToolCall("context_fold", { action: "status" });
+	const { runtime, payloads } = await fixture([fauxAssistantMessage(status), fauxAssistantMessage("Done")], {
+		models: [{ id: "status", contextWindow }],
+		payload: true,
+	});
+	await runtime.prompt("Check the available steps.");
+	const result = required(required(payloads[1]).find((message) => message.role === "toolResult"));
+	expect(result).toMatchObject({ isError: false });
+	expect(text(result)).toMatch(/^Context: about \d+ tokens\.\nNo finished steps to fold\.$/);
+});
+
+it("returns a transcript write failure to the model and keeps the projected fold in force", async () => {
+	const retired = "retired evidence ".repeat(300);
+	const { runtime, faux, payloads, session } = await fixture(
+		[
+			fauxAssistantMessage(retired),
+			fauxAssistantMessage(
+				fauxToolCall("context_fold", {
+					action: "fold",
+					summary: "Retained findings",
+				}),
+			),
+			fauxAssistantMessage("Folded"),
+		],
+		{ payload: true },
+	);
+	await runtime.prompt("Gather evidence");
+	await runtime.prompt("Fold the evidence");
+	const fold = required(
+		session.getEntries().find((entry) => entry.type === "custom" && entry.customType === FOLD_ENTRY_TYPE),
+	);
+	const restore = fauxToolCall("context_fold", { action: "restore_to_file", fold_id: fold.id });
+	faux.appendResponses([fauxAssistantMessage(restore), fauxAssistantMessage("Done")]);
+	const write = vi.spyOn(fs, "writeFileAtomic").mockRejectedValueOnce(new Error("disk full"));
+	try {
+		await runtime.prompt("Recover the evidence");
+		expect(write).toHaveBeenCalledOnce();
+		const before = required(payloads.at(-2));
+		const after = required(payloads.at(-1));
+		expect(after.slice(0, before.length)).toEqual(before);
+		const result = required(after.at(-1));
+		expect(result).toMatchObject({ role: "toolResult", toolCallId: restore.id, isError: true });
+		expect(text(result)).toBe("disk full");
+		expect(after.map(text)).not.toContain(retired);
+		expect(after.map(text).join("\n")).toContain("Retained findings");
+		expect(session.getEntries().filter((entry) => entry.type === "custom")).toEqual([fold]);
+	} finally {
+		write.mockRestore();
+	}
+});
 
 it("calls the real context_fold tool, keeps the provider prefix byte for byte and emits a reminder on growth", async () => {
 	const large = "retired evidence ".repeat(240);

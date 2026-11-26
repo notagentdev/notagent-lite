@@ -77,7 +77,7 @@ describe("the fold analysis", () => {
 		const afterAppend = analysis.stats.estimates;
 		reminder(analysis, 100_000, 4000);
 		foldReplacements(analysis);
-		foldStatus(analysis, { tokens: 1, contextWindow: 0 });
+		foldStatus(analysis, 1);
 		planFold(analysis, { from: "a3", to: "a3", summary: "s" });
 		expect(analysis.stats.estimates).toBe(afterAppend);
 		expect(analysis.stats.rebuilds).toBe(1);

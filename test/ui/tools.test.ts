@@ -512,6 +512,19 @@ describe("other tools", () => {
 		expect(frame(renderAlone(item, 60))).toEqual(["", "● Context_fold (fold s1 .. s4)", "  Folded."]);
 	});
 
+	it("shows the fold id and the saved transcript path for file recovery", () => {
+		const item = tool(
+			"context_fold",
+			{ action: "restore_to_file", fold_id: "f1" },
+			{ status: "success", result: textResult("Saved the transcript to /tmp/fold.txt.") },
+		);
+		expect(frame(renderAlone(item, 60))).toEqual([
+			"",
+			"● Context_fold (restore_to_file f1)",
+			"  Saved the transcript to /tmp/fold.txt.",
+		]);
+	});
+
 	it.each([
 		[{}, "fold default range"],
 		[{ from: "s1" }, "fold from s1"],

@@ -54,6 +54,40 @@ unknown action `{other}`; use status, fold, unfold or search
 resolve to the oldest unfolded and newest finished steps. Explicit IDs retain their range checks.
 The default covers the most finished work and leaves the smallest tail to rewrite.
 
+**notagent-lite difference.** The dedicated `restore_to_file` action makes cache-preserving recovery
+explicit and lets `unfold` keep its meaning of restoring context. Both take the `fold_id` of a fold in
+force. The file holds the original entries in range order, with IDs, verbatim text, tool names and
+arguments, tool results, images as one line with their MIME type and size, and any nested fold records. A second call for
+the same fold and session in the same process reuses the file while it exists. Failed writes surface as
+tool errors. Recovery to a file leaves the fold in force and appends only the ordinary tool exchange.
+
+**notagent-lite difference.** The declaration uses these action and schema texts to steer exact-content
+lookups toward the saved transcript and avoid a cache rewrite.
+
+```text
+- status: shows estimated context tokens, the default range, the steps available to fold, and active folds.
+- restore_to_file: when you need exact content, save the transcript behind `fold_id` and use read or grep on the returned path. The fold stays in force and the prompt cache is preserved.
+- unfold: restores the steps behind `fold_id` into the live context. This re-sends everything from the fold's start without the prompt cache unless the provider still has the restored prefix.
+```
+
+```json
+{
+  "action": {"type": "string", "enum": ["status", "fold", "restore_to_file", "unfold", "search"], "description": "What to do."},
+  "fold_id": {"type": "string", "description": "restore_to_file or unfold: id of an active fold."}
+}
+```
+
+```text
+unknown action `{other}`; use status, fold, restore_to_file, unfold or search
+```
+
+**notagent-lite difference.** Summary guidance preserves the current task, exact evidence and lessons
+that later work can use. It drops material already accounted for.
+
+```text
+- For your future self, keep the current goal and constraints, open work, decisions and reasons, paths with line numbers, exact identifiers and values, commands and outcomes, exact error strings and fixes, and lessons from dead ends. Omit narration, repeated reads, and logs whose results you have extracted.
+```
+
 The default system prompt includes these verbatim lines in the tool list and guidelines, respectively. A custom replacement prompt bypasses this assembly. [`core/tools/context_fold.rs:151–159`; `core/agent_session.rs:1443–1459`; `core/system_prompt.rs:84–133,164–187`]
 
 ```text
@@ -128,6 +162,9 @@ Folds in force ({count}):
 **notagent-lite difference.** Status gives the default start and newest finished endpoint. The minimum
 endpoint allowed by the cache guard is a poor target because it can leave a large tail to rewrite.
 
+**notagent-lite difference.** Status always begins with `Context: about {tokens} tokens.`. Omitting
+window size and percentage avoids anchoring the decision to fold on a fill ratio.
+
 `fold` appends its record and marks context dirty. `unfold` requires a currently active fold, appends the tombstone and marks context dirty. The context change lands on the next provider request. Search walks active saved ranges in start order, then raw entries and their converted messages. Recursively collect string values separated by newlines, except fields named `id`, `timestamp`, or `toolCallId`. Match nonoverlapping substrings of the trimmed, lowercased query against lowercased text. Return at most 20 occurrences, including multiple hits in an entry. The source takes roughly 80 UTF-8 bytes either side of the match, clamps to character boundaries, and collapses whitespace. Unicode lowercasing can change byte offsets; notagent-lite must map match offsets back to the original text before clipping snippets. [`core/agent_session.rs:418–419,4073–4119`; `core/context_fold.rs:459–542`]
 
 ```text
@@ -137,6 +174,16 @@ Unfolded {fold_id}. From your next request on, its steps are back in the context
 No match for "{query}" inside the folds in force.
 {count} match(es) for "{query}":
 - fold {foldId} (entry {entryId}): {snippet}
+```
+
+**notagent-lite difference.** File recovery reports the path and the cache tradeoff for live recovery.
+Both actions use the active-fold lookup and report either the active IDs or that there is no active fold.
+
+```text
+Saved the transcript of fold {fold_id} to {path}. Use read or grep on this path. The fold stays in force and the prompt cache is preserved.
+Unfolded {fold_id}. From your next request on, its steps are back in the context. The context is rewritten from the start of {fold_id}: up to about {rewrittenTokens} tokens are re-sent without the prompt cache, fewer if {fold_id} is only minutes old, because the provider may still hold the restored context from before it.
+{fold_id} is not a fold in force. The folds in force are {ids}.
+{fold_id} is not a fold in force. No fold is in force.
 ```
 
 ## Reminders, compaction and lifecycle
@@ -174,6 +221,11 @@ The preserved object is the provider's **logical prompt prefix** in its own orde
 - **Cache loss is possible in notagent.** Replacing the prefix preceding the only conversation marker can eliminate a hit on that checkpoint even though earlier content is intact. Moving a marker off a string message also changes its serialized representation. Cache minimum lengths, retention expiry and provider lookup rules determine actual hits. OpenAI-style adapters use the configured session cache key where supported; the key does not make changed prompt contents reusable. Live cache reads for fold/unfold under specific models and account routing are **UNVERIFIED**. [`crates/notagent-ai/src/api/anthropic_params.rs:401–425`; `crates/notagent-ai/src/api/openai_responses.rs:175–187`; `crates/notagent-ai/src/api/openai_completions_params.rs:825–845`; `core/cache_stats.rs:8–13,144–160`]
 - **Earlier invalidation can be self-inflicted.** Extending an existing fold rewrites from that fold's start. Unfold restores original messages or exposed inner folds from the named fold's start, and can reintroduce reminders before it. Current reminder suppression can also remove a previous reminder before a new fold's start. After unfolding an old range, a refold of that newly exposed oldest step can move the frontier backward. The setting toggle can change both the tool schema inventory and prompt text. Treat these as intentional or avoidable edit points, never as guaranteed hits. [`core/context_fold.rs:129–172,270–288,346–383,398–442`; `core/agent_session.rs:4088–4108,4125–4145`; `core/system_prompt.rs:102–133`]
 - **Notagent-lite policy.** Keep reminder messages before the first real edit byte-stable. Elide a reminder only when an accepted active fold answers it and its position is at or after that fold's start; leave older prefix reminders alone and record no extra provider-visible metadata. Prefer a new oldest-first fold over extension; make extension and unfold explicit cache-reset decisions from the first changed block. Keep completed pre-boundary checkpoints stable on adapters with explicit controls, within their marker budgets. If useful, establish one at a legal provider block before the next fold start on a request **before** the rewrite, then reuse it across the fold. A marker first introduced after a rewrite can warm future requests only. Preserve the block representation of earlier messages as moving tail markers change. Use an earliest-difference comparison on normalized provider blocks to detect provider coalescing or any earlier mutation; keep grouping boundaries stable where supported and retain the longest demonstrably reusable prefix. Maintain the ordinary session key across fold/unfold. [Basis: `core/context_fold.rs:398–442`; `crates/notagent-ai/src/api/anthropic_params.rs:375–425`; `crates/notagent-ai/src/api/openai_responses.rs:175–187`]
+- **Notagent-lite file recovery.** The next request keeps the entire prior logical prompt prefix. Its
+  new blocks are the ordinary tool call and result, and the provider's tail breakpoint can move as usual.
+  The saved summary header stays byte-identical across upgrades so existing folds replay unchanged.
+  On upgrade, adapters that collapse tools replace the declaration in the request header. The Anthropic
+  adapter with in-place tool changes enabled appends the single updated declaration to the existing prefix.
 
 ## Pi port and acceptance tests
 
@@ -185,7 +237,7 @@ The chat renders `context fold` with `fold {from} .. {to}`, `unfold {fold_id}`, 
 
 **notagent-lite difference.** The tool header uses `fold default range` for a summary-only fold,
 `fold from {from}` or `fold through {to}` for a single bound, and `fold {from} .. {to}` for both
-bounds. See [Chat UI §4.13](chat-ui.md#413-context-fold).
+bounds. File recovery uses `restore_to_file {fold_id}`. See [Chat UI §4.13](chat-ui.md#413-context-fold).
 
 Source tests pin replacement and pairing, newest-step rejection, verbatim user messages, unfold, extension, oldest-first, reminder removal, compaction boundary, search, disabled folding and reload. They also cover usage corrections, folded compaction input, folding before the fullness check, one reminder on sufficient growth and disabled resume. The cache suite tests reported usage statistics, including expected misses, healthy turns, compaction reset, model switch, unsupported providers and attribution. The Anthropic adapter fixture suite separately pins cache-retention payload variants. These suites do not assert fold-specific provider serialization or cache reads. The scan resets on compaction/branch summary, not on fold/unfold, and counts `min(previousPrompt, currentPrompt) - cacheRead` over 1,024 tokens; legitimate suffix rewrites can appear as waste. Annotate fold/unfold deltas and compare cache reads to the reusable prefix without suppressing earlier unexpected misses. [`crates/notagent/tests/context_fold.rs:115–390,404–476`; `crates/notagent/tests/context_fold_session.rs:39–263`; `crates/notagent/tests/context_fold_resume.rs:62–86`; `crates/notagent/tests/cache_stats.rs:107–274`; `crates/notagent-ai/tests/anthropic_params.rs:130–154`; `core/cache_stats.rs:128–185,217–245`]
 

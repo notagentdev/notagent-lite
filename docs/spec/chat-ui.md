@@ -827,6 +827,7 @@ custom message (`display: false`). The `context_fold` tool shows as an ordinary 
 
 **notagent-lite difference.** With both bounds omitted, the header is `● Context_fold (fold default range)`.
 With one bound, the call text is `(fold from <from>)` or `(fold through <to>)`.
+File recovery shows `● Context_fold (restore_to_file <id>)`, with the saved path in the ordinary result.
 
 ### 4.14 Compaction in progress
 

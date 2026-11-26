@@ -7,10 +7,8 @@ import type { Generation } from "./generation.ts";
 export function foldHost(generation: Generation): ContextFoldHost {
 	return {
 		analysis: () => generation.foldAnalysis(),
-		contextFill: () => {
-			const contextWindow = (generation.dispatchedModel ?? generation.model)?.contextWindow ?? 0;
-			return { contextWindow, tokens: measureContext(generation) };
-		},
+		contextTokens: () => measureContext(generation),
+		sessionId: generation.session.getSessionId(),
 		appendAtomically(decide) {
 			const signal = generation.signal;
 			return generation.writes.run(async () => {
