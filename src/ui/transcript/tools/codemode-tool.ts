@@ -1,7 +1,7 @@
 import type { CodemodeNestedCall } from "../../../codemode/index.ts";
 import type { Theme } from "../../../config/index.ts";
 import { formatLiveDuration, formatPreciseDuration } from "../../text/format.ts";
-import { appendRows, truncateLine } from "../../text/layout.ts";
+import { appendRows, type FittedRow, truncateLine } from "../../text/layout.ts";
 import { oneLine } from "../../text/sanitize.ts";
 import { highlightCode } from "../../theme/highlight.ts";
 import type { RenderContext } from "../context.ts";
@@ -143,7 +143,7 @@ function highlightScript(code: string, theme: Theme, width: number, state: Entry
 	return script.atWidth(width);
 }
 
-export function renderCodemodeTool(item: ToolItem, state: EntryState, ctx: RenderContext): string[] {
+export function renderCodemodeTool(item: ToolItem, state: EntryState, ctx: RenderContext): FittedRow[] {
 	const code = stringArg(item.args, "code");
 	return toolBlock(item, state, ctx, {
 		call: (width) => {

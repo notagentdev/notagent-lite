@@ -2,7 +2,7 @@ import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { Component } from "@notagent-lite/tui";
 import type { ToolRenderContext } from "../../../extensions/index.ts";
 import { BODY_COLUMN } from "../../primitives/tool-header.ts";
-import { appendRows, blankRow, textRows, wrapText } from "../../text/layout.ts";
+import { appendRows, blankRow, type FittedRow, fitLines, textRows, wrapText } from "../../text/layout.ts";
 import { oneLine, sanitizeText } from "../../text/sanitize.ts";
 import type { RenderContext } from "../context.ts";
 import type { EntryState } from "../entry-state.ts";
@@ -16,7 +16,7 @@ import { type ToolBlockParts, toolBlock } from "./tool-shell.ts";
  * tools draw their own framing, so they get no heading. A tool without any definition shows its argument JSON
  * when expanded.
  */
-export function renderGenericTool(item: ToolItem, state: EntryState, ctx: RenderContext): string[] {
+export function renderGenericTool(item: ToolItem, state: EntryState, ctx: RenderContext): FittedRow[] {
 	const renderers = item.renderers;
 	const failures = new Failures(item.toolName, ctx);
 	const context = rendererContext(item, state, ctx);
@@ -40,8 +40,12 @@ export function renderGenericTool(item: ToolItem, state: EntryState, ctx: Render
 	const resultRows = resultRenderer(item, ctx, result, failures);
 	if (renderers?.renderShell === "self") {
 		const rows = [blankRow(ctx.width)];
-		appendRows(rows, callRows?.(ctx.width) ?? []);
-		if (result) appendRows(rows, failures.renderComponent("renderResult", result, ctx.width));
+		appendRows(rows, fitLines(callRows?.(ctx.width) ?? [], ctx.width, ctx.rowFitStats));
+		if (result)
+			appendRows(
+				rows,
+				fitLines(failures.renderComponent("renderResult", result, ctx.width), ctx.width, ctx.rowFitStats),
+			);
 		appendRows(rows, failures.rows());
 		return rows;
 	}
@@ -125,10 +129,13 @@ class Failures {
 		}
 	}
 
-	rows(): string[] {
-		const rows: string[] = [];
+	rows(): FittedRow[] {
+		const rows: FittedRow[] = [];
 		for (const message of this.messages) {
-			appendRows(rows, textRows(this.ctx.theme.fg("error", message), BODY_COLUMN, this.ctx.width));
+			appendRows(
+				rows,
+				textRows(this.ctx.theme.fg("error", message), BODY_COLUMN, this.ctx.width, this.ctx.rowFitStats),
+			);
 		}
 		return rows;
 	}
@@ -143,10 +150,10 @@ class Failures {
 }
 
 /** For a tool with no definition, the pretty-printed arguments after a blank row when expanded. */
-function argumentRows(item: ToolItem, ctx: RenderContext): string[] {
+function argumentRows(item: ToolItem, ctx: RenderContext): FittedRow[] {
 	if (item.renderers !== undefined || !ctx.expanded || Object.keys(item.args).length === 0) return [];
 	const json = JSON.stringify(item.args, null, 2);
-	return [blankRow(ctx.width), ...textRows(json, BODY_COLUMN, ctx.width)];
+	return [blankRow(ctx.width), ...textRows(json, BODY_COLUMN, ctx.width, ctx.rowFitStats)];
 }
 
 /** The contexts handed to `renderCall` and `renderResult`, each with its own `lastComponent`. */

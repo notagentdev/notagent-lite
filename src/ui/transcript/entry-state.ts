@@ -1,5 +1,7 @@
 import type { Component, Image } from "@notagent-lite/tui";
 import { ChatMarkdown, type MarkdownStyle } from "../markdown/chat-markdown.ts";
+import { applyMarker, type MarkerLayout, MarkerRows } from "../primitives/marker.ts";
+import { type FittedRow, fitHeading, type RowFitStats } from "../text/layout.ts";
 
 /** The components an extension renderer returned for one tool row, kept for `lastComponent` and shared state. */
 export interface ExtensionSlots {
@@ -19,6 +21,8 @@ export class EntryState {
 	readonly extension: ExtensionSlots = { state: {} };
 	/** Image components of a tool result, by position and content, so terminal image ids stay stable. */
 	readonly images = new Map<string, Image>();
+	private markedSlots?: Map<string, MarkerRows>;
+	private thinkingHeadings?: Map<number, { input: string; width: number; output: FittedRow }>;
 	private readonly markdownSlots = new Map<string, ChatMarkdown>();
 
 	constructor(invalidate: () => void) {
@@ -33,5 +37,48 @@ export class EntryState {
 			this.markdownSlots.set(slot, markdown);
 		}
 		return markdown;
+	}
+
+	clearStreamingFits(): void {
+		this.markedSlots = undefined;
+		this.thinkingHeadings = undefined;
+	}
+
+	/** Cache fitted rows only while a slot is streaming. */
+	fitMarkdown(
+		slot: string,
+		content: readonly string[],
+		streaming: boolean,
+		width: number,
+		stats: RowFitStats,
+		marker = "",
+		layout: MarkerLayout = { left: 0, right: 0, contentWidth: width },
+	): FittedRow[] {
+		let cached = this.markedSlots?.get(slot);
+		if (streaming && cached === undefined) {
+			cached = new MarkerRows();
+			this.markedSlots ??= new Map();
+			this.markedSlots.set(slot, cached);
+		}
+		return cached
+			? cached.render(content, marker, layout, width, stats)
+			: applyMarker(content, marker, layout, width, stats);
+	}
+
+	fitThinkingHeading(
+		runStart: number,
+		input: string,
+		streaming: boolean,
+		width: number,
+		stats: RowFitStats,
+	): FittedRow {
+		const cached = this.thinkingHeadings?.get(runStart);
+		if (cached?.input === input && cached.width === width) return cached.output;
+		const output = fitHeading(input, width, stats);
+		if (streaming) {
+			this.thinkingHeadings ??= new Map();
+			this.thinkingHeadings.set(runStart, { input, width, output });
+		}
+		return output;
 	}
 }

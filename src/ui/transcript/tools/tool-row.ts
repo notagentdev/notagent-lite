@@ -1,3 +1,4 @@
+import type { FittedRow } from "../../text/layout.ts";
 import { oneLine } from "../../text/sanitize.ts";
 import type { RenderContext } from "../context.ts";
 import type { EntryState } from "../entry-state.ts";
@@ -14,7 +15,7 @@ import { renderWriteTool } from "./write-tool.ts";
  * A tool row. Built-in tools have their own look; a tool whose definition brings renderers (an extension tool, or
  * an extension overriding a built-in) is drawn by them.
  */
-export function renderToolRow(item: ToolItem, state: EntryState, ctx: RenderContext): string[] {
+export function renderToolRow(item: ToolItem, state: EntryState, ctx: RenderContext): FittedRow[] {
 	const renderers = item.renderers;
 	if (renderers?.renderCall || renderers?.renderResult || renderers?.renderShell === "self") {
 		return renderGenericTool(item, state, ctx);
@@ -37,7 +38,7 @@ export function renderToolRow(item: ToolItem, state: EntryState, ctx: RenderCont
 }
 
 /** `● Context_fold (fold <from> .. <to>)`, `(unfold <id>)`, `(search <query>)`; the result uncoloured at column 2. */
-function renderContextFoldTool(item: ToolItem, state: EntryState, ctx: RenderContext): string[] {
+function renderContextFoldTool(item: ToolItem, state: EntryState, ctx: RenderContext): FittedRow[] {
 	const text = (...names: string[]) => oneLine(stringArg(item.args, ...names) ?? "").trim();
 	const action = text("action");
 	const detail =

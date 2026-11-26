@@ -1,6 +1,6 @@
 import { type DotState, dotHeading, statusDot } from "../primitives/dot.ts";
 import { formatLiveDuration, formatPreciseDuration, pluralize } from "../text/format.ts";
-import { blankRow, fitLine } from "../text/layout.ts";
+import { blankRow, type FittedRow, fitLine } from "../text/layout.ts";
 import { oneLine } from "../text/sanitize.ts";
 import type { RenderContext } from "./context.ts";
 import type { ExploreEntry, ExploreItem, ExploreTotals } from "./items.ts";
@@ -12,13 +12,13 @@ const COLLAPSED_ENTRIES = 4;
  * complete), one row per call, a summary, and when there are more than four calls the last four with `...` and
  * an expand hint. Expanded, the heading loses its dot and every call gets its own. Rows are cut, never wrapped.
  */
-export function renderExploreBlock(item: ExploreItem, ctx: RenderContext): string[] {
+export function renderExploreBlock(item: ExploreItem, ctx: RenderContext): FittedRow[] {
 	const { theme, width } = ctx;
 	const label = isExploreSettled(item) ? "Explored" : "Exploring";
 	const runtime = exploreRuntime(item, label, ctx.frame.now);
 	const runtimeText = runtime === undefined ? "" : theme.fg("muted", ` (${runtime})`);
 	const many = item.entries.length > COLLAPSED_ENTRIES;
-	const rows = [blankRow(width)];
+	const rows: string[] = [];
 	if (ctx.expanded) {
 		rows.push(`  ${theme.fg("muted", label)}${runtimeText}`);
 		for (const entry of item.entries)
@@ -35,7 +35,7 @@ export function renderExploreBlock(item: ExploreItem, ctx: RenderContext): strin
 			: `(${item.entries.length - COLLAPSED_ENTRIES} more, ctrl+o to expand)`;
 		rows.push(`  ${theme.fg("muted", hint)}`);
 	}
-	return rows.map((row) => fitLine(row, width));
+	return [blankRow(width), ...rows.map((row) => fitLine(row, width, ctx.rowFitStats))];
 }
 
 /** Closed and every call completed, or loaded from a session. */

@@ -1,7 +1,7 @@
 import { diffLines } from "diff";
 import type { Theme } from "../../../config/index.ts";
 import { renderDiffRows } from "../../diff/diff.ts";
-import { textRows } from "../../text/layout.ts";
+import { type FittedRow, textRows } from "../../text/layout.ts";
 import { getLanguageFromPath } from "../../theme/highlight.ts";
 import type { RenderContext } from "../context.ts";
 import type { EntryState } from "../entry-state.ts";
@@ -14,7 +14,7 @@ import { toolBlock } from "./tool-shell.ts";
  * arrives, the host's preview before. A preview failure shows its error instead; a result error that differs from
  * it follows in the body at column 3.
  */
-export function renderEditTool(item: ToolItem, state: EntryState, ctx: RenderContext): string[] {
+export function renderEditTool(item: ToolItem, state: EntryState, ctx: RenderContext): FittedRow[] {
 	const { theme } = ctx;
 	const path = stringArg(item.args, "path", "file_path");
 	const language = typeof path === "string" ? getLanguageFromPath(path) : undefined;

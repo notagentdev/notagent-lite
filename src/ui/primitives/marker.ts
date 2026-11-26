@@ -1,5 +1,5 @@
-import { visibleWidth } from "@notagent-lite/tui";
-import { blankRow, fitLine } from "../text/layout.ts";
+import { stripTerminalSequences, visibleWidth } from "@notagent-lite/tui";
+import { blankRow, type FittedRow, fitLine, fitMeasuredLine, type RowFitStats } from "../text/layout.ts";
 
 /** Column layout of a message marker for a width and output padding. */
 export interface MarkerLayout {
@@ -19,19 +19,88 @@ export function markerLayout(width: number, outputPad: number): MarkerLayout {
 	return { left, right, contentWidth: width - left - right };
 }
 
-/**
- * Places `marker` (already styled) in column 0 of the first visible content row and indents every other row by
- * `left` columns, so wrapped text stays aligned. Empty rows stay empty; rows are padded to `width`.
- */
-export function applyMarker(content: readonly string[], marker: string, layout: MarkerLayout, width: number): string[] {
-	let marked = false;
-	return content.map((line) => {
-		if (line === "") return blankRow(width);
-		let prefix = blankRow(layout.left);
-		if (!marked && layout.left > 0 && visibleWidth(line) > 0) {
-			marked = true;
-			prefix = marker + blankRow(layout.left - 1);
+// Visible base characters make the marker decision without a separate width measurement.
+const VISIBLE_BASE =
+	/[[\p{Letter}\p{Number}\p{Punctuation}\p{Symbol}\p{Space_Separator}\t]--\p{Default_Ignorable_Code_Point}]/v;
+
+const PRINTABLE_ASCII = /^[ -~]+$/;
+
+interface MarkedRow {
+	readonly input: string;
+	readonly markedBefore: boolean;
+	readonly markedAfter: boolean;
+	readonly output: FittedRow;
+}
+
+/** Reuses the final layout of unchanged markdown rows at the same position. */
+export class MarkerRows {
+	private width?: number;
+	private marker?: string;
+	private left?: number;
+	private right?: number;
+	private readonly previous: MarkedRow[] = [];
+
+	render(
+		content: readonly string[],
+		marker: string,
+		layout: MarkerLayout,
+		width: number,
+		stats: RowFitStats,
+	): FittedRow[] {
+		if (this.width !== width || this.marker !== marker || this.left !== layout.left || this.right !== layout.right) {
+			this.previous.length = 0;
+			this.width = width;
+			this.marker = marker;
+			this.left = layout.left;
+			this.right = layout.right;
 		}
-		return fitLine(prefix + line + blankRow(layout.right), width);
-	});
+		return applyMarker(content, marker, layout, width, stats, this.previous);
+	}
+}
+
+/** Indents each row and adds the marker to the first visible one. */
+export function applyMarker(
+	content: readonly string[],
+	marker: string,
+	layout: MarkerLayout,
+	width: number,
+	stats: RowFitStats,
+	previous?: MarkedRow[],
+): FittedRow[] {
+	const indent = blankRow(layout.left);
+	const prefix = marker + blankRow(layout.left - 1);
+	const suffix = blankRow(layout.right);
+	const rows: FittedRow[] = [];
+	let marked = false;
+	for (let index = 0; index < content.length; index++) {
+		const input = content[index] ?? "";
+		const row = previous?.[index];
+		if (row?.input === input && row.markedBefore === marked) {
+			marked = row.markedAfter;
+			rows.push(row.output);
+			continue;
+		}
+		const markedBefore: boolean = marked;
+		let output: FittedRow;
+		if (input === "") {
+			output = blankRow(width);
+		} else if (marked || layout.left === 0) {
+			output = fitLine(indent + input + suffix, width, stats);
+		} else {
+			const text = stripTerminalSequences(input);
+			marked = text !== "" && (VISIBLE_BASE.test(text) || visibleWidth(input) > 0);
+			const line = (marked ? prefix : indent) + input + suffix;
+			// Printable ASCII cannot change grapheme widths across either gutter.
+			if (PRINTABLE_ASCII.test(text)) {
+				stats.rowMeasurements++;
+				output = fitMeasuredLine(line, width, text.length + layout.left + layout.right);
+			} else {
+				output = fitLine(line, width, stats);
+			}
+		}
+		if (previous) previous[index] = { input, markedBefore, markedAfter: marked, output };
+		rows.push(output);
+	}
+	if (previous) previous.length = content.length;
+	return rows;
 }

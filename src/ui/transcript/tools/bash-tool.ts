@@ -1,5 +1,5 @@
 import { formatBytes, formatDuration, formatLiveDuration, formatPreciseDuration } from "../../text/format.ts";
-import { appendRows, truncateLine } from "../../text/layout.ts";
+import { appendRows, type FittedRow, truncateLine } from "../../text/layout.ts";
 import { highlightCode } from "../../theme/highlight.ts";
 import type { RenderContext } from "../context.ts";
 import type { EntryState } from "../entry-state.ts";
@@ -13,7 +13,7 @@ const COLLAPSED_LINES = 5;
  * `● Bash ($ command) [E / T]` with the output in `toolOutput`: the last five visual lines when collapsed, all
  * when expanded, then the truncation warning and the timing row. `powershell` looks the same.
  */
-export function renderBashTool(item: ToolItem, state: EntryState, ctx: RenderContext): string[] {
+export function renderBashTool(item: ToolItem, state: EntryState, ctx: RenderContext): FittedRow[] {
 	const callText = commandCallText(item, ctx);
 	const result = item.result;
 	return toolBlock(item, state, ctx, {

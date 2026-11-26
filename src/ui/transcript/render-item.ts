@@ -2,7 +2,7 @@ import type { Theme } from "../../config/index.ts";
 import { isIndicatorAnimated, renderIndicator } from "../status/indicator.ts";
 import type { AnimationDemand, FrameTime } from "../status/scheduler.ts";
 import { NO_ANIMATION } from "../status/scheduler.ts";
-import { blankRow } from "../text/layout.ts";
+import { blankRow, type FittedRow } from "../text/layout.ts";
 import { isThinkingRunning, renderAssistantMessage } from "./assistant-message.ts";
 import { renderBashMode } from "./bash-mode.ts";
 import type { RenderContext } from "./context.ts";
@@ -16,7 +16,7 @@ import { renderToolRow } from "./tools/tool-row.ts";
 import { renderUserMessage } from "./user-message.ts";
 
 /** The rows of one transcript element, including its leading blank row (a user message has none of its own). */
-export function renderItem(item: TranscriptItem, state: EntryState, ctx: RenderContext): string[] {
+export function renderItem(item: TranscriptItem, state: EntryState, ctx: RenderContext): FittedRow[] {
 	switch (item.kind) {
 		case "user":
 			return renderUserMessage(item, state, ctx);

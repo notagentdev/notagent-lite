@@ -1,5 +1,5 @@
 import { diffInfoLine, washedAddedRow } from "../../diff/diff.ts";
-import { appendRows, blankRow } from "../../text/layout.ts";
+import { appendRows, blankRow, type FittedRow } from "../../text/layout.ts";
 import { getLanguageFromPath, highlightCode } from "../../theme/highlight.ts";
 import type { RenderContext } from "../context.ts";
 import type { EntryState } from "../entry-state.ts";
@@ -13,7 +13,7 @@ const COLLAPSED_LINES = 10;
  * `● Write (path) +N`, the new content as washed added rows (ten when collapsed), `Added N lines`; an error result
  * follows after a blank row.
  */
-export function renderWriteTool(item: ToolItem, state: EntryState, ctx: RenderContext): string[] {
+export function renderWriteTool(item: ToolItem, state: EntryState, ctx: RenderContext): FittedRow[] {
 	const { theme } = ctx;
 	const path = stringArg(item.args, "path", "file_path");
 	const lines = item.writePreview ?? [];

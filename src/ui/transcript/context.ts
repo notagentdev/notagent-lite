@@ -1,5 +1,6 @@
 import type { Theme } from "../../config/index.ts";
 import type { FrameTime } from "../status/scheduler.ts";
+import type { RowFitStats } from "../text/layout.ts";
 import type { KeybindingHints } from "../types.ts";
 
 /** Display texts of the keys that hints name, as the key bindings format them. */
@@ -45,6 +46,7 @@ export interface ChatEnvironment {
 export interface RenderContext {
 	readonly theme: Theme;
 	readonly width: number;
+	readonly rowFitStats: RowFitStats;
 	readonly expanded: boolean;
 	readonly hideThinking: boolean;
 	readonly hiddenThinkingLabel?: string;

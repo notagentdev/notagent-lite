@@ -1,5 +1,5 @@
 import { dotHeading } from "../primitives/dot.ts";
-import { blankRow, textRows } from "../text/layout.ts";
+import { blankRow, type FittedRow, textRows } from "../text/layout.ts";
 import type { RenderContext } from "./context.ts";
 import type { BashModeItem } from "./items.ts";
 
@@ -10,7 +10,7 @@ const COLLAPSED_LINES = 20;
  * when collapsed), then after completion a blank row and the status lines (hint, cancellation, exit code,
  * truncation). All content rows start in column 2.
  */
-export function renderBashMode(item: BashModeItem, ctx: RenderContext): string[] {
+export function renderBashMode(item: BashModeItem, ctx: RenderContext): FittedRow[] {
 	const { theme, width } = ctx;
 	const label = item.excludeFromContext ? "Bash (excluded from context)" : "Bash";
 	let title = dotHeading(theme, label, item.status, ctx.frame.blinkOn);
@@ -19,12 +19,17 @@ export function renderBashMode(item: BashModeItem, ctx: RenderContext): string[]
 	const lines = outputLines(item.output);
 	const hidden = Math.max(0, lines.length - COLLAPSED_LINES);
 	const shown = ctx.expanded ? lines : lines.slice(-COLLAPSED_LINES);
-	let outputRows = textRows(`\n${shown.map((line) => theme.fg("muted", line)).join("\n")}`, 2, width);
-	if (!ctx.expanded) outputRows = outputRows.slice(-COLLAPSED_LINES);
+	const outputRows = textRows(
+		`\n${shown.map((line) => theme.fg("muted", line)).join("\n")}`,
+		2,
+		width,
+		ctx.rowFitStats,
+		ctx.expanded ? undefined : COLLAPSED_LINES,
+	);
 	return [
 		blankRow(width),
-		...textRows(title, 0, width),
-		...textRows(command, 2, width),
+		...textRows(title, 0, width, ctx.rowFitStats),
+		...textRows(command, 2, width, ctx.rowFitStats),
 		...outputRows,
 		...statusRows(item, ctx, hidden),
 	];
@@ -35,7 +40,7 @@ function outputLines(output: string): string[] {
 	return text === "" ? [] : text.split("\n");
 }
 
-function statusRows(item: BashModeItem, ctx: RenderContext, hidden: number): string[] {
+function statusRows(item: BashModeItem, ctx: RenderContext, hidden: number): FittedRow[] {
 	if (item.status === "running") return [];
 	const { theme } = ctx;
 	const key = theme.fg("dim", ctx.keys.expand);
@@ -53,5 +58,5 @@ function statusRows(item: BashModeItem, ctx: RenderContext, hidden: number): str
 	if (item.cancelled) lines.push(theme.fg("warning", "(cancelled)"));
 	else if (item.exitCode !== undefined && item.exitCode !== 0) lines.push(theme.fg("error", `(exit ${item.exitCode})`));
 	if (item.fullOutputPath) lines.push(theme.fg("warning", `Output truncated. Full output: ${item.fullOutputPath}`));
-	return lines.length === 0 ? [] : textRows(`\n${lines.join("\n")}`, 2, ctx.width);
+	return lines.length === 0 ? [] : textRows(`\n${lines.join("\n")}`, 2, ctx.width, ctx.rowFitStats);
 }

@@ -1,5 +1,5 @@
 import { badgeHeading } from "../primitives/dot.ts";
-import { blankRow, textRows } from "../text/layout.ts";
+import { blankRow, type FittedRow, fitLines, textRows } from "../text/layout.ts";
 import { oneLine, sanitizeText } from "../text/sanitize.ts";
 import type { RenderContext } from "./context.ts";
 import type { EntryState } from "./entry-state.ts";
@@ -12,7 +12,7 @@ import { noticeRows } from "./notices.ts";
  * component, otherwise `● <Type>` with the text content as markdown in the body column. A renderer that throws
  * falls back to the default rendering and says so below it.
  */
-export function renderCustomMessage(item: CustomItem, state: EntryState, ctx: RenderContext): string[] {
+export function renderCustomMessage(item: CustomItem, state: EntryState, ctx: RenderContext): FittedRow[] {
 	const { message } = item;
 	if (!message.display) return [];
 	let failure: string | undefined;
@@ -28,7 +28,7 @@ export function renderCustomMessage(item: CustomItem, state: EntryState, ctx: Re
 				},
 				ctx.theme,
 			);
-			if (component) return [blankRow(ctx.width), ...component.render(ctx.width)];
+			if (component) return [blankRow(ctx.width), ...fitLines(component.render(ctx.width), ctx.width, ctx.rowFitStats)];
 		} catch (error) {
 			ctx.reportError(`message renderer "${oneLine(message.customType)}"`, error);
 			failure = `Message renderer for "${message.customType}" failed: ${error instanceof Error ? error.message : String(error)}`;
@@ -40,8 +40,12 @@ export function renderCustomMessage(item: CustomItem, state: EntryState, ctx: Re
 			: message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
 	return [
 		blankRow(ctx.width),
-		...textRows(badgeHeading(ctx.theme, oneLine(message.customType)), 0, ctx.width),
-		...state.markdown("body", MESSAGE_BODY).render(ctx.theme, text, false, ctx.width),
+		...textRows(badgeHeading(ctx.theme, oneLine(message.customType)), 0, ctx.width, ctx.rowFitStats),
+		...fitLines(
+			state.markdown("body", MESSAGE_BODY).renderRows(ctx.theme, text, false, ctx.width),
+			ctx.width,
+			ctx.rowFitStats,
+		),
 		...(failure === undefined ? [] : noticeRows(ctx, "error", sanitizeText(failure), 2)),
 	];
 }

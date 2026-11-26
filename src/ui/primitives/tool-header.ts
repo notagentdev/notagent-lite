@@ -1,6 +1,6 @@
 import { sliceByColumn, visibleWidth } from "@notagent-lite/tui";
 import type { Theme } from "../../config/index.ts";
-import { appendRows, blankRow } from "../text/layout.ts";
+import { appendRows, blankRow, type FittedRow, fitLine, type RowFitStats } from "../text/layout.ts";
 
 /** Every row of a dot block after its heading row starts at this column. */
 export const BODY_COLUMN = 2;
@@ -21,7 +21,7 @@ export interface ToolHeaderInput {
  * under it in the body column. The content is rendered at the width left beside the heading so the suffix stays
  * behind it. Empty content, or a heading that leaves no room, puts the heading on its own row.
  */
-export function toolHeader(theme: Theme, input: ToolHeaderInput, width: number): string[] {
+export function toolHeader(theme: Theme, input: ToolHeaderInput, width: number, stats: RowFitStats): FittedRow[] {
 	if (width <= 0) return [];
 	const suffix = input.suffix ? ` ${input.suffix}` : "";
 	const overhead = visibleWidth(input.heading) + (input.parens ? 3 : 1) + visibleWidth(suffix);
@@ -32,17 +32,20 @@ export function toolHeader(theme: Theme, input: ToolHeaderInput, width: number):
 			const hoisted = input.parens
 				? `${theme.fg("dim", "(")}${first.trimEnd()}${theme.fg("dim", ")")}`
 				: first.trimEnd();
-			return [`${input.heading} ${hoisted}${suffix}`, ...rest.map((line) => underHeading(line, width))];
+			return [
+				fitLine(`${input.heading} ${hoisted}${suffix}`, width, stats),
+				...rest.map((line) => fitLine(underHeading(line, width), width, stats)),
+			];
 		}
 	}
 	const lines = width > BODY_COLUMN ? input.renderContent(width - BODY_COLUMN) : [];
-	const rows = [sliceByColumn(input.heading, 0, width, true)];
+	const rows = [fitLine(sliceByColumn(input.heading, 0, width, true), width, stats)];
 	if (lines.some((line) => visibleWidth(line.trimEnd()) > 0))
 		appendRows(
 			rows,
-			lines.map((line) => underHeading(line, width)),
+			lines.map((line) => fitLine(underHeading(line, width), width, stats)),
 		);
-	if (input.suffix) rows.push(underHeading(input.suffix, width));
+	if (input.suffix) rows.push(fitLine(underHeading(input.suffix, width), width, stats));
 	return rows;
 }
 

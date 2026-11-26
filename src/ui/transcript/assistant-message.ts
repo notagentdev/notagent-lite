@@ -1,6 +1,6 @@
-import { applyMarker, markerLayout } from "../primitives/marker.ts";
+import { markerLayout } from "../primitives/marker.ts";
 import { formatLiveDuration, formatPreciseDuration } from "../text/format.ts";
-import { appendRows, blankRow, fitLine, truncateLine } from "../text/layout.ts";
+import { appendRows, blankRow, type FittedRow } from "../text/layout.ts";
 import type { RenderContext } from "./context.ts";
 import type { EntryState } from "./entry-state.ts";
 import type { AssistantItem } from "./items.ts";
@@ -16,8 +16,8 @@ type Block = AssistantItem["content"][number];
  * An assistant message: a leading blank row when anything is visible, every non-blank text block as `⠿ text`,
  * thinking runs as `* Thinking` / `* Thought` headings (with the text when expanded), then the stop notice.
  */
-export function renderAssistantMessage(item: AssistantItem, state: EntryState, ctx: RenderContext): string[] {
-	const rows: string[] = [];
+export function renderAssistantMessage(item: AssistantItem, state: EntryState, ctx: RenderContext): FittedRow[] {
+	const rows: FittedRow[] = [];
 	const blocks = item.content;
 	if (blocks.some((block) => isVisible(block, ctx.hideThinking))) rows.push(blankRow(ctx.width));
 	let index = 0;
@@ -40,6 +40,7 @@ export function renderAssistantMessage(item: AssistantItem, state: EntryState, c
 			appendRows(rows, textBlockRows(item, state, ctx, index, block.text));
 		index++;
 	}
+	if (!item.streaming) state.clearStreamingFits();
 	return [...rows, ...stopRows(item, ctx)];
 }
 
@@ -65,11 +66,20 @@ function textBlockRows(
 	ctx: RenderContext,
 	index: number,
 	text: string,
-): string[] {
+): FittedRow[] {
 	const layout = markerLayout(ctx.width, ctx.env.outputPad);
-	const markdown = state.markdown(`text-${index}`, ASSISTANT_TEXT);
+	const slot = `text-${index}`;
+	const markdown = state.markdown(slot, ASSISTANT_TEXT);
 	const content = markdown.renderRows(ctx.theme, text.trim(), item.streaming, layout.contentWidth);
-	return applyMarker(content, ctx.theme.fg("text", ASSISTANT_MARKER), layout, ctx.width);
+	return state.fitMarkdown(
+		slot,
+		content,
+		item.streaming,
+		ctx.width,
+		ctx.rowFitStats,
+		ctx.theme.fg("text", ASSISTANT_MARKER),
+		layout,
+	);
 }
 
 function thinkingRows(
@@ -79,7 +89,7 @@ function thinkingRows(
 	text: string,
 	runStart: number,
 	rest: readonly Block[],
-): string[] {
+): FittedRow[] {
 	const { theme, width } = ctx;
 	const isLastRun = !rest.some((block) => block.type === "thinking");
 	const running = isLastRun && isThinkingRunning(item);
@@ -89,11 +99,13 @@ function thinkingRows(
 		heading += ` ${theme.fg("dim", "(")}${theme.fg("thinkingText", duration)}${theme.fg("dim", ")")}`;
 	}
 	if (!running) heading += theme.fg("dim", ` (${ctx.keys.expand} to ${ctx.expanded ? "collapse" : "expand"})`);
-	const rows = [fitLine(truncateLine(heading, width), width)];
+	const rows = [state.fitThinkingHeading(runStart, heading, item.streaming, width, ctx.rowFitStats)];
 	if (!ctx.expanded) return rows;
 	const padding = Math.max(ctx.env.outputPad + 1, 2);
-	const markdown = state.markdown(`thinking-${runStart}`, thinkingText(padding));
-	return [...rows, ...markdown.renderRows(theme, text, item.streaming, width)];
+	const slot = `thinking-${runStart}`;
+	const markdown = state.markdown(slot, thinkingText(padding));
+	const content = markdown.renderRows(theme, text, item.streaming, width);
+	return [...rows, ...state.fitMarkdown(slot, content, item.streaming, width, ctx.rowFitStats)];
 }
 
 function thinkingDuration(item: AssistantItem, running: boolean, isLastRun: boolean, now: number): string | undefined {
@@ -104,7 +116,7 @@ function thinkingDuration(item: AssistantItem, running: boolean, isLastRun: bool
 }
 
 /** The notice under an incomplete message; tool rows report aborts and errors themselves. */
-function stopRows(item: AssistantItem, ctx: RenderContext): string[] {
+function stopRows(item: AssistantItem, ctx: RenderContext): FittedRow[] {
 	const text = stopText(item);
 	if (text === undefined) return [];
 	return [blankRow(ctx.width), ...noticeRows(ctx, "error", text, ctx.env.outputPad)];

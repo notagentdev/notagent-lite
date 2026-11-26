@@ -1,7 +1,7 @@
 import type { RgbColor } from "@notagent-lite/tui";
 import type { Theme, UiColor } from "../../config/index.ts";
 import { formatLiveDuration, formatPreciseDuration } from "../text/format.ts";
-import { blankRow, fitLine, textRows, wrapText } from "../text/layout.ts";
+import { blankRow, type FittedRow, fitLine, textRows, wrapText } from "../text/layout.ts";
 import { fadeTowardBackground, shimmerSlice } from "./shimmer.ts";
 
 /** Why a compaction runs; it decides the message. */
@@ -31,7 +31,7 @@ export function renderIndicator(
 	now: number,
 	width: number,
 	options: IndicatorOptions,
-): string[] {
+): FittedRow[] {
 	const message = indicatorMessage(state, now, options.interruptKey);
 	const suffix = clockSuffix(theme, state, now);
 	const phase = state.kind === "retry" || state.kind === "settled" ? now : now - state.startedAt;
@@ -110,7 +110,7 @@ function animate(
  * The message wrapped at `W - 3` with the prefix in columns 0-1 of its first row and two spaces before every
  * other row: the loader's `Text(paddingX 1)` at `W - 1`, whose first leading space the prefix replaces.
  */
-function gutterRows(prefix: string, body: string, width: number): string[] {
+function gutterRows(prefix: string, body: string, width: number): FittedRow[] {
 	const rows = wrapText(body, width - 3);
 	return [blankRow(width), ...rows.map((row, index) => fitLine(`${index === 0 ? prefix : "  "}${row} `, width))];
 }

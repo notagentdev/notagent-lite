@@ -1,7 +1,7 @@
 import type { IncrementalComponent } from "@notagent-lite/tui";
 import type { Theme } from "../../config/index.ts";
 import { type AnimationDemand, type FrameClock, mergeDemand, NO_ANIMATION } from "../status/scheduler.ts";
-import { blankRow, fitLines } from "../text/layout.ts";
+import { blankRow, type FittedRow, type RowFitStats } from "../text/layout.ts";
 import { sanitizeLine } from "../text/sanitize.ts";
 import type { KeybindingHints } from "../types.ts";
 import { type ChatEnvironment, type ChatKeys, DEFAULT_CHAT_KEYS, type RenderContext } from "./context.ts";
@@ -25,7 +25,7 @@ export interface TranscriptOptions {
 }
 
 /** Public counters, for diagnostics and the tests that pin the rendering cost. */
-export interface TranscriptStats {
+export interface TranscriptStats extends RowFitStats {
 	/** Element renders: an element is rendered only when its revision, the width, theme or expansion changed. */
 	itemRenders: number;
 	/** Frames that had to assemble rows anew. */
@@ -43,7 +43,7 @@ interface Entry {
 	localRevision: number;
 	animation: AnimationDemand;
 	key?: string;
-	lines: readonly string[];
+	lines: readonly FittedRow[];
 }
 
 /**
@@ -53,7 +53,13 @@ interface Entry {
  * Updates only mark elements dirty; the rows are built once per frame, when the renderer calls `render`.
  */
 export class Transcript implements IncrementalComponent {
-	readonly stats: TranscriptStats = { itemRenders: 0, compositions: 0, rowsWritten: 0, exploreEntriesUpdated: 0 };
+	readonly stats: TranscriptStats = {
+		itemRenders: 0,
+		compositions: 0,
+		rowsWritten: 0,
+		exploreEntriesUpdated: 0,
+		rowMeasurements: 0,
+	};
 	private readonly clock: FrameClock;
 	private readonly hints: KeybindingHints;
 	private readonly env: ChatEnvironment;
@@ -72,7 +78,7 @@ export class Transcript implements IncrementalComponent {
 	/** Raised whenever every element must render again (width, theme, expansion, thinking visibility). */
 	private generation = 0;
 	private renderedWidth = -1;
-	private rows: string[] = [];
+	private rows: FittedRow[] = [];
 	/** Start row of every element's rows (its leading blank row included). */
 	private offsets: number[] = [];
 	/** The element whose rows start at each offset, so a shifted element is not mistaken for an unchanged one. */
@@ -324,9 +330,10 @@ export class Transcript implements IncrementalComponent {
 		this.stats.itemRenders++;
 		this.rendering = entry;
 		try {
-			const lines = fitLines(renderItem(entry.item, entry.state, ctx), ctx.width);
+			const lines = renderItem(entry.item, entry.state, ctx);
 			const first = lines[0];
-			if (this.markPrompts && entry.item.kind === "user" && first !== undefined) lines[0] = `\x1b]133;A\x07${first}`;
+			if (this.markPrompts && entry.item.kind === "user" && first !== undefined)
+				lines[0] = `\x1b]133;A\x07${first}` as FittedRow;
 			entry.lines = Object.freeze(lines);
 		} finally {
 			this.rendering = undefined;
@@ -349,6 +356,7 @@ export class Transcript implements IncrementalComponent {
 		return {
 			theme: this.theme,
 			width,
+			rowFitStats: this.stats,
 			expanded: this.expanded,
 			hideThinking: this.hideThinking,
 			hiddenThinkingLabel: this.hiddenThinkingLabel,
