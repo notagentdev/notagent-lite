@@ -755,19 +755,20 @@ describe("TUI incremental rendering", () => {
 
 			transcript.lines = ["one", "two"];
 			tui.renderNow();
-			assert.deepEqual(await terminal.flushAndGetViewport(), ["one", "two", "ready", ""]);
+			assert.deepEqual(await terminal.flushAndGetViewport(), ["ready", "", "", ""]);
+			assert.deepEqual(terminal.getScrollBuffer().filter(Boolean), ["one", "two", "ready"]);
 
 			const fullRenders = transcript.fullRenders;
 			terminal.resize(12, 4);
 			await settleResize(tui, terminal);
 			assert.deepEqual(await terminal.flushAndGetViewport(), ["one", "two", "ready", ""]);
-			assert.equal(transcript.fullRenders, fullRenders + 1);
+			assert.equal(transcript.fullRenders, fullRenders + 2);
 
 			terminal.clearWrites();
 			transcript.lines = ["one", "two", "three", "four", "five"];
 			tui.renderNow(true);
 			assert.deepEqual(await terminal.flushAndGetViewport(), ["three", "four", "five", "ready"]);
-			assert.equal(transcript.fullRenders, fullRenders + 2);
+			assert.equal(transcript.fullRenders, fullRenders + 3);
 			assert.match(terminal.getWrites(), /one.*two/s);
 		} finally {
 			tui.stop();
@@ -789,7 +790,7 @@ describe("TUI scrollback repair", () => {
 			const terminal = new LoggingVirtualTerminal(32, 4);
 			const component = new TestComponent();
 			const settled = new Set<string>();
-			const changes: { id: string; start: number; end: number }[] = [];
+			const changes: { id: string; live: boolean; start: number; end: number }[] = [];
 			const tui = new TuiMainScreen(terminal, undefined, undefined, () => undefined, {
 				changes: () => changes,
 				isSettled: (id) => settled.has(id),
@@ -805,7 +806,7 @@ describe("TUI scrollback repair", () => {
 					const lines = [...component.lines, `Appended ${delta}`];
 					if (editsHistory) {
 						lines[1] = `Earlier edit ${delta}`;
-						changes[0] = { id: "stream", start: 1, end: 2 };
+						changes[0] = { id: "stream", live: true, start: 1, end: 2 };
 					}
 					component.lines = lines;
 					tui.renderNow();
@@ -824,11 +825,11 @@ describe("TUI scrollback repair", () => {
 				if (change === "reverted") component.lines = component.lines.with(1, "Row 1");
 				if (change === "final-edit") {
 					component.lines = component.lines.with(1, "Final edit");
-					changes[0] = { id: "stream", start: 1, end: 2 };
+					changes[0] = { id: "stream", live: true, start: 1, end: 2 };
 				}
 				if (change === "parallel") {
 					component.lines = component.lines.with(5, "Other tool edit");
-					changes.push({ id: "other", start: 5, end: 6 });
+					changes.push({ id: "other", live: true, start: 5, end: 6 });
 					settled.add("unrelated");
 					tui.renderNow();
 					assert.equal(clears(), 0);
@@ -840,13 +841,10 @@ describe("TUI scrollback repair", () => {
 				}
 				settled.add(change === "parallel" ? "other" : "stream");
 				tui.renderNow();
-				if (change === "final-edit") {
-					assert.equal(clears(), 0);
-					tui.renderNow();
-				}
 				await terminal.flush();
-				assert.equal(clears(), ["streaming", "resize", "final-edit", "parallel"].includes(change) ? 1 : 0);
-				assert.deepEqual(terminal.getScrollBuffer(), component.lines);
+				const emitted = component.lines;
+				assert.equal(clears(), ["streaming", "resize", "parallel", "final-edit"].includes(change) ? 1 : 0);
+				assert.deepEqual(terminal.getScrollBuffer(), emitted);
 				settled.add("stream");
 				const afterRepair = clears();
 				tui.renderNow();
@@ -855,7 +853,7 @@ describe("TUI scrollback repair", () => {
 				component.lines = [...component.lines, "After settlement"];
 				tui.renderNow();
 				await terminal.flush();
-				assert.deepEqual(terminal.getScrollBuffer(), component.lines);
+				assert.deepEqual(terminal.getScrollBuffer(), [...emitted, "After settlement"]);
 				assert.doesNotMatch(terminal.getWrites(), /Row 0|\x1b\[3J/);
 			} finally {
 				tui.stop();
@@ -863,12 +861,37 @@ describe("TUI scrollback repair", () => {
 		});
 	}
 
+	it("repaints visible edits to settled elements without repairing their native history", async () => {
+		const terminal = new LoggingVirtualTerminal(32, 4);
+		const component = new TestComponent();
+		const tui = new TuiMainScreen(terminal, undefined, undefined, undefined, {
+			changes: () => [{ id: "finished-tool", live: false, start: 1, end: 12 }],
+			isSettled: () => true,
+		});
+		component.lines = Array.from({ length: 12 }, (_, row) => `Row ${row}`);
+		tui.addChild(component);
+		tui.start();
+		try {
+			tui.renderNow();
+			for (let update = 1; update <= 4; update++) {
+				component.lines = component.lines.with(1, `History ${update}`).with(11, `Visible ${update}`);
+				tui.renderNow();
+				assert.deepEqual(await terminal.flushAndGetViewport(), component.lines.slice(-4));
+				assert.equal(terminal.getScrollBuffer()[1], "Row 1");
+			}
+			await terminal.waitForRender();
+			assert.doesNotMatch(terminal.getWrites(), /\x1b\[3J/);
+		} finally {
+			tui.stop();
+		}
+	});
+
 	it("repairs extra scrolled rows after a streaming element shrinks past the viewport", async () => {
 		const terminal = new LoggingVirtualTerminal(32, 4);
 		const component = new TestComponent();
 		let settled = false;
 		const tui = new TuiMainScreen(terminal, undefined, undefined, () => undefined, {
-			changes: () => [{ id: "stream", start: 0, end: 12 }],
+			changes: () => [{ id: "stream", live: true, start: 0, end: 12 }],
 			isSettled: () => settled,
 		});
 		component.lines = Array.from({ length: 12 }, (_, row) => `Row ${row}`);
@@ -990,9 +1013,16 @@ describe("TUI resize handling", () => {
 				[26, 4],
 			]) {
 				terminal.resize(width, height);
+				component.lines = component.lines.with(4, `streamed at ${width}`);
 				tui.renderNow();
 			}
+			assert.match(terminal.getWrites(), /streamed at 26/);
+			component.lines = component.lines.with(4, "streamed between resizes");
+			tui.renderNow();
 			assert.ok(!terminal.getWrites().includes(CLEAR_SCROLLBACK));
+			const duringResize = await terminal.flushAndGetViewport();
+			assert.ok(duringResize.includes("streamed between resizes"));
+			assert.ok(duringResize.at(-1)?.endsWith("dialog"));
 			await delay(90);
 			await terminal.flush();
 			assert.equal(terminal.getWrites().split(CLEAR_SCROLLBACK).length - 1, 1);
@@ -1091,6 +1121,51 @@ describe("TUI resize handling", () => {
 });
 
 describe("TUI content shrinkage", () => {
+	it("clears freed viewport rows in place when the settled document has scrolled", async () => {
+		const terminal = new LoggingVirtualTerminal(30, 6);
+		const tui = new TuiMainScreen(terminal, undefined, undefined, undefined, {
+			changes: () => [],
+			isSettled: () => true,
+		});
+		const transcript = new TestComponent();
+		const dock = new TestComponent();
+		transcript.lines = Array.from({ length: 12 }, (_, row) => `Row ${row}`);
+		dock.lines = ["editor", "status", "footer"];
+		tui.addChild(transcript);
+		tui.addChild(dock);
+		tui.setClearOnShrink(true);
+		tui.start();
+		try {
+			tui.renderNow();
+			await terminal.flush();
+			const viewportTop = tui.viewportTop;
+			for (const shrink of [
+				() => {
+					dock.lines = ["editor"];
+				},
+				() => {
+					transcript.lines = transcript.lines.slice(0, -2);
+				},
+				() => {
+					transcript.lines = transcript.lines.slice(0, viewportTop);
+					dock.lines = [];
+				},
+			]) {
+				shrink();
+				tui.renderNow();
+				await terminal.flush();
+				assert.deepEqual(terminal.getScrollBuffer().filter(Boolean), [...transcript.lines, ...dock.lines]);
+				assert.equal(tui.viewportTop, viewportTop);
+			}
+			dock.lines = ["editor returns"];
+			tui.renderNow();
+			assert.deepEqual(await terminal.flushAndGetViewport(), ["editor returns", "", "", "", "", ""]);
+			assert.doesNotMatch(terminal.getWrites(), /\x1b\[3J/);
+		} finally {
+			tui.stop();
+		}
+	});
+
 	it("clears empty rows when content shrinks significantly", async () => {
 		const terminal = new VirtualTerminal(40, 10);
 		const tui: TUI = new TuiMainScreen(terminal);

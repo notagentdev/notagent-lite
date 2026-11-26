@@ -87,14 +87,14 @@ terminals, with overrides of 3,500 for WezTerm, 9,001 for Windows Terminal and 1
 Set `terminal.resizeReflowMaxRows` to a non-negative integer to override detection. Zero replays
 every transcript row. Fullscreen mode can display the entire saved session.
 
-The first loaded replay starts at the current cursor. In-app session or branch changes and forced
-document replays clear the visible screen and scrollback before writing the tail, including output
-from before launch. Width or height changes perform the same rebuild after 75 ms without a size
-change.
+The first loaded replay starts at the current cursor. In-app session changes, conversation branch
+switches, and forced document replays clear the visible screen and scrollback, including output from
+before launch, before writing the tail. During a resize, regular mode keeps painting the visible rows
+at the current size. It rebuilds the scrollback after 75 ms without a size change.
 
-While a message or tool is active, edits to rows already in native scrollback repaint only the
-visible viewport. Once that element settles, regular mode rebuilds once if its scrollback still
-differs from the final output.
+Edits to rows already in native scrollback repaint only the visible viewport. A change earns a
+repair only when its source is an active transcript element. Once that element settles, regular
+mode rebuilds once if its scrollback still differs from the final output.
 
 The notagent-lite owner chose focus reporting for both render modes. Enable it while the
 interactive renderer owns the terminal. Consume focus events before dispatching input, and disable

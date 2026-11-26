@@ -34,9 +34,10 @@ export class ChatDocument implements IncrementalComponent {
 		this.replayPending = true;
 	}
 
-	scrollbackChanges(): readonly { id: string; start: number; end: number }[] {
-		return this.transcript.scrollbackChanges.map(({ id, start, end }) => ({
+	scrollbackChanges(): readonly { id: string; live: boolean; start: number; end: number }[] {
+		return this.transcript.scrollbackChanges.map(({ id, live, start, end }) => ({
 			id,
+			live,
 			start: this.headerHeight + start,
 			end: this.headerHeight + end,
 		}));

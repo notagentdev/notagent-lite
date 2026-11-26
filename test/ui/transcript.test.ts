@@ -1,6 +1,7 @@
 import { Text } from "@notagent-lite/tui";
 import { describe, expect, it } from "vitest";
-import type { TranscriptItem } from "../../src/ui/transcript/items.ts";
+import { exploreTotals, isExploreSettled } from "../../src/ui/transcript/explore-block.ts";
+import type { ExploreItem, TranscriptItem } from "../../src/ui/transcript/items.ts";
 import { Transcript } from "../../src/ui/transcript/transcript.ts";
 import { darkTheme, expectExactWidth, frame, WIDTHS } from "./helpers.ts";
 import { assistant, ENV, HINTS, harness, TestClock, textResult, tool } from "./transcript-helpers.ts";
@@ -11,6 +12,29 @@ const note = (id: string, revision = 1, text = id): TranscriptItem => ({
 	revision,
 	level: "status",
 	text,
+});
+
+it.each([
+	{ open: true, replayed: false, status: "success", settled: false },
+	{ open: false, replayed: false, status: "success", settled: true },
+	{ open: true, replayed: true, status: "success", settled: true },
+	{ open: false, replayed: false, status: "running", settled: false },
+	{ open: false, replayed: false, status: "queued", settled: false },
+] as const)("shares the exploration settled rule for $status (open $open, replayed $replayed)", (state) => {
+	const { transcript } = harness();
+	const item: ExploreItem = {
+		kind: "explore",
+		id: "group",
+		revision: 1,
+		open: state.open,
+		replayed: state.replayed,
+		entries: [{ toolCallId: "read", toolName: "read", args: {}, status: state.status }],
+	};
+	for (const group of [item, { ...item, revision: 2, totals: exploreTotals(item) }]) {
+		transcript.upsert(group);
+		expect(transcript.isSettled(group.id)).toBe(isExploreSettled(group));
+		expect(transcript.isSettled(group.id)).toBe(state.settled);
+	}
 });
 
 describe("composition", () => {

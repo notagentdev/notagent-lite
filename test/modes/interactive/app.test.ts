@@ -6,6 +6,7 @@ import { Text, TuiAltScreen, TuiMainScreen } from "@notagent-lite/tui";
 import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
 import { defineTool } from "../../../src/extensions/index.ts";
+import * as gitBranch from "../../../src/modes/interactive/git-branch.ts";
 import { deferred, fixture } from "../../core/fixture.ts";
 import { RecordingTerminal, start } from "./harness.ts";
 
@@ -111,6 +112,71 @@ it("caps a long loaded session, then clears and replays the tail on expansion an
 	expect(ui.terminal.output.slice(writesFrom).join("")).toContain(clear);
 	expect(ui.screen()).not.toContain("History row 0.");
 	await ui.quit();
+});
+
+it("keeps native scrollback when Git reports a branch after the loaded history frame", async () => {
+	const branchChanged = Promise.withResolvers<Parameters<typeof gitBranch.watchGitBranch>[2]>();
+	const watch = vi.spyOn(gitBranch, "watchGitBranch").mockImplementation(async (_cwd, _signal, changed) => {
+		branchChanged.resolve(changed);
+		return undefined;
+	});
+	try {
+		const { runtime, session } = await fixture([], { persist: true });
+		for (let row = 0; row < 80; row++) {
+			await session.appendMessage({ role: "user", content: `Resumed row ${row}.`, timestamp: row });
+		}
+		const ui = await run(runtime, { workspaceInFooter: true });
+		const writes = () => ui.terminal.output.join("");
+		await vi.waitFor(() => expect(writes()).toContain("Resumed row 79."));
+		expect(writes()).not.toContain("\x1b[3J");
+		const changed = await branchChanged.promise;
+		for (const branch of ["delayed-git-branch", "next-git-branch"]) {
+			changed(branch);
+			await vi.waitFor(() => expect(writes()).toContain(branch));
+			expect(writes()).not.toContain("\x1b[3J");
+		}
+		await ui.quit();
+	} finally {
+		watch.mockRestore();
+	}
+});
+
+it("keeps native scrollback when a finished tool refreshes its renderer above the viewport", async () => {
+	let invalidate: (() => void) | undefined;
+	let update = 0;
+	let rendered = -1;
+	const tool = defineTool({
+		name: "refresh_result",
+		label: "Refresh result",
+		description: "Refreshes a completed tool result",
+		parameters: Type.Object({}),
+		renderResult: (_result, _options, _theme, context) => {
+			invalidate = context.invalidate;
+			rendered = update;
+			return new Text(`Tool result version ${update}`);
+		},
+		async execute() {
+			return { content: [{ type: "text", text: "finished" }], details: {} };
+		},
+	});
+	const answer = Array.from({ length: 40 }, (_, row) => `Answer paragraph ${row}.`).join("\n\n");
+	const { runtime } = await fixture(
+		[fauxAssistantMessage(fauxToolCall("refresh_result", {}, { id: "refresh" })), fauxAssistantMessage(answer)],
+		{ customTools: [tool] },
+	);
+	const ui = await run(runtime);
+	const writes = () => ui.terminal.output.join("");
+	ui.terminal.enter("Call the tool");
+	await vi.waitFor(() => expect(writes()).toContain("Answer paragraph 39."));
+	await vi.waitFor(() => expect(runtime.isIdle).toBe(true));
+	expect(writes()).toContain("Tool result version 0");
+	if (!invalidate) throw new Error("Tool result renderer did not run");
+	for (update = 1; update <= 4; update++) {
+		invalidate();
+		await vi.waitFor(() => expect(rendered).toBe(update));
+	}
+	await ui.quit();
+	expect(writes()).not.toMatch(/Tool result version [1-4]|\x1b\[3J/);
 });
 
 it("rebuilds native scrollback once when a streamed Markdown table settles", async () => {

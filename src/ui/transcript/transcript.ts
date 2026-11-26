@@ -6,6 +6,7 @@ import { sanitizeLine } from "../text/sanitize.ts";
 import type { KeybindingHints } from "../types.ts";
 import { type ChatEnvironment, type ChatKeys, DEFAULT_CHAT_KEYS, type RenderContext } from "./context.ts";
 import { EntryState } from "./entry-state.ts";
+import { isExploreSettled } from "./explore-block.ts";
 import type { ExploreEntry, ExploreItem, TranscriptItem } from "./items.ts";
 import { neutralizeExploreEntry, neutralizeItem } from "./neutralize-item.ts";
 import { itemAnimation, itemTimeKey, renderItem } from "./render-item.ts";
@@ -27,8 +28,28 @@ export interface TranscriptOptions {
 
 export interface TranscriptRowChange {
 	readonly id: string;
+	/** Whether the element was still running when the changed rows were last rendered. */
+	readonly live: boolean;
 	readonly start: number;
 	readonly end: number;
+}
+
+/** Whether an element has reached its final rows: its message, tool or command has ended. */
+function isItemSettled(item: TranscriptItem): boolean {
+	switch (item.kind) {
+		case "assistant":
+			return !item.streaming;
+		case "tool":
+			return item.status !== "queued" && item.status !== "running";
+		case "explore":
+			return isExploreSettled(item);
+		case "bashMode":
+			return item.status !== "running";
+		case "compactionProgress":
+			return false;
+		default:
+			return true;
+	}
 }
 
 /** Shown above a regular-mode replay that left out older elements; it names the way to read them. */
@@ -55,6 +76,8 @@ interface Entry {
 	animation: AnimationDemand;
 	key?: string;
 	lines: readonly FittedRow[];
+	/** Whether the item was still running when `lines` were rendered. */
+	renderedLive: boolean;
 }
 
 /**
@@ -161,6 +184,7 @@ export class Transcript implements IncrementalComponent {
 				localRevision: 0,
 				animation: NO_ANIMATION,
 				lines: [],
+				renderedLive: false,
 			};
 			this.entries.push(entry);
 			this.byId.set(item.id, entry);
@@ -254,20 +278,7 @@ export class Transcript implements IncrementalComponent {
 
 	isSettled(id: string): boolean {
 		const item = this.byId.get(id)?.item;
-		switch (item?.kind) {
-			case "assistant":
-				return !item.streaming;
-			case "tool":
-				return item.status !== "queued" && item.status !== "running";
-			case "explore":
-				return !item.open && !item.totals?.running && !item.totals?.queued;
-			case "bashMode":
-				return item.status !== "running";
-			case "compactionProgress":
-				return false;
-			default:
-				return true;
-		}
+		return item === undefined || isItemSettled(item);
 	}
 
 	/** What the animated elements on screen need from the scheduler. */
@@ -414,6 +425,7 @@ export class Transcript implements IncrementalComponent {
 			const entry = this.entries[this.firstEntry + index];
 			if (entry === undefined) continue;
 			const previous = entry.lines;
+			const live = entry.renderedLive;
 			const rerendered = this.renderEntry(entry, ctx);
 			const lead = this.leadingRows(entry);
 			const cut = index === 0 && this.firstOffset > 0 ? this.imageSafeOffset(entry, this.firstOffset) : 0;
@@ -427,6 +439,7 @@ export class Transcript implements IncrementalComponent {
 				if (line < end) {
 					this.frameChanges.push({
 						id: entry.item.id,
+						live,
 						start: row + blank + line - start,
 						// A length change can shift the rows of later entries into this one's old position.
 						end: previous.length === entry.lines.length ? row + blank + end - start : this.firstVisibleRow,
@@ -489,6 +502,7 @@ export class Transcript implements IncrementalComponent {
 			if (this.markPrompts && entry.item.kind === "user" && first !== undefined)
 				lines[0] = `\x1b]133;A\x07${first}` as FittedRow;
 			entry.lines = Object.freeze(lines);
+			entry.renderedLive = !isItemSettled(entry.item);
 		} finally {
 			this.rendering = undefined;
 		}

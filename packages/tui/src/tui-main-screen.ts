@@ -51,7 +51,8 @@ interface ScrollbackRange {
 }
 
 interface ScrollbackSource {
-	changes(): readonly (ScrollbackRange & { id: string })[];
+	/** Rows above the viewport that changed in this frame. `live`: their element was still running when they were last painted. */
+	changes(): readonly (ScrollbackRange & { id: string; live: boolean })[];
 	isSettled(id: string): boolean;
 }
 
@@ -104,7 +105,7 @@ export class TuiMainScreen extends TuiBase implements TUI {
 	private previousViewportTop = 0;
 	private readonly prepareReplay?: () => void;
 	private readonly scrollbackSource?: ScrollbackSource;
-	private readonly staleScrollback = new Map<string | undefined, ScrollbackRange>();
+	private readonly staleScrollback = new Map<string, ScrollbackRange>();
 	private scrollbackDisplaced = false;
 	private replayRequested = false;
 	private initialHistoryPending = false;
@@ -191,13 +192,13 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		this.resizePending = false;
 	}
 
-	private waitForResize(width: number, height: number): boolean {
+	private scheduleResize(width: number, height: number): void {
 		const changed = width !== this.observedWidth || height !== this.observedHeight;
 		this.observedWidth = width;
 		this.observedHeight = height;
 		if (this.previousWidth === 0 || this.replayRequested) {
 			this.cancelResize();
-			return false;
+			return;
 		}
 		if (changed) {
 			this.cancelResize();
@@ -207,7 +208,6 @@ export class TuiMainScreen extends TuiBase implements TUI {
 				this.renderNow();
 			}, RESIZE_DEBOUNCE_MS).unref();
 		}
-		return this.resizeTimer !== undefined;
 	}
 
 	protected override beforeTerminalStop(options: TuiStopOptions): void {
@@ -265,9 +265,9 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		}
 	}
 
-	private settledScrollbackDiffers(lines: FrameRows): boolean {
+	private settledScrollbackDiffers(source: ScrollbackSource, lines: FrameRows): boolean {
 		for (const [id, { start, end }] of this.staleScrollback) {
-			if (!this.isScrollbackSettled(id)) continue;
+			if (!source.isSettled(id)) continue;
 			this.staleScrollback.delete(id);
 			if (this.scrollbackDisplaced) return true;
 			for (let row = start; row < end; row++) {
@@ -282,33 +282,25 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		this.scrollbackDisplaced = false;
 	}
 
-	private isScrollbackSettled(id: string | undefined): boolean {
-		return id === undefined || this.scrollbackSource?.isSettled(id) === true;
-	}
-
-	private markScrollbackStale(id: string | undefined, start: number, end: number): void {
-		const previous = this.staleScrollback.get(id);
-		this.staleScrollback.set(id, {
-			start: Math.min(start, previous?.start ?? start),
-			end: Math.max(end, previous?.end ?? end),
-		});
-		if (this.isScrollbackSettled(id)) this.requestRender();
-	}
-
-	private trackScrollbackChanges(source: ScrollbackSource, firstChange: number, lines: FrameRows): void {
-		let firstTracked = Infinity;
-		for (const { id, start, end } of source.changes()) {
+	/** Marks the rows that running elements changed above the viewport. True when one of them settled with this edit. */
+	private trackScrollbackChanges(source: ScrollbackSource, lines: FrameRows): boolean {
+		let settled = false;
+		for (const { id, live, start, end } of source.changes()) {
+			// Only rows that an element painted while it was running are owed a repair.
+			if (!live) continue;
 			const limit = Math.min(end, this.previousViewportTop);
-			if (start < limit) firstTracked = Math.min(firstTracked, start);
 			for (let row = start; row < limit; row++) {
 				if (this.sameOutput(this.previousLines[row], row < lines.length ? lines.at(row) : undefined)) continue;
-				this.markScrollbackStale(id, row, limit);
+				const previous = this.staleScrollback.get(id);
+				this.staleScrollback.set(id, {
+					start: Math.min(row, previous?.start ?? row),
+					end: Math.max(limit, previous?.end ?? limit),
+				});
+				settled ||= source.isSettled(id);
 				break;
 			}
 		}
-		// Header edits and removed entries have no live source to wait for.
-		if (firstChange < firstTracked)
-			this.markScrollbackStale(undefined, firstChange, Math.min(firstTracked, this.previousViewportTop));
+		return settled;
 	}
 
 	protected doRender(repairScrollback = false): void {
@@ -317,19 +309,22 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		this.frameStats = stats;
 		const width = Math.max(1, this.terminal.columns);
 		const height = Math.max(1, this.terminal.rows);
-		if (this.waitForResize(width, height)) return;
+		this.scheduleResize(width, height);
+		const resizing = this.resizeTimer !== undefined;
+		const sizeChanged = width !== this.previousWidth || height !== this.previousHeight;
 		const initial = this.previousWidth === 0;
-		const replay = this.replayRequested || this.resizePending || repairScrollback;
+		const replay = this.replayRequested || (this.resizePending && !resizing) || repairScrollback;
 		const initialHistory = this.initialHistoryPending;
 		this.replayRequested = false;
 		this.initialHistoryPending = false;
-		this.resizePending = false;
+		if (replay) this.resizePending = false;
 		const preparingReplay = initial || replay || initialHistory;
 		if (preparingReplay) {
 			this.resetScrollbackRepair();
 			this.prepareReplay?.();
 		}
-		const scrollbackSource = preparingReplay ? undefined : this.scrollbackSource;
+		// The pending resize rebuild will also repair any older rows changed during the drag.
+		const scrollbackSource = preparingReplay || resizing ? undefined : this.scrollbackSource;
 		let viewportTop = this.previousViewportTop;
 		let hardwareRow = this.hardwareCursorRow;
 		const fit = (line: string): string => {
@@ -374,11 +369,14 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		const previousLength = this.previousLines.length;
 		const startDiff = Math.min(settledRows, overlayStart, this.overlayStart);
 		if (scrollbackSource) {
-			if (this.settledScrollbackDiffers(newLines)) {
+			if (this.settledScrollbackDiffers(scrollbackSource, newLines)) {
 				this.doRender(true);
 				return;
 			}
-			if (firstHistoryChange < viewportTop) this.trackScrollbackChanges(scrollbackSource, firstHistoryChange, newLines);
+			if (firstHistoryChange < viewportTop && this.trackScrollbackChanges(scrollbackSource, newLines)) {
+				this.doRender(true);
+				return;
+			}
 		}
 		const unchangedPlacements = firstPlacementAtOrAfter(this.kittyPlacements, startDiff);
 		const nextPlacements: KittyPlacement[] = [];
@@ -492,7 +490,13 @@ export class TuiMainScreen extends TuiBase implements TUI {
 			fullRender(initial ? "first render" : "rebuild scrollback", initial ? "initial" : "replay");
 			return;
 		}
+		if (resizing && sizeChanged) {
+			fullRender("resize while scrollback rebuild is pending", "visible");
+			return;
+		}
 		const clearOnShrink = this.getClearOnShrink() && newLines.length < this.maxLinesRendered && !this.hasOverlayEntries;
+		// Moving the origin back would paint rows already held in native scrollback a second time.
+		const repaintShrink = clearOnShrink && (viewportTop === 0 || newLines.length >= viewportTop + height);
 		const dirty = Array.from({ length: Math.max(previousLength, newLines.length) - startDiff }, (_, index) => {
 			const row = startDiff + index;
 			stats.rowsDiffed++;
@@ -500,7 +504,7 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		});
 		const firstDirty = dirty.indexOf(true);
 		if (firstDirty < 0) {
-			if (clearOnShrink) fullRender("clearOnShrink", "visible");
+			if (repaintShrink) fullRender("clearOnShrink", "visible");
 			else updateBaseline(false);
 			return;
 		}
@@ -535,9 +539,10 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		}
 
 		if (
-			newLines.length <= viewportTop ||
+			newLines.length < viewportTop ||
+			(newLines.length === viewportTop && !clearOnShrink) ||
 			(!this.scrollbackSource && firstDraw < viewportTop && newLines.length < previousLength) ||
-			(clearOnShrink && firstDraw >= viewportTop)
+			(repaintShrink && firstDraw >= viewportTop)
 		) {
 			// A visible-only repaint after a large shrink can leave extra logical rows in native history.
 			if (this.staleScrollback.size > 0 && newLines.length < viewportTop + height) this.scrollbackDisplaced = true;
@@ -562,7 +567,7 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		let lastDrawn = -2;
 		for (let row = firstDraw; row < newLines.length; row++) {
 			if (row >= startDiff && !dirty[row - startDiff]) continue;
-			if (lastDrawn + 1 === row || (row === previousLength && previousLength > 0)) {
+			if (lastDrawn + 1 === row || (row === previousLength && previousLength > viewportTop)) {
 				// A short document can start at the bottom of the shell's screen. LF
 				// from the previous end advances correctly even when the origin is unknown.
 				if (hardwareRow !== row - 1) moveTo(row - 1);
@@ -597,7 +602,7 @@ export class TuiMainScreen extends TuiBase implements TUI {
 				moveTo(row);
 				output.push("\r\x1b[2K");
 			}
-			moveTo(Math.max(0, newLines.length - 1));
+			moveTo(Math.max(viewportTop, newLines.length - 1));
 		}
 		output.push("\x1b[?2026l");
 		if (process.env.PI_TUI_DEBUG === "1") {
