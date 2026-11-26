@@ -93,8 +93,10 @@ before launch, before writing the tail. During a resize, regular mode keeps pain
 at the current size. It rebuilds the scrollback after 75 ms without a size change.
 
 Edits to rows already in native scrollback repaint only the visible viewport. A change earns a
-repair only when its source is an active transcript element. Once that element settles, regular
-mode rebuilds once if its scrollback still differs from the final output.
+repair only when its transcript element was still running when the changed rows were last painted;
+the edit that settles the element counts. Once that element has settled, regular mode rebuilds once
+if its scrollback still differs from the final output. Rows that were already final (the startup
+header, a finished tool that refreshes itself) stay as they are until the next rebuild.
 
 The notagent-lite owner chose focus reporting for both render modes. Enable it while the
 interactive renderer owns the terminal. Consume focus events before dispatching input, and disable
