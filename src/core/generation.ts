@@ -43,6 +43,7 @@ import { SessionWrites } from "./writes.ts";
 
 type Notification = Parameters<ExtensionRunner["emit"]>[0];
 type MessageEvent = Extract<RuntimeEvent, { type: "message_start" | "message_end" }>;
+type JournaledSystem = ReturnType<SessionManager["getSystemState"]>;
 
 export function userText(message: AgentMessage): string {
 	if (message.role !== "user" && message.role !== "custom") return "";
@@ -82,8 +83,10 @@ export class Generation {
 	private readonly foldIndex: SessionFoldIndex;
 	private readonly requestProjection = new RequestProjection();
 	readonly forcedUsage = new Map<string, number>();
+	private matchingTools?: { journaled: JournaledSystem["tools"]; configured: readonly Tool[] };
 	private replacedPatch?: {
-		state: ReturnType<SessionManager["getSystemState"]>;
+		state: JournaledSystem;
+		journaled: JournaledSystem["tools"];
 		sections: ReturnType<typeof buildSystemPromptSections>;
 		tools: readonly Tool[];
 	};
@@ -92,6 +95,7 @@ export class Generation {
 	thinking: ThinkingLevel = "off";
 	runSystemOptions?: BuildSystemPromptOptions;
 	private promptOptions: BuildSystemPromptOptions;
+	private promptSections?: ReturnType<typeof buildSystemPromptSections>;
 	turnNumber = 0;
 	acceptActions = false;
 	acceptJournalActions = false;
@@ -209,28 +213,50 @@ export class Generation {
 
 	promptPatch() {
 		const state = this.session.getSystemState();
-		const options = this.requestSystemOptions;
-		const sections = buildSystemPromptSections(options);
+		const sections = this.configuredSections();
 		const tools = this.inventory.declarations;
+		const journaled = state.tools;
 		const baseline = this.replacedPatch?.state === state ? this.replacedPatch : undefined;
 		const patch = diffSystemPromptSections(baseline?.sections ?? state.sections, sections);
-		const configuredChanges =
-			baseline && baseline.tools !== tools ? getToolStateChanges(baseline.tools.slice(), tools) : undefined;
-		const toolConfigurationChanged =
-			!baseline || configuredChanges?.toolsAdded.length || configuredChanges?.toolsRemoved.length;
-		const { toolsAdded, toolsRemoved } = toolConfigurationChanged
-			? getToolStateChanges([...state.tools.values()], tools)
-			: { toolsAdded: [], toolsRemoved: [] };
-		if (!patch && !toolsAdded.length && !toolsRemoved.length) return undefined;
+		const changes = this.toolChanges(journaled, tools, baseline?.journaled === journaled ? baseline : undefined);
+		if (!patch && !changes) return undefined;
 		const message: SystemMessage = {
 			role: "system",
 			content: "",
 			...(patch ? { sections: patch } : {}),
-			...(toolsAdded.length ? { toolsAdded } : {}),
-			...(toolsRemoved.length ? { toolsRemoved } : {}),
+			...(changes?.toolsAdded.length ? { toolsAdded: changes.toolsAdded } : {}),
+			...(changes?.toolsRemoved.length ? { toolsRemoved: changes.toolsRemoved } : {}),
 			timestamp: Date.now(),
 		};
 		return { message, sections, tools };
+	}
+
+	private configuredSections() {
+		const options = this.requestSystemOptions;
+		// Hooks can edit their run options between turns. Base options change through rebuildSystem.
+		if (this.runSystemOptions) return buildSystemPromptSections(options);
+		this.promptSections ??= buildSystemPromptSections(options);
+		return this.promptSections;
+	}
+
+	private toolChanges(
+		journaled: JournaledSystem["tools"],
+		configured: readonly Tool[],
+		baseline: typeof this.replacedPatch,
+	) {
+		if (baseline) {
+			if (baseline.tools === configured) return undefined;
+			const changes = getToolStateChanges(baseline.tools, configured);
+			if (!changes.toolsAdded.length && !changes.toolsRemoved.length) {
+				baseline.tools = configured;
+				return undefined;
+			}
+		}
+		if (this.matchingTools?.journaled === journaled && this.matchingTools.configured === configured) return undefined;
+		const changes = getToolStateChanges([...journaled.values()], configured);
+		if (changes.toolsAdded.length || changes.toolsRemoved.length) return changes;
+		this.matchingTools = { journaled, configured };
+		return undefined;
 	}
 
 	async commitPromptPatch(plan: NonNullable<ReturnType<Generation["promptPatch"]>>, signal: AbortSignal) {
@@ -247,7 +273,10 @@ export class Generation {
 			finalized !== candidate ||
 			(hasHandlers && JSON.stringify(finalized) !== JSON.stringify(plan.message))
 		) {
-			this.replacedPatch = { state, sections: plan.sections, tools: plan.tools };
+			this.replacedPatch = { state, journaled: state.tools, sections: plan.sections, tools: plan.tools };
+		} else {
+			// Verify the committed pair once, so that the next preparation compares no declaration.
+			this.toolChanges(state.tools, plan.tools, undefined);
 		}
 		return message;
 	}
@@ -494,6 +523,7 @@ export class Generation {
 
 	rebuildSystem(): void {
 		this.promptOptions = this.buildSystemOptions();
+		this.promptSections = undefined;
 	}
 
 	queueInputs(items: readonly { kind: "steer" | "followUp"; message: AgentMessage }[]): QueueSnapshot {

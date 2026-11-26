@@ -57,7 +57,7 @@ export class ToolCatalog {
 	private restoreExcluded?: (name: string) => boolean;
 	// Explicit discovery and namespace snapshots retain declared metadata through disconnects.
 	private readonly discoveryDeclarations = new Map<string, CatalogEntry>();
-	declarations: Tool[] = [];
+	private preparedDeclarations: readonly Tool[] = [];
 	active: string[] = [];
 	callable: AgentTool[] = [];
 	hidden: string[] = [];
@@ -105,6 +105,10 @@ export class ToolCatalog {
 
 	get requestedTools(): string[] {
 		return [...this.requested];
+	}
+
+	get declarations(): readonly Tool[] {
+		return this.preparedDeclarations;
 	}
 
 	setFolding(enabled: boolean): void {
@@ -282,9 +286,13 @@ export class ToolCatalog {
 		}
 		this.hiddenNames = hidden;
 		this.hidden = [...hidden];
-		this.declarations = declared.map(({ tool }) =>
-			toToolDeclaration({ ...tool, description: descriptions.get(tool.name) ?? tool.description }),
-		);
+		this.preparedDeclarations = declared.map(({ tool }) => {
+			const declaration = toToolDeclaration({ ...tool, description: descriptions.get(tool.name) ?? tool.description });
+			// The provider helper clones the schema but retains the sampling configuration by reference.
+			if (declaration.constrainedSampling)
+				declaration.constrainedSampling = structuredClone(declaration.constrainedSampling);
+			return declaration;
+		});
 		this.snippets = Object.fromEntries(
 			declared.map(({ registration: { definition } }) => [definition.name, definition.promptSnippet ?? ""]),
 		);

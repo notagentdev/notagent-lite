@@ -3,16 +3,23 @@ import { contentText, type SystemMessage, type Tool } from "@earendil-works/pi-a
 /** Replay only declarations needed for the current system head, in transcript order. */
 export class SystemState {
 	readonly sections: Record<string, string> = Object.create(null);
-	readonly tools = new Map<string, Tool>();
+	private readonly declarations = new Map<string, Tool>();
+	private toolSnapshot?: ReadonlyMap<string, Tool>;
 	timestamp?: number;
 	private content = "";
+
+	get tools(): ReadonlyMap<string, Tool> {
+		// Replay can apply many patches before a reader needs the current declaration identity.
+		this.toolSnapshot ??= new Map(this.declarations);
+		return this.toolSnapshot;
+	}
 
 	head(): SystemMessage {
 		return {
 			role: "system",
 			content: this.content,
 			sections: { ...this.sections },
-			...(this.tools.size ? { toolsAdded: [...this.tools.values()] } : {}),
+			...(this.declarations.size ? { toolsAdded: [...this.declarations.values()] } : {}),
 			timestamp: this.timestamp ?? 0,
 		};
 	}
@@ -26,10 +33,11 @@ export class SystemState {
 			else this.sections[name] = value;
 		}
 		for (const { name } of message.toolsRemoved ?? []) {
-			this.tools.delete(name);
+			this.declarations.delete(name);
 		}
 		for (const tool of message.toolsAdded ?? []) {
-			this.tools.set(tool.name, tool);
+			this.declarations.set(tool.name, tool);
 		}
+		if (message.toolsRemoved?.length || message.toolsAdded?.length) this.toolSnapshot = undefined;
 	}
 }

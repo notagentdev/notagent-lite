@@ -1,8 +1,10 @@
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { expect, it, vi } from "vitest";
+import { fauxAssistantMessage, fauxToolCall, getCurrentTools, getToolStateChanges } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
+import { beforeEach, expect, it, vi } from "vitest";
 import { parseArgs } from "../../src/cli/args.ts";
 import { startupBuiltins } from "../../src/cli/builtins.ts";
-import type { ExtensionAPI } from "../../src/extensions/index.ts";
+import { createToolSearchExtension } from "../../src/codemode/index.ts";
+import { defineTool, type ExtensionAPI } from "../../src/extensions/index.ts";
 import type { ModelRuntime } from "../../src/models/index.ts";
 import { fixture, required } from "../core/fixture.ts";
 import { formatRow, totals } from "./metrics.ts";
@@ -24,6 +26,139 @@ function bundled(cwd: string, models: ModelRuntime) {
 		models,
 	);
 }
+
+vi.mock("@earendil-works/pi-ai", async (importOriginal) => {
+	const ai = await importOriginal<typeof import("@earendil-works/pi-ai")>();
+	return { ...ai, getToolStateChanges: vi.fn(ai.getToolStateChanges) };
+});
+
+const comparisons = vi.mocked(getToolStateChanges);
+beforeEach(() => {
+	comparisons.mockClear();
+});
+
+const probe = defineTool({
+	name: "probe",
+	label: "Probe",
+	description: "Original probe",
+	parameters: Type.Object({}),
+	async execute() {
+		return { content: [{ type: "text", text: "ok" }], details: undefined };
+	},
+});
+
+it.each(["standalone tool search", "CLI built-ins"])(
+	"skips unchanged declaration comparisons and journals loadout changes with %s",
+	async (mode) => {
+		let api: ExtensionAPI | undefined;
+		const { runtime, faux, session, payloads } = await fixture([], {
+			folding: false,
+			activeTools: ["tool_search"],
+			loadInlineExtensions: mode === "CLI built-ins" ? bundled : undefined,
+			payload: true,
+			extensions: [
+				...(mode === "CLI built-ins" ? [] : [createToolSearchExtension()]),
+				(pi) => {
+					api = pi;
+					pi.registerTool(probe);
+					pi.registerTool({
+						...probe,
+						name: "deferred_probe",
+						description: "Look up a deferred probe",
+						exposure: "deferred",
+					});
+				},
+			],
+		});
+		const prompt = async () => {
+			faux.setResponses([fauxAssistantMessage("ok")]);
+			await runtime.prompt("check declarations");
+		};
+		const unchangedPrompt = async () => {
+			comparisons.mockClear();
+			await prompt();
+			expect(comparisons).toHaveBeenCalledTimes(0);
+		};
+		const lastPatch = () => session.getProjectionView().messages.findLast(({ role }) => role === "system");
+		const sentTools = () => getCurrentTools(required(payloads.at(-1)));
+		await prompt();
+		const initial = lastPatch();
+		expect(comparisons.mock.calls.length).toBeGreaterThan(0);
+		await unchangedPrompt();
+		faux.setResponses([fauxAssistantMessage(fauxToolCall("probe", {})), fauxAssistantMessage("done")]);
+		const beforeCall = payloads.length;
+		await runtime.prompt("call an unchanged tool");
+		expect(payloads).toHaveLength(beforeCall + 2);
+		expect(comparisons).toHaveBeenCalledTimes(0);
+		expect(lastPatch()).toBe(initial);
+		const beforeLoad = required(session.getLeafId());
+
+		runtime.setActiveTools(["tool_search"]);
+		await prompt();
+		expect(lastPatch()).toMatchObject({ toolsRemoved: [{ name: "probe" }] });
+		await unchangedPrompt();
+		runtime.setActiveTools(["tool_search", "probe"]);
+		await prompt();
+		expect(lastPatch()).toMatchObject({ toolsAdded: [{ name: "probe", description: "Original probe" }] });
+
+		await unchangedPrompt();
+		required(api).registerTool({
+			name: probe.name,
+			label: probe.label,
+			description: "New probe",
+			parameters: Type.Object({ n: Type.Number() }),
+			execute: probe.execute,
+		});
+		await prompt();
+		expect(lastPatch()).toMatchObject({
+			toolsRemoved: [{ name: "probe" }],
+			toolsAdded: [{ name: "probe", description: "New probe", parameters: { required: ["n"] } }],
+		});
+		await unchangedPrompt();
+		faux.setResponses([
+			fauxAssistantMessage(fauxToolCall("tool_search", { query: "deferred_probe", limit: 1 })),
+			fauxAssistantMessage("found"),
+		]);
+		await runtime.prompt("find the deferred tool");
+		expect(lastPatch()).toMatchObject({ toolsAdded: [{ name: "deferred_probe" }] });
+		expect(sentTools().map(({ name }) => name)).toContain("deferred_probe");
+		await unchangedPrompt();
+
+		await runtime.navigateTree(beforeLoad);
+		await prompt();
+		expect(lastPatch()).toMatchObject({
+			toolsRemoved: [{ name: "probe" }],
+			toolsAdded: [{ name: "probe", description: "New probe" }],
+		});
+		expect(sentTools().map(({ name }) => name)).toEqual(["tool_search", "probe"]);
+	},
+);
+
+it("journals changed hidden declarations in code mode only and keeps them out of the request", async () => {
+	const { runtime, session, payloads } = await fixture(
+		Array.from({ length: 3 }, () => fauxAssistantMessage("ok")),
+		{
+			activeTools: ["codemode"],
+			folding: false,
+			loadInlineExtensions: bundled,
+			settings: { codemode: { mode: "only" } },
+			payload: true,
+			extensions: [(pi) => pi.registerTool(probe)],
+		},
+	);
+	await runtime.prompt("warm");
+	comparisons.mockClear();
+	await runtime.prompt("unchanged");
+	expect(comparisons).toHaveBeenCalledTimes(0);
+	expect(session.getSystemState().tools.has("probe")).toBe(true);
+	expect(getCurrentTools(required(payloads.at(-1))).map(({ name }) => name)).toEqual(["codemode"]);
+	runtime.setActiveTools(["codemode"]);
+	await runtime.prompt("remove the hidden declaration");
+	const patch = session.getProjectionView().messages.findLast(({ role }) => role === "system");
+	expect(patch).toMatchObject({ toolsRemoved: [{ name: "probe" }] });
+	expect(session.getSystemState().tools.has("probe")).toBe(false);
+	expect(getCurrentTools(required(payloads.at(-1))).map(({ name }) => name)).toEqual(["codemode"]);
+});
 
 it("keeps the same Anthropic cache rate with the CLI built-ins and sends identical bytes through both request paths", async () => {
 	const measure = async (withBuiltins: boolean) => {
