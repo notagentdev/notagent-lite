@@ -26,7 +26,7 @@ import {
 	type ResourceExtensionPaths,
 	type ResourceLoader,
 } from "../resources/index.ts";
-import { estimateTokens, type SessionManager } from "../session/index.ts";
+import { type CustomMessage, estimateTokens, type SessionManager } from "../session/index.ts";
 import type { CreateSessionRuntimeOptions, SessionDependencies } from "./create.ts";
 import type { RuntimeEvent, SessionEvents } from "./events.ts";
 import { foldHost } from "./fold-host.ts";
@@ -79,6 +79,7 @@ export class Generation {
 	readonly machine: RuntimeState;
 	readonly deferred: AgentMessage[] = [];
 	readonly nextTurn: AgentMessage[] = [];
+	beforeNextRequest?: CustomMessage[];
 	readonly hooks?: HookDispatcher;
 	private readonly foldIndex: SessionFoldIndex;
 	private readonly requestProjection = new RequestProjection();

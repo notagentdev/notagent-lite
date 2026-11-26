@@ -69,5 +69,6 @@ it("applies a defaultTools setting of only modifiers to the session's default to
 	expect(await modified.done, modified.stderr.text()).toBe(0);
 	const [plainTools = [], modifiedTools] = declared;
 	expect(plainTools).toContain("context_fold");
-	expect(modifiedTools).toEqual([...plainTools, "codemode"]);
+	expect(modifiedTools?.filter((name) => name !== "codemode")).toEqual(plainTools);
+	expect(modifiedTools).toContain("codemode");
 });

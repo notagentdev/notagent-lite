@@ -184,8 +184,8 @@ its catalogue and reconnects on the last tool call.
 
 | Scenario | Requests | Cache read | Cache write | Hit rate |
 | --- | ---: | ---: | ---: | ---: |
-| Code mode without MCP | 7 | 19,045 | 3,238 | 85.5% |
-| MCP through code mode, with a direct tool | 7 | 22,991 | 3,917 | 85.4% |
+| Code mode without MCP | 7 | 23,863 | 4,041 | 85.5% |
+| MCP through code mode, with a direct tool | 7 | 27,809 | 4,720 | 85.5% |
 
 Within each run, the serialized tool declarations and system prompt were byte-identical across all
 seven requests. After the first request, every cache read covered those fields in full. The MCP run
@@ -230,15 +230,19 @@ before the folded range and verifies that the system patch survives inside that 
 ### CLI built-ins
 
 `test/cache/cli-builtins.test.ts` runs six turns with Anthropic’s default compatibility settings and
-the same active loadout in both configurations. The clean CLI branch uses the incremental request
-projection. A no-op context handler on the same branch produces an identical serialized request.
+the same base tool loadout in both configurations. The CLI configuration adds three goal tools.
+The clean CLI branch uses the incremental request projection. A no-op context handler on the same branch produces an identical serialized request.
 A malformed codemode call activates the repair handler, which preserves the call ID and validation
 result. Navigating back to a clean branch removes the handler.
 
 | Configuration | Requests | Cache read | Cache write | Uncached input | Hit rate | Cost |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Without built-ins | 6 | 25,890 | 8,334 | 0 | 75.6% | 13,007 |
-| With CLI built-ins | 6 | 25,890 | 8,334 | 0 | 75.6% | 13,007 |
+| With CLI built-ins | 6 | 29,905 | 9,137 | 0 | 76.6% | 14,412 |
+
+The three goal declarations add **803 simulated input tokens** to the initial frame. In the
+six-turn scenario this adds 803 written and 4,015 read tokens. In both seven-request MCP
+scenarios it adds 803 written and 4,818 read tokens.
 
 The local faux-provider timing probe uses 20 prompts after priming each padded journal, with folding
 disabled. Times are milliseconds per prompt, including request preparation and the faux provider.
@@ -247,6 +251,17 @@ disabled. Times are milliseconds per prompt, including request preparation and t
 | ---: | ---: | ---: | ---: |
 | 500 | 0.48 | 0.51 | 2.59 |
 | 2,500 | 1.11 | 1.28 | 12.08 |
+
+### Goal continuations
+
+`test/cache/goal.test.ts` loads the CLI built-ins in RPC mode and runs a budgeted goal through
+multiple continuations, a mid-run edit, and a budget stop. Every request after the first reads
+all the tokens from the previous request. The journal keeps one tool declaration and appends the
+changes in goal context at the transcript tail.
+
+| Scenario | Requests | Cache read | Cache write | Uncached | Hit rate | Cost | Cost change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Goal continuations, objective edit, budget limit | 7 | 39,050 | 13,687 | 0 | 74.0% | 21,014 | – |
 
 ### Provider behavior from the installed pi-ai adapter code
 

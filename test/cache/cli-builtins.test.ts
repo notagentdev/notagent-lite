@@ -5,9 +5,10 @@ import { parseArgs } from "../../src/cli/args.ts";
 import { startupBuiltins } from "../../src/cli/builtins.ts";
 import { createToolSearchExtension } from "../../src/codemode/index.ts";
 import { defineTool, type ExtensionAPI } from "../../src/extensions/index.ts";
+import { GOAL_TOOLS } from "../../src/goal/index.ts";
 import type { ModelRuntime } from "../../src/models/index.ts";
 import { fixture, required } from "../core/fixture.ts";
-import { formatRow, totals } from "./metrics.ts";
+import { formatRow, frameTokens, totals } from "./metrics.ts";
 import { simulatedSession } from "./session.ts";
 
 function bundled(cwd: string, models: ModelRuntime) {
@@ -93,11 +94,11 @@ it.each(["standalone tool search", "CLI built-ins"])(
 		expect(lastPatch()).toBe(initial);
 		const beforeLoad = required(session.getLeafId());
 
-		runtime.setActiveTools(["tool_search"]);
+		runtime.setActiveTools(["tool_search", ...(mode === "CLI built-ins" ? GOAL_TOOLS : [])]);
 		await prompt();
 		expect(lastPatch()).toMatchObject({ toolsRemoved: [{ name: "probe" }] });
 		await unchangedPrompt();
-		runtime.setActiveTools(["tool_search", "probe"]);
+		runtime.setActiveTools(["tool_search", ...(mode === "CLI built-ins" ? GOAL_TOOLS : []), "probe"]);
 		await prompt();
 		expect(lastPatch()).toMatchObject({ toolsAdded: [{ name: "probe", description: "Original probe" }] });
 
@@ -130,7 +131,11 @@ it.each(["standalone tool search", "CLI built-ins"])(
 			toolsRemoved: [{ name: "probe" }],
 			toolsAdded: [{ name: "probe", description: "New probe" }],
 		});
-		expect(sentTools().map(({ name }) => name)).toEqual(["tool_search", "probe"]);
+		expect(sentTools().map(({ name }) => name)).toEqual([
+			"tool_search",
+			...(mode === "CLI built-ins" ? GOAL_TOOLS : []),
+			"probe",
+		]);
 	},
 );
 
@@ -151,16 +156,16 @@ it("journals changed hidden declarations in code mode only and keeps them out of
 	await runtime.prompt("unchanged");
 	expect(comparisons).toHaveBeenCalledTimes(0);
 	expect(session.getSystemState().tools.has("probe")).toBe(true);
-	expect(getCurrentTools(required(payloads.at(-1))).map(({ name }) => name)).toEqual(["codemode"]);
-	runtime.setActiveTools(["codemode"]);
+	expect(getCurrentTools(required(payloads.at(-1))).map(({ name }) => name)).toEqual(["codemode", ...GOAL_TOOLS]);
+	runtime.setActiveTools(["codemode", ...GOAL_TOOLS]);
 	await runtime.prompt("remove the hidden declaration");
 	const patch = session.getProjectionView().messages.findLast(({ role }) => role === "system");
 	expect(patch).toMatchObject({ toolsRemoved: [{ name: "probe" }] });
 	expect(session.getSystemState().tools.has("probe")).toBe(false);
-	expect(getCurrentTools(required(payloads.at(-1))).map(({ name }) => name)).toEqual(["codemode"]);
+	expect(getCurrentTools(required(payloads.at(-1))).map(({ name }) => name)).toEqual(["codemode", ...GOAL_TOOLS]);
 });
 
-it("keeps the same Anthropic cache rate with the CLI built-ins and sends identical bytes through both request paths", async () => {
+it("adds only the goal declarations to the billed prefix and sends identical bytes through both request paths", async () => {
 	const measure = async (withBuiltins: boolean) => {
 		let api: ExtensionAPI | undefined;
 		const { runtime, simulator, session, runner } = await simulatedSession({
@@ -195,11 +200,16 @@ it("keeps the same Anthropic cache rate with the CLI built-ins and sends identic
 		}
 		expect(simulator.errors).toEqual([]);
 		console.log(formatRow(withBuiltins ? "CLI built-ins" : "No built-ins", result));
-		return result;
+		return { result, frame: frameTokens(required(simulator.requests[0])) };
 	};
 	const baseline = await measure(false);
 	const builtins = await measure(true);
-	expect(builtins).toEqual(baseline);
+	const delta = builtins.frame - baseline.frame;
+	console.log(`Goal declarations add ${delta} simulated tokens`);
+	expect(delta).toBeGreaterThan(0);
+	expect(builtins.result.write - baseline.result.write).toBe(delta);
+	expect(builtins.result.read - baseline.result.read).toBe(delta * (builtins.result.requests - 1));
+	expect(builtins.result.input).toBe(baseline.result.input);
 });
 
 it("repairs a malformed codemode call after it arrives and removes the handler when navigating away", async () => {

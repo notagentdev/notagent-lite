@@ -52,11 +52,13 @@ function mcpToolSelection(args: Args) {
 }
 
 export async function startupBuiltins(startup: StartupOptions, models: ModelRuntime): Promise<InlineExtension[]> {
-	const [{ createCodemodeExtension, createToolSearchExtension }, { createMcpExtension }, ui] = await Promise.all([
-		import("../codemode/index.ts"),
-		import("../mcp/index.ts"),
-		startup.mode === "interactive" ? import("../ui/index.ts") : undefined,
-	]);
+	const [{ createCodemodeExtension, createToolSearchExtension }, { createMcpExtension }, { createGoalExtension }, ui] =
+		await Promise.all([
+			import("../codemode/index.ts"),
+			import("../mcp/index.ts"),
+			import("../goal/index.ts"),
+			startup.mode === "interactive" ? import("../ui/index.ts") : undefined,
+		]);
 	const { args, agentDir, report } = startup;
 	return [
 		{ name: "codemode", factory: createCodemodeExtension(), replaceable: true, builtin: true },
@@ -72,6 +74,18 @@ export async function startupBuiltins(startup: StartupOptions, models: ModelRunt
 				credentialEnvironment: (signal) => models.credentialEnvironment(signal),
 				report,
 				...mcpToolSelection(args),
+			}),
+			replaceable: true,
+			builtin: true,
+		},
+		{
+			name: "goal",
+			factory: createGoalExtension({
+				agentDir,
+				select: ui?.showGoalSelect,
+				editor: ui?.showGoalEditor,
+				toolRenderer: ui?.goalToolRenderer,
+				messageRenderer: ui?.goalMessageRenderer,
 			}),
 			replaceable: true,
 			builtin: true,

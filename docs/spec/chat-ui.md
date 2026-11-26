@@ -445,6 +445,7 @@ Expanded:
   parentheses), further output lines at column 2 in `toolOutput`; when expanded and the arguments
   are a non-empty object, a blank row and the pretty-printed argument JSON follow at column 2
   (`tool_execution.rs:778-824`).
+* The three goal tools use the shared `Goal` title and show the action in the call line. See [Session goals](#session-goals).
 * Tool with a definition but no call renderer: same hoisting of the first result line.
 * Text results of definitions using the plain text renderer drop a visibly empty first line in
   dot style (`na/core/tools/tool_definition.rs`, `render_text_result`).
@@ -1531,3 +1532,24 @@ differ. Decisions taken for this specification:
    beyond 1.1.
 7. The exact wording of tool error texts (e.g. edit "could not find" messages) comes from the tools
    themselves, not the UI.
+
+## Session goals
+
+The `goal` extension places one status line in the footer’s extension status region. The line
+shows `Pursuing goal (…)`, `Goal paused (/goal resume)`, `Goal stalled (/goal resume)`,
+`Goal unmet (… tokens)`, `Goal abandoned`, or
+`Goal achieved (…)`. A running goal without a token budget displays elapsed active run time.
+The footer updates when its visible text changes.
+
+The model’s three tools display the title **Goal**. The call line reads `get`,
+`create: <first 60 objective graphemes>` or `update: <status>`. The collapsed result displays
+the resulting status, `No goal is currently set.` or the tool error text. Expanding the tool shows its JSON result. Errors use the existing tool error treatment.
+
+The continuation, budget, and edit messages each render as one dim transcript row. Their labels
+are `Goal continued`, `Goal budget reached`, and `Goal objective updated`.
+
+Bare `/goal` adds a summary notice. `/goal edit` opens the prefilled editor headed `Edit goal`
+with the prompt `Type a goal objective and press Enter`. `Replace goal?` previews the new
+objective and offers `Replace current goal` or `Cancel`. `Resume paused goal?` shows the
+restored objective and offers `Resume goal` or `Leave paused`. The goal specification lists
+the command behavior and the full model context. [Goal specification](goal.md)

@@ -144,6 +144,14 @@ model providers' credential variables from the environment, to try the program w
 
 The built program (`npm run build`, then `node dist/cli.js` or `npm link`) is what a release ships.
 
+## Session goals
+
+Use `/goal <objective>` to start work that can span multiple runs. In interactive and RPC
+sessions, the agent keeps going when idle until the goal finishes, stalls, is interrupted,
+or reaches a limit. Use `/goal` to inspect progress and `/goal pause`, `/goal resume`,
+`/goal edit`, and `/goal clear` to manage it. To set a token budget, ask the model to create
+the goal with that budget. [Goal specification](docs/spec/goal.md)
+
 ## MCP, code mode and tool search
 
 Put an `mcpServers` object in the agent directory’s `mcp.json` or in a trusted project’s

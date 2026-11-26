@@ -232,6 +232,9 @@ schema and returns an unsupported error for `export_html`.
 | Members or events | notagent-lite behavior |
 | --- | --- |
 | `appendEntry`, `setLabel`, `setSessionName`, `setThinkingLevel` | Keep their void signatures. Writes are asynchronous and ordered. A read immediately after the call can still reflect the prior journal state. `session_info_changed` is emitted after the name change is committed. |
+| `sendMessage` with `onlyIfIdle` | With `triggerTurn: true`, starts a run synchronously when idle and no input is queued or being admitted. An offer blocked by non-run activity waits for idle and is discarded if another run starts first. An optional `AbortSignal` in place of `true` cancels the offer. The message never enters the steering or follow-up queue. |
+| `sendMessage` with `deliverAs: "beforeNextRequest"` | Appends a custom message to the current run before its next model request, if one takes place. The message is discarded when the run ends first. |
+| Extension `agent_settled` | Adds the final `outcome` after retries. Settlement waits for queued input that starts another run. |
 | `message_end` | The policy hook can replace the message before it is written, including system text, sections and tool fields. A replacement must keep the original role. A role change reports a diagnostic to the extension error listener. Session subscribers see the final message after the journal commit. A failed or cancelled commit closes an announced message with `uncommitted: true`, including in JSON and RPC. |
 | `session_start`, `session_shutdown`, `newSession`, `switchSession`, `fork`, `reload` | notagent-lite prepares the proposed generation before retiring the outgoing generation. A staging failure leaves the old generation active. The new session_start runs after handover and outgoing shutdown. Bound actions and captured UI functions are guarded when their generation retires. A previously obtained `sessionManager` is the underlying journal object and follows that object’s lifetime. |
 | Notification events such as `agent_start`, `agent_end`, `agent_settled`, and streaming updates | Delivery is detached from the run scheduler. Handlers of one emission run in extension order. Policy hooks such as `input`, `tool_call`, `message_end` and `session_before_*` are awaited. |
@@ -280,8 +283,10 @@ tool. Running that upstream tool also requires an external `pi` command.
 
 ## Code mode and tool search
 
-The CLI loads `codemode`, `tool-search`, and `mcp` as replaceable built-ins in interactive, print,
-JSON, and RPC modes. Re-registering `codemode`, `tool_search`, or `/mcp` replaces its built-in.
+The CLI loads `codemode`, `tool-search`, `mcp`, and `goal` as replaceable built-ins in interactive,
+print, JSON, and RPC modes. Re-registering `codemode`, `tool_search`, or `/mcp` replaces its
+built-in. Registering `/goal`, `get_goal`, `create_goal`, or `update_goal` replaces the entire
+goal extension. Use `"extensions": ["-builtin:goal"]` to exclude it.
 Set `"extensions": ["-builtin:<name>"]` to exclude one. `--no-extensions` stops automatic loading,
 and `-e builtin:<name>` explicitly selects a built-in. `--no-mcp` disables the built-in MCP session
 connector. Embedded core sessions can supply their own extension factories.
@@ -309,6 +314,13 @@ requests replay a schema-shaped argument object with the same call ID so an inva
 not prevent the next request. Code mode runs on the unchanged `@earendil-works/pi-codemode`
 1.6.0 package. The worker limit uses `NOTAGENT_LITE_CODEMODE_MAX_WORKERS`, with
 `PI_CODEMODE_MAX_WORKERS` accepted for compatibility.
+
+## Session goals
+
+The goal extension registers three model-only tools by default. They remain visible in
+`codemode.mode: "only"` and follow explicit tool selections and exclusions. Goal state changes
+keep the tool declarations stable. Interactive and RPC modes support automatic continuation.
+[Goal specification](docs/spec/goal.md)
 
 ## MCP
 

@@ -39,6 +39,7 @@ export {
 export { type DialogContext, keyHint, rawKeyHint, typedText } from "./dialogs/dialog-kit.ts";
 export { DialogOutcome, type DialogOutcomeOptions, type DialogTimeout } from "./dialogs/dialog-outcome.ts";
 export { EditorDialog, type EditorDialogOptions, type ExternalEditResult } from "./dialogs/editor-dialog.ts";
+export { goalMessageRenderer, goalToolRenderer, showGoalEditor, showGoalSelect } from "./dialogs/goal.ts";
 export { InputDialog, type InputDialogOptions } from "./dialogs/input-dialog.ts";
 export { ListSelector, type ListSelectorOptions } from "./dialogs/list-selector.ts";
 export { LoginDialog, type LoginDialogOptions } from "./dialogs/login-dialog.ts";

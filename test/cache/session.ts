@@ -6,6 +6,7 @@ import { afterEach } from "vitest";
 import { SettingsManager } from "../../src/config/index.ts";
 import { createSessionRuntime } from "../../src/core/index.ts";
 import {
+	type ExtensionMode,
 	ExtensionRunner,
 	type ExtensionUIContext,
 	type InlineExtension,
@@ -41,6 +42,7 @@ export interface SimulatedSessionOptions {
 	persist?: boolean;
 	transcriptChanges?: boolean;
 	ui?: ExtensionUIContext;
+	mode?: ExtensionMode;
 	loadInlineExtensions?: (cwd: string, models: ModelRuntime) => Promise<InlineExtension[]>;
 }
 
@@ -107,7 +109,7 @@ export async function simulatedSession(options: SimulatedSessionOptions) {
 			session: journal,
 			activeTools: options.activeTools,
 			ui: options.ui,
-			mode: options.ui ? "tui" : undefined,
+			mode: options.mode ?? (options.ui ? "tui" : undefined),
 			resources: resources(),
 			extensions: runner,
 			buildGeneration: async (next: SessionManager) => ({

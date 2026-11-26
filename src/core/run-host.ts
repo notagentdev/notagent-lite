@@ -145,7 +145,15 @@ export class SessionRunHost implements RunHost {
 		signal.throwIfAborted();
 		const selected = selection?.model ?? generation.model;
 		if (!selected) throw new Error("No model selected");
-		const context = await this.requestContext(signal, selection?.messages);
+		const staged = generation.beforeNextRequest;
+		let override = selection?.messages;
+		if (staged?.length) {
+			const messages = staged.splice(0);
+			const committed = [];
+			for (const message of messages) committed.push(await generation.commit(message, { signal, announce: true }));
+			if (override) override = [...override, ...committed];
+		}
+		const context = await this.requestContext(signal, override);
 		const reason = this.failed ? "retry" : this.requestIndex === 0 ? "user" : "continuation";
 		const failed = this.failed;
 		this.requestIndex++;
@@ -165,11 +173,11 @@ export class SessionRunHost implements RunHost {
 				this.physicalThinkingLevel = thinkingLevel;
 				let sending = request;
 				const customContext =
-					selection?.messages !== undefined ||
+					override !== undefined ||
 					generation.extensions.hasHandlers("context") ||
 					generation.extensions.hasHandlers("context_with_system");
 				if (await this.ownMaintenance(applyReminder(generation, model, signal)))
-					sending = await this.requestContext(signal, selection?.messages);
+					sending = await this.requestContext(signal, override);
 				const inPlace = keepsSystemMessagesInPlace(model);
 				const measure = (context: Context) =>
 					customContext ? estimateRequestTokens(context, inPlace) : measureContext(generation, model, true);
@@ -186,7 +194,7 @@ export class SessionRunHost implements RunHost {
 					}
 					this.compactionLeaf = generation.session.getLeafId();
 					if (compacted) {
-						sending = await this.requestContext(signal, selection?.messages);
+						sending = await this.requestContext(signal, override);
 						if (exceedsBudget(sending)) throw new Error("Request still exceeds the context budget after compaction");
 					}
 				}

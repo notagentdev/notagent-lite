@@ -9,6 +9,7 @@ import { ScrollList } from "./scroll-list.ts";
 export interface SelectDialogOptions extends DialogOutcomeOptions {
 	readonly title: string;
 	readonly options: readonly string[];
+	readonly optionDescriptions?: ReadonlyMap<string, string>;
 	readonly description?: string;
 	/** The chosen option, or undefined when dismissed, aborted or timed out. */
 	readonly onDone: (value: string | undefined) => void;
@@ -90,7 +91,8 @@ export class SelectDialog implements Component {
 
 	private row(option: ChoiceRow, selected: boolean): string {
 		const { theme } = this.ctx;
-		const text = option.label;
+		const description = this.options.optionDescriptions?.get(option.value);
+		const text = description ? `${option.label} · ${sanitizeLine(description)}` : option.label;
 		return selected ? ` ${theme.fg("accent", "→ ")}${theme.fg("accent", text)}` : `   ${theme.fg("text", text)}`;
 	}
 }

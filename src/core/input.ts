@@ -2,7 +2,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import type { InputKind } from "../agent/index.ts";
 import { shouldCompact } from "../compaction/index.ts";
-import type { BeforeAgentStartTrigger, InputSource } from "../extensions/index.ts";
+import type { BeforeAgentStartTrigger, InputSource, SendMessageOptions } from "../extensions/index.ts";
 import { VIRTUAL_MODEL_API } from "../models/index.ts";
 import { expandPromptTemplate, expandSkillCommand } from "../resources/index.ts";
 import type { CustomMessage } from "../session/index.ts";
@@ -14,7 +14,7 @@ import { awaitPolicy } from "./policy.ts";
 import type { PromptOptions, QueuedInputDisposition } from "./types.ts";
 
 type CustomContent = Pick<CustomMessage, "customType" | "content" | "display" | "details">;
-type CustomOptions = { triggerTurn?: boolean; deliverAs?: InputKind | "nextTurn" };
+type IdleOffer = { message: CustomContent; signal?: AbortSignal };
 type RunInput = Extract<AgentMessage, { role: "user" | "custom" }>;
 
 function customMessage(message: CustomContent): CustomMessage {
@@ -29,6 +29,7 @@ export type PromptPreflight = (generation: Generation, signal: AbortSignal) => P
 interface InputPorts {
 	current: () => Generation;
 	checkActive: () => void;
+	isIdle: () => boolean;
 	run: (work: PromptPreflight) => Promise<void>;
 	drain: (generation: Generation) => void;
 	beforePrompt: (generation: Generation, signal: AbortSignal) => Promise<void>;
@@ -37,6 +38,8 @@ interface InputPorts {
 export class PromptInput {
 	private readonly ports: InputPorts;
 	private readonly options: CreateSessionRuntimeOptions;
+	private readonly admitting = new WeakMap<Generation, number>();
+	private readonly idleOffers = new WeakMap<Generation, IdleOffer[]>();
 	private commandLifetime = new AbortController();
 
 	constructor(ports: InputPorts, options: CreateSessionRuntimeOptions) {
@@ -128,6 +131,24 @@ export class PromptInput {
 
 	private async enqueue(text: string, options: PromptOptions): Promise<QueuedInputDisposition> {
 		const generation = this.ports.current();
+		const count = this.admitting.get(generation) ?? 0;
+		this.admitting.set(generation, count + 1);
+		try {
+			return await this.admitQueued(generation, text, options);
+		} finally {
+			const pending = this.admitting.get(generation) ?? 1;
+			if (pending === 1) {
+				this.admitting.delete(generation);
+				this.retryIdleOffer(generation);
+			} else this.admitting.set(generation, pending - 1);
+		}
+	}
+
+	private async admitQueued(
+		generation: Generation,
+		text: string,
+		options: PromptOptions,
+	): Promise<QueuedInputDisposition> {
 		const signal = generation.signal;
 		const input = await this.input(generation, text, options, signal);
 		if (!input) return "handled";
@@ -188,11 +209,26 @@ export class PromptInput {
 		});
 	};
 
-	sendCustomMessage = async (message: CustomContent, options?: CustomOptions): Promise<void> => {
+	sendCustomMessage = async (message: CustomContent, options?: SendMessageOptions): Promise<void> => {
 		this.ports.checkActive();
 		const generation = this.ports.current();
+		if (options?.onlyIfIdle) {
+			if (!options.triggerTurn || options.deliverAs === "nextTurn" || options.deliverAs === "beforeNextRequest")
+				throw new Error("onlyIfIdle requires triggerTurn with immediate delivery");
+			if (generation.starting || generation.beforeNextRequest) return;
+			const signal = typeof options.onlyIfIdle === "boolean" ? undefined : options.onlyIfIdle;
+			if (signal?.aborted) return;
+			const offers = this.idleOffers.get(generation) ?? [];
+			const offer = { message, signal };
+			offers.push(offer);
+			this.idleOffers.set(generation, offers);
+			await this.startIdleOffer(generation);
+			return;
+		}
 		const custom = customMessage(message);
-		if (options?.deliverAs === "nextTurn") {
+		if (options?.deliverAs === "beforeNextRequest") {
+			generation.beforeNextRequest?.push(custom);
+		} else if (options?.deliverAs === "nextTurn") {
 			generation.nextTurn.push(custom);
 		} else if (this.ports.current().machine.phase !== "idle") {
 			if (options?.triggerTurn === false) generation.deferred.push(custom);
@@ -205,6 +241,37 @@ export class PromptInput {
 			await generation.commit(custom, { announce: true, recover: true });
 		}
 	};
+
+	cancelIdleOffer(generation: Generation): void {
+		this.idleOffers.delete(generation);
+	}
+
+	retryIdleOffer(generation: Generation): void {
+		if (this.idleOffers.has(generation)) generation.detach(this.startIdleOffer(generation));
+	}
+
+	private async startIdleOffer(generation: Generation): Promise<void> {
+		if (
+			generation !== this.ports.current() ||
+			!generation.acceptActions ||
+			!this.ports.isIdle() ||
+			generation.queue.pendingCount ||
+			this.admitting.has(generation)
+		)
+			return;
+		const offers = this.idleOffers.get(generation);
+		let offer = offers?.shift();
+		while (offer?.signal?.aborted) offer = offers?.shift();
+		if (!offers?.length) this.idleOffers.delete(generation);
+		if (!offer) return;
+		const { message, signal: cancellation } = offer;
+		const custom = customMessage(message);
+		await this.ports.run(async (current, signal) => {
+			if (cancellation?.aborted) return;
+			const initial = await this.preflight(current, custom, { messageType: "custom", message: custom }, signal);
+			return cancellation?.aborted ? undefined : initial;
+		});
+	}
 
 	drainPreflight: PromptPreflight = (generation, signal) => this.preflight(generation, undefined, undefined, signal);
 

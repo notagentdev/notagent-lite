@@ -1,7 +1,7 @@
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import type { RunOutcome } from "../agent/index.ts";
-import type { SessionStartEvent } from "../extensions/index.ts";
+import type { AgentSettledEvent, SessionStartEvent } from "../extensions/index.ts";
 import { cycleModel, effectiveThinkingLevel, getSupportedThinkingLevels, VIRTUAL_MODEL_API } from "../models/index.ts";
 import type { SessionManager } from "../session/index.ts";
 import { runCompaction } from "./compaction-control.ts";
@@ -46,6 +46,7 @@ export class SessionRuntime {
 			{
 				current: () => this.generation,
 				checkActive: () => this.checkActive(),
+				isIdle: () => this.isIdle,
 				run: (work) => this.runPrompt(work),
 				drain: (generation) => this.drain(generation),
 				beforePrompt: async (generation, signal) => {
@@ -387,6 +388,8 @@ export class SessionRuntime {
 					generation.pausedQueue = false;
 					this.machine.move("running");
 					started = true;
+					generation.beforeNextRequest = [];
+					this.input.cancelIdleOffer(generation);
 					outcome = await runPromptLoop(generation, this.options, initial, signal, draining);
 					if (outcome.status === "failed") throw outcome.error;
 				} catch (error) {
@@ -397,6 +400,7 @@ export class SessionRuntime {
 				} finally {
 					generation.runSystemOptions = undefined;
 					generation.setDispatchedModel(undefined);
+					generation.beforeNextRequest = undefined;
 					await this.flushBash(generation);
 					shellFlushed = true;
 				}
@@ -404,8 +408,20 @@ export class SessionRuntime {
 			(aborted) => {
 				const interrupted = aborted || outcome?.status === "aborted";
 				if (started) this.observeStop(generation, interrupted, outcome);
+				const event: AgentSettledEvent = {
+					type: "agent_settled",
+					aborted: interrupted,
+					outcome: interrupted
+						? "aborted"
+						: outcome?.status === "failed" || outcome?.status === "error"
+							? "error"
+							: "completed",
+				};
+				if (interrupted) this.input.cancelIdleOffer(generation);
 				if (!interrupted && shellFlushed && outcome?.status !== "failed" && this.drain(generation)) return;
-				generation.notify({ type: "agent_settled", aborted: interrupted });
+				generation.events.emit({ type: event.type, aborted: event.aborted });
+				generation.notifyExtension(event);
+				this.input.retryIdleOffer(generation);
 			},
 		);
 	}
@@ -444,6 +460,7 @@ export class SessionRuntime {
 			})
 			.finally(() => {
 				this.shell = undefined;
+				this.input.retryIdleOffer(generation);
 			});
 		this.shell = { controller, completion };
 		return completion;
@@ -612,7 +629,7 @@ export class SessionRuntime {
 				return work(generation, signal);
 			},
 			(aborted) => {
-				if (!aborted) this.drain(generation);
+				if (!aborted && !this.drain(generation)) this.input.retryIdleOffer(generation);
 			},
 		);
 	}
@@ -629,6 +646,7 @@ export class SessionRuntime {
 		} finally {
 			this.replacement = undefined;
 			exclusive.settlement.resolve();
+			this.input.retryIdleOffer(this.generation);
 		}
 	}
 

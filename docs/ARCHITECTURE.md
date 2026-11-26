@@ -10,6 +10,7 @@ organized around the findings in `docs/audit/`. It uses the following upstream c
 | Plugin interface | pi | `src/extensions/types.ts` exposes the supported pi subset and notagent-lite contracts described in `COMPATIBILITY.md` |
 | Context folding, hook system, chat look | notagent | ported from the specifications in `docs/spec/` |
 | MCP client, code mode, tool search | pi | npm dependencies `@earendil-works/pi-mcp` and `@earendil-works/pi-codemode` 1.6.0, unchanged; pi's three built-in extensions are ported to our extension host as replaceable built-in extensions (`src/mcp`, `src/codemode`), with the rules of decision D9 |
+| Session goals | Codex | Replaceable built-in extension in `src/goal` with journal-backed state, model tools and idle continuation |
 
 Message, tool and event types (`AgentMessage`, `AgentTool`, `AgentEvent`, `ThinkingLevel`, …) are imported
 as types from `@earendil-works/pi-agent-core` 1.6.0, so that they are literally the types pi extensions are
@@ -41,6 +42,7 @@ src/
   packages/     pi packages: install, remove, list, update; manifest resolution
   mcp/          built-in MCP extension and subcommand on pi-mcp: config, connections, tools, resources, OAuth
   codemode/     built-in code mode and tool search extensions on pi-codemode: scripts that call tools
+  goal/         built-in goal extension: branch state, run accounting, continuation and /goal
   extensions/   pi extension host: API types, discovery, loader, runner
   core/         SessionRuntime: the single owner of a session's lifecycle
   modes/        print, json, rpc, interactive
@@ -60,7 +62,7 @@ modes
 ui
 core
 extensions
-fold   compaction   resources   models   packages   mcp   codemode
+fold   compaction   resources   models   packages   mcp   codemode   goal
 agent   session   tools   hooks   config
 process   fs   branding
 ```

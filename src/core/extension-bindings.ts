@@ -14,6 +14,10 @@ export function bindExtensionActions(runtime: SessionRuntime, generation: Genera
 		};
 	const actions: ExtensionActions = {
 		sendMessage: guarded((message, options) => {
+			if (options?.onlyIfIdle || options?.deliverAs === "beforeNextRequest") {
+				generation.detach(runtime.sendCustomMessage(message, options));
+				return;
+			}
 			if (generation.starting && !options?.triggerTurn && options?.deliverAs !== "nextTurn") {
 				generation.detach(
 					generation.commit({ ...message, role: "custom", timestamp: Date.now() }, { announce: true, recover: true }),
