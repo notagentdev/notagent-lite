@@ -29,6 +29,12 @@ Plain print emits the assistant response. JSON and RPC carry system messages in 
 lifecycle events, and RPC includes them in `get_messages`. The interactive transcript omits system
 rows and the tree shows them under its all-entries filter.
 
+## Terminal rendering
+
+| Area | Compatibility |
+| --- | --- |
+| Regular-mode scrollback | notagent-lite uses Codex's terminal-specific row budget for a resumed session and for rebuilds, including debounced width and height changes. Rebuilds clear native scrollback and replay the recent tail. Pi's main-screen renderer replays its document without a row budget. The original notagent exposes its automatic cap, while notagent-lite also accepts `terminal.resizeReflowMaxRows` in settings, including zero for unlimited replay. |
+
 ## Package exports
 
 | Export | Compatibility |

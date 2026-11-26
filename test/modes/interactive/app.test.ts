@@ -50,6 +50,98 @@ it("renders startup notices and loaded resources above a resumed conversation", 
 	await ui.quit();
 });
 
+it("caps a long loaded session, then clears and replays the tail on expansion and session switches", async () => {
+	const clear = "\x1b[r\x1b[0m\x1b[H\x1b[2J\x1b[3J\x1b[H";
+	const { runtime, session, model } = await fixture([], {
+		persist: true,
+		settings: { terminal: { resizeReflowMaxRows: 28 } },
+	});
+	for (let index = 0; index < 80; index++) {
+		await session.appendMessage({ role: "user", content: `History row ${index}.`, timestamp: index });
+	}
+	await session.appendMessage({
+		...fauxAssistantMessage("Newest answer."),
+		content: [
+			{ type: "thinking", thinking: "Expanded reasoning content." },
+			{ type: "text", text: "Newest answer." },
+		],
+		role: "assistant",
+		api: model.api,
+		provider: model.provider,
+		model: model.id,
+		timestamp: 81,
+	});
+	await session.appendSessionInfo("Original replay");
+	const original = runtime.sessionId;
+	const ui = await run(runtime);
+	await ui.see("Newest answer.");
+	expect(ui.screen()).toContain("Earlier messages");
+	expect(ui.screen()).not.toMatch(/History row 0\.|Expanded reasoning content/);
+	expect(ui.terminal.output.join("")).toContain("History row 79.");
+	expect(ui.terminal.output.join("")).not.toMatch(/History row 0\.|\x1b\[3J/);
+	expect(ui.app.transcript.stats.itemRenders).toBeLessThan(20);
+
+	let writesFrom = ui.terminal.output.length;
+	ui.terminal.columns = 82;
+	ui.app.tui.renderNow();
+	await vi.waitFor(() => expect(ui.terminal.output.slice(writesFrom).join("")).toContain(clear));
+	expect(ui.terminal.output.slice(writesFrom).join("")).toContain("Newest answer.");
+	expect(ui.terminal.output.slice(writesFrom).join("")).not.toContain("History row 0.");
+
+	writesFrom = ui.terminal.output.length;
+	ui.terminal.key("\x0f");
+	await ui.see("Expanded reasoning content.");
+	expect(ui.terminal.output.slice(writesFrom).join("")).toContain(clear);
+	expect(ui.screen()).not.toContain("History row 0.");
+
+	writesFrom = ui.terminal.output.length;
+	ui.terminal.enter("/new");
+	await vi.waitFor(() => expect(runtime.sessionId).not.toBe(original));
+	await vi.waitFor(() => expect(ui.terminal.output.slice(writesFrom).join("")).toContain(clear));
+	await ui.see("❯");
+	expect(ui.screen()).not.toContain("Earlier messages");
+	expect(ui.screen()).not.toContain("Newest answer.");
+
+	ui.terminal.enter("/resume");
+	await ui.see("Original replay");
+	writesFrom = ui.terminal.output.length;
+	ui.terminal.key("\r");
+	await vi.waitFor(() => expect(runtime.sessionId).toBe(original));
+	await ui.see("Newest answer.");
+	expect(ui.terminal.output.slice(writesFrom).join("")).toContain(clear);
+	expect(ui.screen()).not.toContain("History row 0.");
+	await ui.quit();
+});
+
+it("rebuilds native scrollback once when a streamed Markdown table settles", async () => {
+	const tableRows = Array.from(
+		{ length: 70 },
+		(_, row) => `| row ${row} | ${"x".repeat(4 + Math.floor(row / 5))} | note ${row} |`,
+	);
+	const answer = `A table follows.\n\n| Name | Value | Note |\n| --- | --- | --- |\n${tableRows.join("\n")}\n\nDone.`;
+	const { runtime } = await fixture([fauxAssistantMessage(answer)], { tokensPerSecond: 400 });
+	const terminal = new RecordingTerminal();
+	terminal.rows = 24;
+	const writes = () => terminal.output.join("");
+	const clears = () => writes().split("\x1b[r\x1b[0m\x1b[H\x1b[2J\x1b[3J\x1b[H").length - 1;
+	const atMessageEnd = Promise.withResolvers<{ clears: number; sawTable: boolean }>();
+	const unsubscribe = runtime.subscribe((event) => {
+		if (event.type === "message_end" && event.message.role === "assistant")
+			atMessageEnd.resolve({ clears: clears(), sawTable: writes().includes("note 40") });
+	});
+	try {
+		const ui = await run(runtime, { terminal });
+		terminal.enter("table please");
+		await vi.waitFor(() => expect(runtime.isIdle).toBe(true), { timeout: 5000 });
+		expect(await atMessageEnd.promise).toEqual({ clears: 0, sawTable: true });
+		await vi.waitFor(() => expect(clears()).toBe(1));
+		await ui.quit();
+		expect(clears()).toBe(1);
+	} finally {
+		unsubscribe();
+	}
+});
+
 it("starts in regular mode, sends editor input, reflects model changes and shows the latest cache hit rate", async () => {
 	const { runtime } = await fixture(
 		[fauxAssistantMessage("First streamed answer."), fauxAssistantMessage("Second streamed answer.")],

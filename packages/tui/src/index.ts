@@ -139,6 +139,7 @@ export {
 	getCellDimensions,
 	getGifDimensions,
 	getImageDimensions,
+	getImageLineExtent,
 	getJpegDimensions,
 	getPngDimensions,
 	getTerminalColorMode,

@@ -58,7 +58,7 @@ tui.start();
 
 `TUI` is the shared interface for component management, focus, overlays, input, lifecycle, terminal queries, and rendering. Choose a concrete renderer only when constructing the application:
 
-- `TuiMainScreen` renders into the main terminal buffer and preserves terminal scrollback.
+- `TuiMainScreen` renders into the main terminal buffer and uses native scrollback.
 - `TuiAltScreen` renders a fixed-height viewport in the alternate terminal buffer with application-owned scrolling. When stopped, it restores the main buffer and prints the complete final document.
 
 ```typescript
@@ -773,9 +773,15 @@ if (matchesKey(data, Key.enter)) {
 
 `TuiMainScreen` uses three rendering strategies:
 
-1. **First Render**: Output all lines without clearing scrollback
-2. **Width Changed or Change Above Viewport**: Clear screen and fully re-render
-3. **Normal Update**: Move the cursor to the first changed line, clear to the end, and render changed lines
+1. The first frame starts at the terminal cursor and preserves preceding output.
+2. A forced redraw or a width or height change clears the main screen and scrollback, then replays the
+   document. Size changes use a trailing 75 ms debounce.
+3. Differential updates write changed rows. When an edit reaches behind the live viewport, a replay
+   source lets the renderer repair scrollback. With ordinary components it repaints the drawable rows.
+
+Pass a fourth constructor argument to `TuiMainScreen` to prepare the document before a replay.
+notagent-lite uses this hook to select the recent transcript tail. Call `renderFinalFrame()` before
+a final stop to paint a pending resize immediately.
 
 `TuiAltScreen` owns a terminal-height viewport. Without an explicit layout root it preserves the legacy single-document scrolling behavior. With `setLayoutRoot()`, `VStack`, `HStack`, and nested `ScrollView` components can reserve fixed regions and independently scroll constrained regions. It updates changed viewport rows in place, follows streaming output while at the bottom, and preserves a manually selected scroll position while content grows. Mouse-wheel and configurable keyboard navigation scroll without modifying terminal scrollback, including jumps between OSC 133 semantic prompt markers. Scrollbars support hover expansion, thumb dragging, and track-click jumping. Clicking an OSC 8 hyperlink opens it with the configured URL handler. Dragging with the primary mouse button selects text and, unless `TuiAltScreenOptions.copyOnSelect` is `false`, copies it to the clipboard with OSC 52; holding the drag at a scroll view's top or bottom edge auto-scrolls and extends the selection into off-screen content. Kitty images support vertical viewport cropping; iTerm2 inline images fall back to text because the iTerm2 protocol cannot delete or crop placements during viewport repainting.
 
@@ -784,8 +790,6 @@ Both renderers wrap updates in **synchronized output** (`\x1b[?2026h` ... `\x1b[
 ## Terminal Interface
 
 With `ProcessTerminal`, call `await terminal.drainOutput()` after `tui.stop()` when a child process or the shell must take ownership of the terminal immediately. Default fullscreen stop streams a replay of the document. Pass `{ preserveScreen: true }` to skip replay and restore the previous main screen.
-
-Regular-mode resize repaints the visible document and preserves existing scrollback. Older rows remain as the terminal recorded them. Use fullscreen for application-managed edits and navigation in historical output.
 
 The TUI works with any object implementing the `Terminal` interface:
 

@@ -168,6 +168,14 @@ theme). Finalized transcript rows are kept as immutable arrays; streaming re-par
 Model deltas are batched to the frame. An open top-level fence caches completed code lines and their
 rows. Streaming highlights individual lines and the settled fence uses whole-block syntax highlighting.
 
+The notagent-lite owner adopted Codex's scrollback replay for regular mode, superseding TUI-02 and
+R4-03. Rebuilds render the transcript backward from its newest elements until they reach the row
+budget. `terminal.resizeReflowMaxRows` overrides the detected default, and zero keeps every
+transcript row. The truncated document starts with a dim notice and retains whole images. The first
+loaded replay starts at the cursor. Subsequent document rebuilds clear the main screen and terminal
+scrollback, including preceding shell output. Width and height changes use a trailing 75 ms debounce.
+The fullscreen renderer owns a complete transcript document.
+
 ### D8 — Files are written atomically (TOOL-02, PROV-01, -07)
 
 Settings, credentials, trust and every file the tools write are replaced via write-to-temp and rename in

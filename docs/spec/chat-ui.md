@@ -73,15 +73,28 @@ stated otherwise. `na/` stands for `crates/notagent/src/`, `tui/` for `crates/no
 Two renderer modes exist; **`regular` is the default** (`settings_manager.rs:1625-1630`):
 
 * **regular** (main screen, default): the whole UI is one vertical stack written to the normal
-  screen. The transcript grows upward into the terminal's native scrollback; settled transcript
-  rows are written once and never repainted (a running dot that has scrolled into scrollback keeps
-  whatever phase it had). Only the bottom part of the stack is live.
+  screen. The transcript grows upward into the terminal's native scrollback. Between rebuilds only
+  the bottom part of the stack is live. A running dot that has scrolled away keeps its last phase.
 * **fullscreen** (alternate screen, opt-in): the transcript is a `ScrollView` that takes all
   remaining height (`grow 1`, `follow_end: true`), the dock below is fixed
   (`na/modes/interactive/interactive_mode.rs:1556-1613`). Scrollbar `auto`, thumb painted with
   `bg(scrollbarThumb, " ")`.
 
-pi-tui's `TuiMainScreen` corresponds to regular mode; implement regular mode first.
+The notagent-lite owner adopted Codex's regular-mode scrollback rebuild. A replay keeps the newest
+transcript rows and adds a dim notice when it omits earlier history. The notice counts toward the
+cap, and the cut preserves whole inline images. The default is 1,000 rows in VS Code and other
+terminals, with overrides of 3,500 for WezTerm, 9,001 for Windows Terminal and 10,000 for Alacritty.
+Set `terminal.resizeReflowMaxRows` to a non-negative integer to override detection. Zero replays
+every transcript row. Fullscreen mode can display the entire saved session.
+
+The first loaded replay starts at the current cursor. In-app session or branch changes and forced
+document replays clear the visible screen and scrollback before writing the tail, including output
+from before launch. Width or height changes perform the same rebuild after 75 ms without a size
+change.
+
+While a message or tool is active, edits to rows already in native scrollback repaint only the
+visible viewport. Once that element settles, regular mode rebuilds once if its scrollback still
+differs from the final output.
 
 The notagent-lite owner chose focus reporting for both render modes. Enable it while the
 interactive renderer owns the terminal. Consume focus events before dispatching input, and disable

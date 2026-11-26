@@ -1,6 +1,6 @@
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, expect, it, vi } from "vitest";
-import { notificationSequence } from "../../../src/modes/interactive/notifications.ts";
+import { notificationSequence, scrollbackRowBudget } from "../../../src/modes/interactive/notifications.ts";
 import { deferred, fixture } from "../../core/fixture.ts";
 import { start } from "./harness.ts";
 
@@ -152,4 +152,31 @@ it("formats each method and selects OSC 9 for the supported terminal families", 
 	);
 	const prefix = "a".repeat(252);
 	expect(notificationSequence("osc9", `${prefix}🙂more`, { TERM_PROGRAM: "Ghostty" })).toBe(`\x1b]9;${prefix}…\x07`);
+});
+
+it.each([
+	[{ TERM_PROGRAM: "vscode", WT_SESSION: "windows" }, undefined, 1000],
+	[{ WT_SESSION: "windows" }, undefined, 9001],
+	[{ TERM_PROGRAM: "Windows Terminal" }, undefined, 9001],
+	[{ TERM_PROGRAM: "WezTerm" }, undefined, 3500],
+	[{ TERM_PROGRAM: "tmux", WEZTERM_VERSION: "1" }, undefined, 3500],
+	[{ TERM: "alacritty" }, undefined, 10000],
+	[{ ALACRITTY_SOCKET: "/tmp/alacritty" }, undefined, 10000],
+	[{ TERM_PROGRAM: "Ghostty" }, undefined, 1000],
+	[{}, undefined, 1000],
+	[{ TERM: "xterm-256color", TMUX: "1" }, undefined, 1000],
+	[{ TERM_PROGRAM: "vscode" }, 42, 42],
+	[{ TERM_PROGRAM: "vscode" }, 0, 0],
+] satisfies [NodeJS.ProcessEnv, number | undefined, number][])(
+	"resolves the regular scrollback budget for %j with override %s",
+	(env, configured, expected) => {
+		expect(scrollbackRowBudget(configured, env)).toBe(expected);
+	},
+);
+
+it("prefers the VS Code host probe over the terminal identity, unless the user set a budget", () => {
+	const env = { WT_SESSION: "windows" };
+	expect(scrollbackRowBudget(undefined, env, true)).toBe(1000);
+	expect(scrollbackRowBudget(42, env, true)).toBe(42);
+	expect(scrollbackRowBudget(0, env, true)).toBe(0);
 });

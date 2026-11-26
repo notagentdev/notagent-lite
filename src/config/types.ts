@@ -46,6 +46,8 @@ export interface TerminalSettings {
 	showImages?: boolean;
 	/** Preferred inline image width in terminal cells. */
 	imageWidthCells?: number;
+	/** Rows retained on regular-mode replay. Unset uses the terminal default. Zero is unlimited. */
+	resizeReflowMaxRows?: number;
 	/** Clear empty rows when content shrinks. */
 	clearOnShrink?: boolean;
 	/** Show OSC 9;4 terminal progress indicators. */
@@ -527,6 +529,8 @@ export interface SettingsManager {
 	getImageWidthCells(): number;
 
 	setImageWidthCells(width: number): void;
+
+	getTerminalResizeReflowMaxRows(): number | undefined;
 
 	getClearOnShrink(): boolean;
 

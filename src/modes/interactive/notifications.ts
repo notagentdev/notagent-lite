@@ -1,5 +1,6 @@
 import { stripTerminalSequences } from "@notagent-lite/tui";
 import type { NotificationSettings } from "../../config/index.ts";
+import { execFileCaptured } from "../../process/index.ts";
 
 function terminalIdentity(env: NodeJS.ProcessEnv): string {
 	const program = env.TERM_PROGRAM?.trim()
@@ -11,17 +12,49 @@ function terminalIdentity(env: NodeJS.ProcessEnv): string {
 	if ([env.ITERM_SESSION_ID, env.ITERM_PROFILE, env.ITERM_PROFILE_NAME].some((value) => value !== undefined))
 		return "iterm";
 	if (env.KITTY_WINDOW_ID !== undefined || env.TERM?.includes("kitty")) return "kitty";
-	if (
-		env.ALACRITTY_SOCKET !== undefined ||
-		env.TERM === "alacritty" ||
-		[env.KONSOLE_VERSION, env.GNOME_TERMINAL_SCREEN, env.VTE_VERSION, env.WT_SESSION].some(
-			(value) => value !== undefined,
-		)
-	)
-		return "";
+	if (env.ALACRITTY_SOCKET !== undefined || env.TERM === "alacritty") return "alacritty";
+	if ([env.KONSOLE_VERSION, env.GNOME_TERMINAL_SCREEN, env.VTE_VERSION].some((value) => value !== undefined)) return "";
+	if (env.WT_SESSION !== undefined) return "windowsterminal";
 	if (env.TERM === "xterm-ghostty") return "ghostty";
 	if (env.TERM === "wezterm" || env.TERM === "wezterm-mux") return "wezterm";
 	return "";
+}
+
+const FALLBACK_SCROLLBACK_ROWS = 1000;
+
+/** A zero budget means all transcript rows are replayed. */
+export function scrollbackRowBudget(
+	configured: number | undefined,
+	env: NodeJS.ProcessEnv,
+	windowsVsCode = false,
+): number {
+	if (configured !== undefined) return configured;
+	if (windowsVsCode) return FALLBACK_SCROLLBACK_ROWS;
+	switch (terminalIdentity(env)) {
+		case "windowsterminal":
+			return 9001;
+		case "wezterm":
+			return 3500;
+		case "alacritty":
+			return 10000;
+		default:
+			return FALLBACK_SCROLLBACK_ROWS;
+	}
+}
+
+/** Under WSL, VS Code may identify itself only in the Windows environment. */
+export async function detectWindowsVsCode(env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<boolean> {
+	if (process.platform !== "linux" || !(env.WSL_DISTRO_NAME || env.WSL_INTEROP) || terminalIdentity(env) === "vscode")
+		return false;
+	const result = await execFileCaptured("/mnt/c/Windows/System32/cmd.exe", ["/d", "/s", "/c", "set TERM_PROGRAM"], {
+		cwd: process.cwd(),
+		timeoutMs: 1000,
+		maxBytes: 4096,
+		signal,
+	});
+	return (
+		result.outcome.kind === "exited" && result.outcome.code === 0 && /^TERM_PROGRAM=vscode\r?$/im.test(result.stdout)
+	);
 }
 
 function singleLine(text: string): string {

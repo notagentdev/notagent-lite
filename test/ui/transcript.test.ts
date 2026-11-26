@@ -328,3 +328,84 @@ it("Updates one entry in a large collapsed exploration without sanitizing comple
 	expect(transcript.render(80).join("\n")).toContain("updated-tail.txt");
 	expect(transcript.stats.exploreEntriesUpdated - before).toBe(1);
 });
+
+describe("regular scrollback replay", () => {
+	it("renders only enough of a 10,000-element transcript to exceed the budget, including after a width change", () => {
+		const { transcript } = harness();
+		for (let index = 0; index < 10_000; index++) transcript.upsert(note(`row-${index}`));
+
+		transcript.replayRecent(80, 1000);
+		const initial = transcript.render(80);
+		expect(initial).toHaveLength(1000);
+		expect(initial[0]).toContain("Earlier messages");
+		expect(initial.at(-1)).toContain("row-9999");
+		expect(transcript.stats.itemRenders).toBe(501);
+
+		transcript.replayRecent(60, 1000);
+		expect(transcript.render(60)).toHaveLength(1000);
+		expect(transcript.stats.itemRenders).toBe(1002);
+		expectExactWidth(transcript.render(60), 60);
+	});
+
+	it("keeps omitted edits in the source and lets the current document grow until the next replay", () => {
+		const { transcript } = harness();
+		for (const id of ["original", "middle", "latest"]) transcript.upsert(note(id));
+		transcript.replayRecent(60, 4);
+		const initial = transcript.render(60);
+		const renders = transcript.stats.itemRenders;
+		transcript.upsert(note("original", 2, "updated earlier message"));
+		expect(transcript.renderIncremental(60)).toEqual({ settledRows: initial.length, tail: [] });
+		expect(transcript.stats.itemRenders).toBe(renders);
+
+		transcript.upsert(note("append"));
+		expect(transcript.render(60)).toHaveLength(6);
+		transcript.remove("middle");
+		expect(frame(transcript.render(60)).slice(-4)).toEqual(["", " latest", "", " append"]);
+		transcript.replayRecent(60, 0);
+		expect(frame(transcript.render(60))).toEqual(["", " updated earlier message", "", " latest", "", " append"]);
+	});
+
+	it("adds a notice only when rows were omitted, including a one-row budget", () => {
+		const { transcript } = harness();
+		transcript.upsert(note("first"));
+		transcript.upsert(note("second"));
+		transcript.replayRecent(60, 4);
+		expect(frame(transcript.render(60))).toEqual(["", " first", "", " second"]);
+		transcript.replayRecent(60, 1);
+		expect(frame(transcript.render(60))).toEqual(["Earlier messages: --tui-mode fullscreen"]);
+	});
+
+	it("rebuilds once while a message streams and continues from the retained prefix", () => {
+		const { transcript } = harness();
+		for (let index = 0; index < 20; index++) transcript.upsert(note(`old-${index}`));
+		transcript.upsert(assistant([{ type: "text", text: "partial" }], { streaming: true }));
+		transcript.replayRecent(72, 10);
+		expect(transcript.render(72).at(-1)).toContain("partial");
+		transcript.replayRecent(60, 10);
+		expect(transcript.render(60).at(-1)).toContain("partial");
+		transcript.upsert(assistant([{ type: "text", text: "partial and complete" }], { revision: 2 }));
+		const diff = transcript.renderIncremental(60);
+		expect(diff.settledRows).toBeGreaterThan(0);
+		expect(diff.tail.at(-1)).toContain("partial and complete");
+		expect(transcript.render(60)).toHaveLength(10);
+	});
+
+	it.each([
+		["Kitty", ["\x1b_Ga=T,r=3,i=41;AAAA\x1b\\", "", ""]],
+		["iTerm2", ["", "", "\x1b[2A\x1b]1337;File=inline=1;width=2:AAAA\x07"]],
+	] as const)("keeps %s image reservations whole at the cut", (_protocol, imageRows) => {
+		const { transcript } = harness();
+		transcript.upsert(note("earlier"));
+		transcript.upsert({
+			kind: "custom",
+			id: "image",
+			revision: 1,
+			message: { role: "custom", customType: "image", content: "", display: true, timestamp: 0 },
+			renderer: () => ({ render: () => [...imageRows, "after image"], invalidate() {} }),
+		});
+		transcript.replayRecent(60, 5);
+		expect(transcript.render(60).some((line) => line.includes("AAAA"))).toBe(true);
+		transcript.replayRecent(60, 4);
+		expect(frame(transcript.render(60))).toEqual(["Earlier messages: --tui-mode fullscreen", "after image"]);
+	});
+});

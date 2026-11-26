@@ -294,3 +294,22 @@ it.each([
 	const manager = await SettingsManager.create(cwd, agent);
 	expect(manager.drainErrors()).toEqual([expect.objectContaining({ scope: "global", path: global })]);
 });
+
+it("defaults to regular mode and an automatic terminal replay budget", async () => {
+	const manager = await SettingsManager.create(cwd, agent);
+	expect(manager.getTuiMode()).toBe("regular");
+	expect(manager.getTerminalResizeReflowMaxRows()).toBeUndefined();
+	await writeFile(global, '{"tuiMode":"fullscreen","terminal":{"resizeReflowMaxRows":42}}');
+	await manager.reload();
+	expect(manager.getTuiMode()).toBe("fullscreen");
+	expect(manager.getTerminalResizeReflowMaxRows()).toBe(42);
+	manager.applyOverrides({ terminal: { resizeReflowMaxRows: 0 } });
+	expect(manager.getTerminalResizeReflowMaxRows()).toBe(0);
+});
+
+it.each([-1, 2.5, Number.MAX_SAFE_INTEGER + 1, "12", null])("rejects an invalid replay budget (%j)", async (budget) => {
+	await writeFile(global, JSON.stringify({ terminal: { resizeReflowMaxRows: budget } }));
+	const manager = await SettingsManager.create(cwd, agent);
+	expect(manager.drainErrors()[0]?.error.message).toContain("Invalid terminal setting");
+	expect(manager.getTerminalResizeReflowMaxRows()).toBeUndefined();
+});

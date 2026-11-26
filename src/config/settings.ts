@@ -589,12 +589,16 @@ export class SettingsManager implements SettingsManagerContract {
 		return typeof width === "number" && Number.isFinite(width) ? Math.max(1, Math.floor(width)) : 60;
 	}
 
+	getTerminalResizeReflowMaxRows(): number | undefined {
+		return this.settings.terminal?.resizeReflowMaxRows;
+	}
+
 	getClearOnShrink(): boolean {
 		return this.settings.terminal?.clearOnShrink ?? process.env.NOTAGENT_LITE_CLEAR_ON_SHRINK === "1";
 	}
 
 	getTuiMode(): TuiMode {
-		return this.settings.tuiMode === "regular" ? "regular" : "fullscreen";
+		return this.settings.tuiMode ?? "regular";
 	}
 
 	getHistorySettings(): HistorySettings {

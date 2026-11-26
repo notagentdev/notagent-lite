@@ -43,6 +43,13 @@ On interactive exit, recorded token usage prints on one line, with a resume comm
 session is saved. In fullscreen, set `fullscreenExitOutput: "resume-hint"` to leave the summary
 without replaying the transcript into scrollback.
 
+Regular mode keeps transcript rows in terminal scrollback. Set `terminal.resizeReflowMaxRows`
+in settings to choose how many transcript rows are replayed. The automatic cap is 1,000 rows
+by default, 3,500 in WezTerm, 9,001 in Windows Terminal and 10,000 in Alacritty. Set it to
+`0` to replay every transcript row. Regular mode still clears the screen and scrollback on a
+resize or in-app session switch, including output from before launch. Use `tuiMode: "fullscreen"`
+to browse the whole saved session.
+
 Press Up to recall prompts from previous sessions. History is stored privately in the agent
 directory's `history.jsonl` by default (`history.persistence: "save-all"`). Set `history.maxBytes`
 to change the 1 MiB limit (0 disables trimming). Turn off persistence with

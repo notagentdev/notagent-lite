@@ -97,6 +97,7 @@ const fields = {
 		showImages: boolean,
 		imageWidthCells: number,
 		clearOnShrink: boolean,
+		resizeReflowMaxRows: tokenCount,
 		showTerminalProgress: boolean,
 		hyperlinks: booleanAuto,
 		images: oneOf("kitty", "iterm2", "auto", false),

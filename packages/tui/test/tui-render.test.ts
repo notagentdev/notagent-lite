@@ -42,6 +42,7 @@ class InputComponent extends TestComponent {
 	}
 }
 
+const CLEAR_SCROLLBACK = "\x1b[r\x1b[0m\x1b[H\x1b[2J\x1b[3J\x1b[H";
 const MAX_RENDER_WRITE_CHARS = 1024 * 1024;
 
 class BoundedWriteTerminal implements Terminal {
@@ -82,6 +83,12 @@ class LoggingVirtualTerminal extends VirtualTerminal {
 	clearWrites(): void {
 		this.writes = [];
 	}
+}
+
+async function settleResize(tui: TUI, terminal: VirtualTerminal): Promise<void> {
+	tui.renderNow();
+	await delay(90);
+	await terminal.flush();
 }
 
 async function withEnv<T>(updates: Record<string, string | undefined>, run: () => Promise<T>): Promise<T> {
@@ -337,7 +344,7 @@ describe("TUI regular screen row accounting", () => {
 		}
 	});
 
-	it("preserves the shell's pre-existing scrollback during height and width changes", async () => {
+	it("clears the shell’s pre-existing scrollback on width and height changes", async () => {
 		const terminal = new LoggingVirtualTerminal(5, 4);
 		terminal.write("prior\r\nshell\r\nfill1\r\nfill2\r\nfill3\r\n");
 		await terminal.flush();
@@ -351,18 +358,28 @@ describe("TUI regular screen row accounting", () => {
 		try {
 			await terminal.waitForRender();
 			terminal.clearWrites();
-			for (const [width, height] of [[5, 5], [7, 5], [7, 6], [7, 4], [5, 4]]) {
+			for (const [width, height] of [
+				[5, 5],
+				[7, 5],
+				[7, 6],
+				[7, 4],
+				[5, 4],
+			]) {
 				terminal.resize(width, height);
-				tui.renderNow();
-				await terminal.flush();
-				assert.deepEqual(terminal.getScrollBuffer().slice(0, 2), ["prior", "shell"]);
-				assert.deepEqual(terminal.getViewport().slice(-Math.min(height, component.lines.length)),
-					component.lines.slice(-height));
+				await settleResize(tui, terminal);
+				assert.deepEqual(terminal.getScrollBuffer().filter(Boolean), component.lines);
+				assert.deepEqual(
+					terminal.getViewport().slice(0, Math.min(height, component.lines.length)),
+					component.lines.slice(-height),
+				);
 			}
-			assert.doesNotMatch(terminal.getWrites(), /\x1b\[3J/);
+			assert.equal(terminal.getWrites().split(CLEAR_SCROLLBACK).length - 1, 5);
+			terminal.clearWrites();
 			component.lines = [...component.lines, "app-5"];
 			tui.renderNow();
 			assert.deepEqual(await terminal.flushAndGetViewport(), ["app-2", "app-3", "app-4", "app-5"]);
+			assert.equal(tui.debugStats.rowsFitted, 1);
+			assert.doesNotMatch(terminal.getWrites(), /app-[0-4]|\x1b\[3J/);
 		} finally {
 			tui.stop();
 		}
@@ -414,7 +431,7 @@ describe("TUI Kitty image cleanup", () => {
 		}
 	});
 
-	it("falls back to full redraw when Kitty image pre-clear would scroll", async () => {
+	it("places a Kitty image taller than the viewport once without clearing scrollback", async () => {
 		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
 		setCellDimensions({ widthPx: 10, heightPx: 10 });
 		try {
@@ -440,8 +457,14 @@ describe("TUI Kitty image cleanup", () => {
 			tui.requestRender();
 			await terminal.waitForRender();
 
-			assert.ok(tui.fullRedraws > redrawsBeforeImage, "unsafe image pre-clear should force a full redraw");
-			assert.ok(terminal.getWrites().includes("\x1b[2J"), "fallback should clear and fully redraw");
+			assert.equal(tui.fullRedraws, redrawsBeforeImage);
+			assert.doesNotMatch(terminal.getWrites(), /\x1b\[[23]J/);
+			const imageSequence = image.render(40)[0];
+			assert.ok(imageSequence);
+			assert.equal(terminal.getWrites().split(imageSequence).length - 1, 1);
+			terminal.clearWrites();
+			tui.renderNow();
+			assert.doesNotMatch(terminal.getWrites(), /\x1b_G|\x1b\[[23]J/);
 
 			tui.stop();
 		} finally {
@@ -450,7 +473,7 @@ describe("TUI Kitty image cleanup", () => {
 		}
 	});
 
-	it("reserves Kitty image rows before drawing during full redraw fallbacks", async () => {
+	it("scrolls Kitty reservations into view before drawing without rebuilding history", async () => {
 		setCapabilities({ images: "kitty", trueColor: true, hyperlinks: true });
 		setCellDimensions({ widthPx: 10, heightPx: 10 });
 		try {
@@ -479,11 +502,13 @@ describe("TUI Kitty image cleanup", () => {
 			await terminal.waitForRender();
 
 			const writes = terminal.getWrites();
-			assert.ok(tui.fullRedraws > redrawsBeforeImage, "scrolling image append should force a full redraw");
+			assert.equal(tui.fullRedraws, redrawsBeforeImage);
+			assert.doesNotMatch(writes, /\x1b\[[23]J/);
 			assert.ok(
-				writes.includes(`\r\n\r\n\x1b[2A${imageSequence}\x1b[2B`),
-				"full redraw should reserve visible image rows before drawing the placement",
+				writes.includes(`\r\n\x1b[2K\r\n\x1b[2K\x1b[2A${imageSequence}\x1b[2B`),
+				"the placement should be drawn after scrolling and clearing its reserved rows",
 			);
+			assert.deepEqual(terminal.getScrollBuffer(), ["l0", "l1", "l2", "l3", "l4", "", "", "", "after"]);
 			assert.ok(
 				!writes.includes(`${imageSequence}\r\n\x1b[0m`),
 				"full redraw must not write reserved padding rows after drawing the placement",
@@ -734,7 +759,7 @@ describe("TUI incremental rendering", () => {
 
 			const fullRenders = transcript.fullRenders;
 			terminal.resize(12, 4);
-			tui.renderNow();
+			await settleResize(tui, terminal);
 			assert.deepEqual(await terminal.flushAndGetViewport(), ["one", "two", "ready", ""]);
 			assert.equal(transcript.fullRenders, fullRenders + 1);
 
@@ -744,6 +769,122 @@ describe("TUI incremental rendering", () => {
 			assert.deepEqual(await terminal.flushAndGetViewport(), ["three", "four", "five", "ready"]);
 			assert.equal(transcript.fullRenders, fullRenders + 2);
 			assert.match(terminal.getWrites(), /one.*two/s);
+		} finally {
+			tui.stop();
+		}
+	});
+});
+
+describe("TUI scrollback repair", () => {
+	for (const change of [
+		"streaming",
+		"append-only",
+		"resize",
+		"reverted",
+		"settled-only",
+		"final-edit",
+		"parallel",
+	] as const) {
+		it(`repairs scrollback only when a settled element still differs (${change})`, async () => {
+			const terminal = new LoggingVirtualTerminal(32, 4);
+			const component = new TestComponent();
+			const settled = new Set<string>();
+			const changes: { id: string; start: number; end: number }[] = [];
+			const tui = new TuiMainScreen(terminal, undefined, undefined, () => undefined, {
+				changes: () => changes,
+				isSettled: (id) => settled.has(id),
+			});
+			const clears = () => terminal.getWrites().split(CLEAR_SCROLLBACK).length - 1;
+			component.lines = Array.from({ length: 12 }, (_, row) => `Row ${row}`);
+			tui.addChild(component);
+			tui.start();
+			try {
+				tui.renderNow();
+				for (let delta = 0; change !== "settled-only" && delta < 4; delta++) {
+					const editsHistory = change !== "append-only" && change !== "final-edit";
+					const lines = [...component.lines, `Appended ${delta}`];
+					if (editsHistory) {
+						lines[1] = `Earlier edit ${delta}`;
+						changes[0] = { id: "stream", start: 1, end: 2 };
+					}
+					component.lines = lines;
+					tui.renderNow();
+					assert.equal(clears(), 0);
+					assert.deepEqual(await terminal.flushAndGetViewport(), component.lines.slice(-4));
+					assert.equal(terminal.getScrollBuffer()[1], "Row 1");
+				}
+				if (change === "resize") {
+					terminal.resize(30, 4);
+					tui.renderNow();
+					settled.add("stream");
+					assert.equal(clears(), 0);
+					await settleResize(tui, terminal);
+					assert.equal(clears(), 1);
+				}
+				if (change === "reverted") component.lines = component.lines.with(1, "Row 1");
+				if (change === "final-edit") {
+					component.lines = component.lines.with(1, "Final edit");
+					changes[0] = { id: "stream", start: 1, end: 2 };
+				}
+				if (change === "parallel") {
+					component.lines = component.lines.with(5, "Other tool edit");
+					changes.push({ id: "other", start: 5, end: 6 });
+					settled.add("unrelated");
+					tui.renderNow();
+					assert.equal(clears(), 0);
+					component.lines = component.lines.with(1, "Row 1");
+					changes.pop();
+					settled.add("stream");
+					tui.renderNow();
+					assert.equal(clears(), 0);
+				}
+				settled.add(change === "parallel" ? "other" : "stream");
+				tui.renderNow();
+				if (change === "final-edit") {
+					assert.equal(clears(), 0);
+					tui.renderNow();
+				}
+				await terminal.flush();
+				assert.equal(clears(), ["streaming", "resize", "final-edit", "parallel"].includes(change) ? 1 : 0);
+				assert.deepEqual(terminal.getScrollBuffer(), component.lines);
+				settled.add("stream");
+				const afterRepair = clears();
+				tui.renderNow();
+				assert.equal(clears(), afterRepair);
+				terminal.clearWrites();
+				component.lines = [...component.lines, "After settlement"];
+				tui.renderNow();
+				await terminal.flush();
+				assert.deepEqual(terminal.getScrollBuffer(), component.lines);
+				assert.doesNotMatch(terminal.getWrites(), /Row 0|\x1b\[3J/);
+			} finally {
+				tui.stop();
+			}
+		});
+	}
+
+	it("repairs extra scrolled rows after a streaming element shrinks past the viewport", async () => {
+		const terminal = new LoggingVirtualTerminal(32, 4);
+		const component = new TestComponent();
+		let settled = false;
+		const tui = new TuiMainScreen(terminal, undefined, undefined, () => undefined, {
+			changes: () => [{ id: "stream", start: 0, end: 12 }],
+			isSettled: () => settled,
+		});
+		component.lines = Array.from({ length: 12 }, (_, row) => `Row ${row}`);
+		tui.addChild(component);
+		tui.start();
+		try {
+			tui.renderNow();
+			component.lines = ["Shortened", "Second", "Third"];
+			tui.renderNow();
+			assert.doesNotMatch(terminal.getWrites(), /\x1b\[3J/);
+			assert.deepEqual(await terminal.flushAndGetViewport(), [...component.lines, ""]);
+			settled = true;
+			tui.renderNow();
+			assert.equal(terminal.getWrites().split(CLEAR_SCROLLBACK).length - 1, 1);
+			await terminal.flush();
+			assert.deepEqual(terminal.getScrollBuffer().filter(Boolean), component.lines);
 		} finally {
 			tui.stop();
 		}
@@ -766,11 +907,13 @@ describe("TUI resize handling", () => {
 			await terminal.flush();
 			terminal.clearWrites();
 			terminal.resize(14, 10);
-			tui.renderNow();
-			assert.deepEqual((await terminal.flushAndGetViewport()).map((line) => line.trimEnd()), [
-				"doc-0", "doc-1", "doc-2", "doc-3", "", "", "", "", "", "",
-			]);
-			assert.doesNotMatch(terminal.getWrites(), /\x1b\[3J/);
+			await settleResize(tui, terminal);
+			assert.deepEqual(
+				(await terminal.flushAndGetViewport()).map((line) => line.trimEnd()),
+				["doc-0", "doc-1", "doc-2", "doc-3", "", "", "", "", "", ""],
+			);
+			assert.ok(terminal.getWrites().includes(CLEAR_SCROLLBACK));
+			assert.ok(!terminal.getScrollBuffer().some((line) => line.startsWith("shell")));
 		} finally {
 			tui.stop();
 		}
@@ -791,7 +934,7 @@ describe("TUI resize handling", () => {
 
 			// Resize height
 			terminal.resize(40, 15);
-			await terminal.waitForRender();
+			await settleResize(tui, terminal);
 
 			// Should have triggered a full redraw
 			assert.ok(tui.fullRedraws > initialRedraws, "Height change should trigger full redraw");
@@ -803,33 +946,125 @@ describe("TUI resize handling", () => {
 		});
 	});
 
-	it("skips full re-render on height changes in Termux", async () => {
+	it("also rebuilds after a height change in Termux", async () => {
 		await withEnv({ TERMUX_VERSION: "1" }, async () => {
 			const terminal = new LoggingVirtualTerminal(40, 10);
-			const tui: TUI = new TuiMainScreen(terminal);
+			const tui = new TuiMainScreen(terminal);
 			const component = new TestComponent();
 			tui.addChild(component);
-
 			component.lines = Array.from({ length: 20 }, (_, i) => `Line ${i}`);
 			tui.start();
-			await terminal.waitForRender();
-			terminal.clearWrites();
-
-			const initialRedraws = tui.fullRedraws;
-			for (const height of [15, 8, 14, 11]) {
-				terminal.resize(40, height);
-				await terminal.waitForRender();
+			try {
+				tui.renderNow();
+				terminal.clearWrites();
+				terminal.resize(40, 8);
+				await settleResize(tui, terminal);
+				assert.ok(terminal.getWrites().includes(CLEAR_SCROLLBACK));
+				assert.deepEqual(terminal.getViewport(), component.lines.slice(-8));
+			} finally {
+				tui.stop();
 			}
-
-			assert.strictEqual(tui.fullRedraws, initialRedraws, "Height change should not trigger full redraw");
-			assert.ok(!terminal.getWrites().includes("\x1b[2J"), "Height change should not clear the screen");
-			assert.ok(!terminal.getWrites().includes("\x1b[3J"), "Height change should not clear scrollback");
-
-			const viewport = terminal.getViewport();
-			assert.ok(viewport.join("\n").includes("Line 19"), "Latest content remains visible after resize");
-
-			tui.stop();
 		});
+	});
+
+	it("replays one prepared tail at the final size of a resize burst and keeps overlays live", async () => {
+		const terminal = new LoggingVirtualTerminal(42, 4);
+		const history = Array.from({ length: 14 }, (_, index) => `entry-${index}`);
+		const tui = new TuiMainScreen(terminal, undefined, undefined, () => {
+			component.lines = history.slice(-6).map((line) => `${line} at ${terminal.columns}`);
+		});
+		const component = new IncrementalTestComponent();
+		tui.addChild(component);
+		tui.start();
+		try {
+			tui.renderNow();
+			await terminal.flush();
+			assert.ok(!terminal.getWrites().includes(CLEAR_SCROLLBACK));
+			const overlay = new TestComponent();
+			overlay.lines = ["dialog"];
+			const handle = tui.showOverlay(overlay, { width: 6, anchor: "bottom-right" });
+			terminal.clearWrites();
+			for (const [width, height] of [
+				[36, 4],
+				[30, 5],
+				[26, 4],
+			]) {
+				terminal.resize(width, height);
+				tui.renderNow();
+			}
+			assert.ok(!terminal.getWrites().includes(CLEAR_SCROLLBACK));
+			await delay(90);
+			await terminal.flush();
+			assert.equal(terminal.getWrites().split(CLEAR_SCROLLBACK).length - 1, 1);
+			assert.deepEqual(
+				terminal.getScrollBuffer().slice(0, 5),
+				history.slice(-6, -1).map((line) => `${line} at 26`),
+			);
+			assert.ok(terminal.getViewport().at(-1)?.endsWith("dialog"));
+			handle.hide();
+			tui.renderNow();
+			assert.deepEqual(
+				await terminal.flushAndGetViewport(),
+				history.slice(-4).map((line) => `${line} at 26`),
+			);
+			assert.equal(tui.debugStats.rowsFitted, 1);
+		} finally {
+			tui.stop();
+		}
+	});
+
+	it("keeps shell scrollback when loaded history replaces startup chrome that has already scrolled", async () => {
+		const terminal = new LoggingVirtualTerminal(40, 3);
+		terminal.write("previous shell output\r\n");
+		await terminal.flush();
+		const component = new TestComponent();
+		component.lines = ["startup-0", "startup-1", "startup-2", "startup-3", "editor"];
+		const tui = new TuiMainScreen(terminal);
+		tui.addChild(component);
+		tui.start();
+		try {
+			tui.renderNow();
+			await terminal.flush();
+			component.lines = ["loaded-0", "loaded-1", "loaded-2", "editor"];
+			tui.requestInitialHistoryReplay();
+			tui.renderNow();
+			await terminal.flush();
+			assert.ok(terminal.getScrollBuffer().includes("previous shell output"));
+			assert.deepEqual(terminal.getScrollBuffer().slice(-4), component.lines);
+			assert.ok(!terminal.getWrites().includes(CLEAR_SCROLLBACK));
+		} finally {
+			tui.stop();
+		}
+	});
+
+	it("commits the pending size in a final frame and cancels its unreferenced timer at stop", async (context) => {
+		const realSetTimeout = globalThis.setTimeout;
+		const resizeTimers: NodeJS.Timeout[] = [];
+		context.mock.method(globalThis, "setTimeout", (callback: () => void, ms?: number) => {
+			const timer = realSetTimeout(callback, ms);
+			if (ms === 75) resizeTimers.push(timer);
+			return timer;
+		});
+		const clear = context.mock.method(globalThis, "clearTimeout");
+		const terminal = new LoggingVirtualTerminal(40, 10);
+		const tui = new TuiMainScreen(terminal);
+		const component = new TestComponent();
+		component.lines = ["final output"];
+		tui.addChild(component);
+		tui.start();
+		tui.renderNow();
+		terminal.resize(30, 10);
+		tui.renderNow();
+		terminal.clearWrites();
+		tui.renderFinalFrame();
+		assert.ok(terminal.getWrites().includes(CLEAR_SCROLLBACK));
+		terminal.resize(24, 8);
+		tui.renderNow();
+		const pending = resizeTimers.at(-1);
+		assert.equal(pending?.hasRef(), false);
+		tui.stop({ preserveScreen: true });
+		assert.ok(clear.mock.calls.some(({ arguments: [timer] }) => timer === pending));
+		assert.deepEqual((await terminal.flushAndGetViewport()).slice(0, 1), ["final output"]);
 	});
 
 	it("triggers full re-render when terminal width changes", async () => {
@@ -846,7 +1081,7 @@ describe("TUI resize handling", () => {
 
 		// Resize width
 		terminal.resize(60, 10);
-		await terminal.waitForRender();
+		await settleResize(tui, terminal);
 
 		// Should have triggered a full redraw
 		assert.ok(tui.fullRedraws > initialRedraws, "Width change should trigger full redraw");

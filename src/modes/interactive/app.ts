@@ -53,7 +53,7 @@ import { watchGitBranch } from "./git-branch.ts";
 import type { InteractiveModeOptions } from "./index.ts";
 import { createInput } from "./input.ts";
 import { errorText, Notices } from "./notices.ts";
-import { completionMessage, notificationSequence } from "./notifications.ts";
+import { completionMessage, detectWindowsVsCode, notificationSequence, scrollbackRowBudget } from "./notifications.ts";
 import { copyText, editExternally } from "./platform.ts";
 import { ShellPreview } from "./shell-preview.ts";
 import { TerminalSession } from "./terminal-session.ts";
@@ -102,6 +102,7 @@ export class InteractiveApp {
 	private session: SessionRuntime["sessionManager"];
 	private readonly launchCwd: string;
 	private trackedLeaf: string | null;
+	private windowsVsCode = false;
 	private theme: Theme;
 	private git?: AbortController;
 	private branch?: string;
@@ -147,7 +148,7 @@ export class InteractiveApp {
 			readUserConfig: () => (options.readKeybindings ? options.readKeybindings() : this.keyConfig),
 		});
 		const terminal = keyboundTerminal(options.terminal ?? new ProcessTerminal(), this.keys);
-		const mode = options.tuiMode ?? settings.getSettings().tuiMode ?? "regular";
+		const mode = options.tuiMode ?? settings.getTuiMode();
 		const clipboard = options.copyText ?? copyText;
 		this.tui =
 			mode === "fullscreen"
@@ -159,7 +160,16 @@ export class InteractiveApp {
 							return true;
 						},
 					})
-				: new TuiMainScreen(terminal, settings.getShowHardwareCursor());
+				: new TuiMainScreen(
+						terminal,
+						settings.getShowHardwareCursor(),
+						undefined,
+						() => this.document?.prepareReplay(),
+						{
+							changes: () => this.document?.scrollbackChanges() ?? [],
+							isSettled: (id) => this.transcript.isSettled(id),
+						},
+					);
 		this.tui.setClearOnShrink(settings.getClearOnShrink());
 		this.windowTitle = new WindowTitle(
 			(title) => this.tui.setWindowTitle(title),
@@ -234,7 +244,7 @@ export class InteractiveApp {
 			},
 			onInvalidate: () => this.tui.requestRender(),
 		};
-		this.transcript = new Transcript(transcriptOptions);
+		this.transcript = new Transcript({ ...transcriptOptions, trackScrollback: mode === "regular" });
 		this.startupRows = new Transcript(transcriptOptions);
 		this.startupNotices = new Notices(this.startupRows);
 		this.feed = new TranscriptFeed(this.transcript, runtime);
@@ -508,14 +518,20 @@ export class InteractiveApp {
 
 	private mountLayout(): void {
 		let scroll: ScrollView | undefined;
-		let dockHeight = 0;
 		const fullscreen = this.tui instanceof TuiAltScreen;
 		const document = new ChatDocument(
 			this.header,
 			this.transcript,
 			() => this.feed.flush(),
-			() => scroll?.scrollTop ?? Math.max(0, (this.document?.rowCount ?? 0) + dockHeight - this.tui.terminal.rows),
-			fullscreen,
+			() => (this.tui instanceof TuiMainScreen ? this.tui.viewportTop : (scroll?.scrollTop ?? 0)),
+			fullscreen
+				? undefined
+				: () =>
+						scrollbackRowBudget(
+							this.runtime.settingsManager.getTerminalResizeReflowMaxRows(),
+							this.options.env ?? process.env,
+							this.windowsVsCode,
+						),
 		);
 		this.document = document;
 		const dock = [
@@ -537,15 +553,7 @@ export class InteractiveApp {
 			this.tui.setLayoutRoot(new VStack([{ component: scroll, grow: 1, basis: 0 }, ...dock]));
 		} else {
 			this.tui.addChild(document);
-			const composer = new VStack(dock);
-			this.tui.addChild({
-				render(width) {
-					const rows = composer.render(width);
-					dockHeight = rows.length;
-					return rows;
-				},
-				invalidate: () => composer.invalidate(),
-			});
+			this.tui.addChild(new VStack(dock));
 		}
 	}
 
@@ -809,8 +817,12 @@ export class InteractiveApp {
 		if (this.tui instanceof TuiAltScreen) {
 			this.tui.resetTextSelection();
 			this.tui.scrollToBottom();
+			this.tui.requestRender(force);
+		} else if (force) {
+			this.tui.requestRender(true);
+		} else {
+			this.tui.requestInitialHistoryReplay();
 		}
-		this.tui.requestRender(force);
 		this.refreshFooter();
 		this.changed();
 	}
@@ -835,6 +847,7 @@ export class InteractiveApp {
 		this.status.setTheme(theme);
 		this.extension.ui.setEditorComponent(this.extension.ui.getEditorComponent());
 		this.refreshStatuses();
+		if (this.tui instanceof TuiMainScreen && this.acceptingInput) this.tui.requestRender(true);
 	}
 
 	private watchBranch(): void {
@@ -1209,6 +1222,12 @@ export class InteractiveApp {
 
 	private async startupGate(): Promise<void> {
 		const { initializeRuntime, initialMessage, initialImages, messages = [] } = this.options;
+		const env = this.options.env ?? process.env;
+		if (
+			this.tui instanceof TuiMainScreen &&
+			this.runtime.settingsManager.getTerminalResizeReflowMaxRows() === undefined
+		)
+			this.windowsVsCode = await detectWindowsVsCode(env, this.lifetime.signal);
 		await this.loadThemes();
 		if (initializeRuntime) await this.runtime.initialize();
 		if (this.options.projectTrust?.skippedAtStartup)
@@ -1354,7 +1373,12 @@ export class InteractiveApp {
 			try {
 				if (this.terminalSession.started) {
 					try {
-						this.tui.renderNow();
+						if (this.tui instanceof TuiMainScreen) {
+							await this.tui.terminal.drainOutput?.();
+							this.tui.renderFinalFrame();
+						} else {
+							this.tui.renderNow();
+						}
 					} catch (error) {
 						fatal(error);
 						exitCode = 1;

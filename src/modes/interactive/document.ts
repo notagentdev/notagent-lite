@@ -7,10 +7,10 @@ export class ChatDocument implements IncrementalComponent {
 	private readonly transcript: Transcript;
 	private readonly beforeFrame: () => void;
 	private readonly firstVisibleRow: () => number;
-	private readonly fullscreen: boolean;
+	private readonly scrollbackBudget?: () => number;
+	private replayPending = false;
 	private rows: string[] = [];
 	private headerHeight = 0;
-	private transcriptHeight = 0;
 	private width?: number;
 	private previousHeader: readonly string[] = [];
 	rowsCopied = 0;
@@ -20,22 +20,30 @@ export class ChatDocument implements IncrementalComponent {
 		transcript: Transcript,
 		beforeFrame: () => void,
 		firstVisibleRow: () => number,
-		fullscreen: boolean,
+		scrollbackBudget?: () => number,
 	) {
 		if (!isIncrementalComponent(transcript)) throw new Error("The transcript must support incremental rendering");
 		this.header = header;
 		this.transcript = transcript;
 		this.beforeFrame = beforeFrame;
 		this.firstVisibleRow = firstVisibleRow;
-		this.fullscreen = fullscreen;
+		this.scrollbackBudget = scrollbackBudget;
 	}
 
-	get rowCount(): number {
-		return this.headerHeight + this.transcriptHeight;
+	prepareReplay(): void {
+		this.replayPending = true;
+	}
+
+	scrollbackChanges(): readonly { id: string; start: number; end: number }[] {
+		return this.transcript.scrollbackChanges.map(({ id, start, end }) => ({
+			id,
+			start: this.headerHeight + start,
+			end: this.headerHeight + end,
+		}));
 	}
 
 	render(width: number): readonly string[] {
-		if (!this.fullscreen) {
+		if (this.scrollbackBudget) {
 			this.width = undefined;
 			return this.renderIncremental(width).tail;
 		}
@@ -49,6 +57,10 @@ export class ChatDocument implements IncrementalComponent {
 
 	renderIncremental(width: number): { settledRows: number; tail: readonly string[] } {
 		this.beforeFrame();
+		if (this.replayPending && this.scrollbackBudget) {
+			this.replayPending = false;
+			this.transcript.replayRecent(width, this.scrollbackBudget());
+		}
 		const header = this.header.render(width);
 		const headerMatches =
 			width === this.width &&
@@ -60,11 +72,9 @@ export class ChatDocument implements IncrementalComponent {
 		this.width = width;
 		if (!headerMatches) {
 			const tail = [...header, ...this.transcript.render(width)];
-			this.transcriptHeight = tail.length - header.length;
 			return { settledRows: 0, tail };
 		}
 		const frame = this.transcript.renderIncremental(width);
-		this.transcriptHeight = frame.settledRows + frame.tail.length;
 		return { settledRows: header.length + frame.settledRows, tail: frame.tail };
 	}
 

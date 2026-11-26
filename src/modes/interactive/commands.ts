@@ -328,7 +328,7 @@ export function createCommands(host: CommandHost) {
 							kind: "enum",
 							id: "tui",
 							label: "Terminal mode on next launch",
-							value: manager.getSettings().tuiMode ?? "regular",
+							value: manager.getTuiMode(),
 							values: ["regular", "fullscreen"],
 						},
 					],
