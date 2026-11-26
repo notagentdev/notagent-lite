@@ -57,6 +57,7 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 	const windows = (options.platform ?? process.platform) === "win32";
 	const closed = Promise.withResolvers<void>();
 	const force = Promise.withResolvers<void>();
+	const drainShutdown = new AbortController();
 	const ui = createRpcUI(send);
 	const dispatch = createCommandHandler(runtime);
 	const queries: Work[] = [];
@@ -70,6 +71,7 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 	let responseTail = Promise.resolve();
 	let ready = false;
 	let stopping = false;
+	let flushingOutput = false;
 	let shutdownRequested = false;
 	let interrupted = false;
 	let signalsReceived = 0;
@@ -144,7 +146,6 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 			queries.length ||
 			mutationActive ||
 			queryCount ||
-			blockedResponses ||
 			runs.size ||
 			abortReplies.length
 		) {
@@ -159,6 +160,11 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 		checkFinished();
 	}
 
+	function forceShutdown(): void {
+		drainShutdown.abort(new Error("RPC shutdown interrupted the output drain"));
+		force.resolve();
+	}
+
 	function armTimeout(ms: number): void {
 		clearTimeout(timer);
 		timer = setTimeout(() => {
@@ -166,7 +172,7 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 				report(new Error("Timed out waiting for RPC work to finish"));
 				interrupt(1);
 			} else {
-				force.resolve();
+				forceShutdown();
 			}
 		}, ms);
 	}
@@ -182,7 +188,7 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 
 	function interrupt(code: number): void {
 		if (interrupted) {
-			if (code >= 128 && exitCode >= 128) force.resolve();
+			if (code >= 128 && exitCode >= 128) forceShutdown();
 			else if (code >= 128) exitCode = code;
 			return;
 		}
@@ -371,9 +377,9 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 		(...[, code]) => {
 			signalsReceived++;
 			// An isolated Windows worker treats an explicit interrupt during EOF drain as shutdown.
-			if (!(windows && options.ipcOnly) && stopping && !interrupted && signalsReceived === 1) return;
+			if (!(windows && options.ipcOnly) && stopping && !flushingOutput && !interrupted && signalsReceived === 1) return;
 			interrupt(code);
-			if (signalsReceived >= 2) force.resolve();
+			if (signalsReceived >= 2) forceShutdown();
 		},
 		options.platform,
 		options.ipcOnly,
@@ -436,11 +442,14 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 		detachInput?.();
 		ui.close();
 		unsubscribe();
-		writing = false;
-		clearTimeout(timer);
+		flushingOutput = true;
+		// EOF bounds command completion and disposal. The reader controls the pace of the remaining output.
+		if (!interrupted) clearTimeout(timer);
 		try {
-			if (channel) await channel.close();
-			else await output.drain();
+			await Promise.race([responseTail, force.promise]);
+			writing = false;
+			if (channel) await channel.close(drainShutdown.signal);
+			else await output.drain(drainShutdown.signal);
 		} catch (error) {
 			if (!failed) report(error);
 			exitCode ||= 1;

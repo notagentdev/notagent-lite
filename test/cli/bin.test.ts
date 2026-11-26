@@ -1,8 +1,11 @@
 import { execFile, spawn } from "node:child_process";
-import { once } from "node:events";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { on, once } from "node:events";
+import { mkdir, open, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import type { Readable } from "node:stream";
+import { text as readText } from "node:stream/consumers";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
@@ -12,6 +15,220 @@ import { posixOnly } from "../platform.ts";
 import { fixture } from "./fixture.ts";
 
 const exec = promisify(execFile);
+
+async function longReplyFixture(text: string) {
+	const { cwd, agentDir } = await fixture();
+	const path = join(cwd, "long-reply.ts");
+	await writeFile(
+		path,
+		`import { fauxAssistantMessage, fauxProvider } from ${JSON.stringify(import.meta.resolve("@earendil-works/pi-ai"))};
+		export default function(pi) {
+			const faux = fauxProvider({
+				provider: "pipe-test", models: [{ id: "test" }], tokenSize: { min: 1024, max: 1024 }
+			});
+			faux.setResponses([() => {
+				console.error("reply ready");
+				return fauxAssistantMessage(${JSON.stringify(text)});
+			}]);
+			pi.registerProvider(faux.provider);
+		}`,
+	);
+	const cli = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
+	const args = [
+		cli,
+		"--offline",
+		"--no-session",
+		"--no-extensions",
+		"-e",
+		path,
+		"--provider",
+		"pipe-test",
+		"--model",
+		"test",
+	];
+	const options = { cwd, env: { ...process.env, NOTAGENT_LITE_AGENT_DIR: agentDir } };
+	return { args, options };
+}
+
+async function readSlowly(stream: Readable): Promise<string> {
+	const chunks: Buffer[] = [];
+	const readable = on(stream, "readable", { close: ["end", "close"] });
+	while (!(await readable.next()).done) {
+		while (true) {
+			const chunk: Buffer | null = stream.read(4096);
+			if (chunk === null) break;
+			chunks.push(chunk);
+			await delay(20);
+		}
+	}
+	return Buffer.concat(chunks).toString("utf8");
+}
+
+const mebibyteReply = "0123456789abcdef".repeat(65_536);
+
+posixOnly("requires a POSIX FIFO").test(
+	"delivers the full print reply to a FIFO reader that starts late",
+	async () => {
+		const { args, options } = await longReplyFixture(mebibyteReply);
+		const path = join(options.cwd, "output.fifo");
+		await exec("mkfifo", [path]);
+		const [reader, writer] = await Promise.all([open(path, "r"), open(path, "w")]);
+		const child = spawn(process.execPath, [...args, "--print", "go"], {
+			...options,
+			stdio: ["ignore", writer.fd, "pipe"],
+		});
+		const closed = once(child, "close");
+		const diagnostics = child.stderr && createInterface({ input: child.stderr });
+		try {
+			await writer.close();
+			if (!diagnostics) throw new Error("The test requires redirected stderr");
+			expect(await once(diagnostics, "line")).toEqual(["reply ready"]);
+			await delay(1_000);
+			expect(await readText(reader.createReadStream({ autoClose: false }))).toBe(`${mebibyteReply}\n`);
+			expect(await closed).toEqual([0, null]);
+		} finally {
+			child.kill();
+			await reader.close();
+		}
+	},
+	10_000,
+);
+
+it("delivers the full print reply when the reader starts after the former drain deadline", async () => {
+	const { args, options } = await longReplyFixture(mebibyteReply);
+	const child = spawn(process.execPath, [...args, "--print", "go"], options);
+	const closed = once(child, "close");
+	const diagnostics = createInterface({ input: child.stderr });
+	child.stdin.end();
+	try {
+		expect(await once(diagnostics, "line")).toEqual(["reply ready"]);
+		await delay(2_500);
+		expect(await readText(child.stdout)).toBe(`${mebibyteReply}\n`);
+		expect(await closed).toEqual([0, null]);
+	} finally {
+		child.stdout.destroy();
+		child.kill();
+	}
+}, 10_000);
+
+it.each(["json", "rpc"])(
+	"delivers every %s prompt event to a slow reader",
+	async (mode) => {
+		const reply = "0123456789abcdef".repeat(4_096);
+		const { args, options } = await longReplyFixture(reply);
+		const child = spawn(process.execPath, [...args, "--mode", mode, ...(mode === "json" ? ["go"] : [])], options);
+		const closed = once(child, "close");
+		const diagnostics = readText(child.stderr);
+		child.stdin.end(mode === "rpc" ? '{"type":"prompt","id":"run","message":"go"}\n' : undefined);
+		try {
+			const raw = await readSlowly(child.stdout);
+			expect(await closed, await diagnostics).toEqual([0, null]);
+			expect(raw.endsWith("\n")).toBe(true);
+			const records = raw
+				.trimEnd()
+				.split("\n")
+				.map((line) => JSON.parse(line));
+			const expected = mode === "rpc" ? "response" : "session";
+			expect(records.map((record) => record.assistantMessageEvent?.type ?? record.type).sort()).toEqual(
+				[
+					expected,
+					"agent_start",
+					"turn_start",
+					"message_start",
+					"message_end",
+					"message_start",
+					"message_end",
+					"message_start",
+					"message_end",
+					"text_start",
+					...Array.from({ length: 16 }, () => "text_delta"),
+					"text_end",
+					"turn_end",
+					"agent_end",
+					"agent_settled",
+				].sort(),
+			);
+			if (mode === "rpc") {
+				expect(records.find((record) => record.type === "response")).toMatchObject({
+					id: "run",
+					command: "prompt",
+					success: true,
+					data: { disposition: "started" },
+				});
+			}
+			const deltas = records.filter((record) => record.assistantMessageEvent?.type === "text_delta");
+			expect(deltas.map((record) => record.assistantMessageEvent.delta).join("")).toBe(reply);
+			expect(
+				records.find((record) => record.type === "message_end" && record.message.role === "assistant"),
+			).toMatchObject({
+				message: { content: [{ type: "text", text: reply }] },
+			});
+			expect(records.at(-1)).toMatchObject({ type: "agent_settled", aborted: false });
+		} finally {
+			child.stdout.destroy();
+			child.kill();
+		}
+	},
+	10_000,
+);
+
+it("returns exit 1 promptly when a reader closes partway through print output", async () => {
+	const { args, options } = await longReplyFixture(mebibyteReply);
+	const child = spawn(process.execPath, [...args, "--print", "go"], options);
+	const closed = once(child, "close");
+	const diagnostics = readText(child.stderr);
+	child.stdin.end();
+	try {
+		await once(child.stdout, "readable");
+		const start = performance.now();
+		child.stdout.destroy();
+		expect(await closed).toEqual([1, null]);
+		expect(performance.now() - start).toBeLessThan(2_000);
+		expect(await diagnostics).toMatch(/Could not write stdout:.*(?:EPIPE|ECONNRESET)/);
+	} finally {
+		child.stdout.destroy();
+		child.kill();
+	}
+});
+
+posixOnly("requires delivery of POSIX signals while the binary is backpressured").test.each([
+	["SIGINT", 130],
+	["SIGTERM", 143],
+] as const)("returns the %s exit status when the stdout reader is stalled", async (signal, code) => {
+	const { args, options } = await longReplyFixture(mebibyteReply);
+	const child = spawn(process.execPath, [...args, "--print", "go"], options);
+	const exited = once(child, "exit");
+	child.stderr.resume();
+	child.stdin.end();
+	try {
+		await once(child.stdout, "readable");
+		const start = performance.now();
+		child.kill(signal);
+		expect(await exited).toEqual([code, null]);
+		expect(performance.now() - start).toBeLessThan(3_000);
+	} finally {
+		child.stdout.destroy();
+		child.kill();
+	}
+});
+
+it("writes the full print reply to a regular file", async () => {
+	const { args, options } = await longReplyFixture(mebibyteReply);
+	const path = join(options.cwd, "stdout.txt");
+	const destination = await open(path, "w");
+	try {
+		const child = spawn(process.execPath, [...args, "--print", "go"], {
+			...options,
+			stdio: ["ignore", destination.fd, "pipe"],
+		});
+		const closed = once(child, "close");
+		child.stderr?.resume();
+		expect(await closed).toEqual([0, null]);
+		expect(await readFile(path, "utf8")).toBe(`${mebibyteReply}\n`);
+	} finally {
+		await destination.close();
+	}
+});
 
 it("prints the version without settings and discovers extension flags for help", async () => {
 	const { cwd, agentDir } = await fixture();

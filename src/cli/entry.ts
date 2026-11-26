@@ -1,9 +1,15 @@
 import { spawn } from "node:child_process";
-import { createWriteStream } from "node:fs";
+import { createWriteStream, fstatSync } from "node:fs";
+import { Socket } from "node:net";
 import type { Writable } from "node:stream";
 import { isatty, WriteStream } from "node:tty";
 import { fileURLToPath } from "node:url";
-import { bindShutdownSignals, requestChildShutdown, signalExitCode } from "../process/index.ts";
+import {
+	bindShutdownSignals,
+	requestChildShutdown,
+	signalExitCode,
+	WINDOWS_SHUTDOWN_GRACE_MS,
+} from "../process/index.ts";
 import { parseArgs } from "./args.ts";
 import { main, resolveMode } from "./main.ts";
 import { isSubcommand } from "./subcommands.ts";
@@ -23,7 +29,10 @@ export function openModeOutput(
 		openConsole?: (fd: number) => Writable;
 	} = {},
 ): Writable {
-	return platform === "win32" && isConsole(fd) ? openConsole(fd) : createWriteStream("", { fd, autoClose: false });
+	if (platform === "win32" && isConsole(fd)) return openConsole(fd);
+	const stat = fstatSync(fd);
+	if (stat.isFIFO() || stat.isSocket()) return new Socket({ fd, readable: false, writable: true });
+	return createWriteStream("", { fd, autoClose: false });
 }
 
 async function isolateStdout(entryUrl: string, argv: readonly string[]): Promise<number> {
@@ -80,7 +89,25 @@ export async function runEntry(entryUrl: string, argv: readonly string[]): Promi
 	if (process.env[workerMarker] === "1") {
 		delete process.env[workerMarker];
 		const stdout = openModeOutput(outputDescriptor);
-		const code = await main(argv, { stdout, ipcOnly: process.platform === "win32" && process.connected });
+		const windows = process.platform === "win32";
+		const ipcOnly = windows && process.connected;
+		let deadline: NodeJS.Timeout | undefined;
+		// main owns graceful shutdown. Bound the worker even if a pending output write never completes.
+		const closeSignals = bindShutdownSignals(
+			process,
+			(...[, code]) => {
+				deadline ??= setTimeout(() => process.exit(code), windows ? WINDOWS_SHUTDOWN_GRACE_MS : 2_000);
+			},
+			process.platform,
+			ipcOnly,
+		);
+		let code: number;
+		try {
+			code = await main(argv, { stdout, ipcOnly });
+		} finally {
+			clearTimeout(deadline);
+			closeSignals();
+		}
 		process.exit(code);
 	}
 	if (isSubcommand(argv)) return isolateStdout(entryUrl, argv);

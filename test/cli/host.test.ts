@@ -1,8 +1,11 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { EventEmitter, once } from "node:events";
+import { openSync, WriteStream } from "node:fs";
 import { mkdir, open, readFile, writeFile } from "node:fs/promises";
+import { Socket } from "node:net";
 import { join, win32 } from "node:path";
 import { Readable } from "node:stream";
+import { promisify } from "node:util";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { expect, it, vi } from "vitest";
 import { openModeOutput } from "../../src/cli/entry.ts";
@@ -18,6 +21,7 @@ import {
 } from "../../src/process/index.ts";
 import { SessionManager } from "../../src/session/index.ts";
 import { DARK_THEME } from "../../src/ui/index.ts";
+import { posixOnly } from "../platform.ts";
 import { capture, fixture, piped } from "./fixture.ts";
 
 it("quotes resume paths literally for PowerShell and POSIX shells", () => {
@@ -146,6 +150,7 @@ it("uses console output for the Windows worker's terminal and preserves UTF-8 by
 	const frame = '{"text":"ä€✓😀"}\n';
 	try {
 		const stream = openModeOutput(redirected.fd, options);
+		expect(stream).toBeInstanceOf(WriteStream);
 		await new Promise<void>((resolve, reject) => {
 			stream.write(frame, "utf8", (error) => (error ? reject(error) : resolve()));
 		});
@@ -155,6 +160,24 @@ it("uses console output for the Windows worker's terminal and preserves UTF-8 by
 	}
 	expect(await readFile(path)).toEqual(Buffer.from(frame, "utf8"));
 });
+
+posixOnly("requires the POSIX mkfifo command").test(
+	"uses a write-only socket stream for a FIFO descriptor",
+	async () => {
+		const { cwd } = await fixture();
+		const path = join(cwd, "output.fifo");
+		await promisify(execFile)("mkfifo", [path]);
+		const output = openModeOutput(openSync(path, "r+"));
+		try {
+			expect(output).toBeInstanceOf(Socket);
+			expect(output).toMatchObject({ readable: false, writable: true });
+		} finally {
+			const closed = once(output, "close");
+			output.destroy();
+			await closed;
+		}
+	},
+);
 
 it("answers without probing a blocked Windows shell when no tools or hooks need one", async () => {
 	const { baseArgs, run } = await fixture([fauxAssistantMessage("hello")]);

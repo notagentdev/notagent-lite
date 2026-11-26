@@ -674,13 +674,15 @@ it("rejects invalid UTF-8 inside a JSON string and accepts the next frame", asyn
 	expect(await fixture.request({ type: "get_state" })).toMatchObject({ success: true, data: { messageCount: 0 } });
 });
 
-it("drains one large response before admitting another valid response under backpressure", async () => {
+it("delivers queued large responses even when their backpressure outlasts the orderly EOF deadline", async () => {
 	const fixture = await rpcFixture([], {
-		delayOutput: 30,
+		delayOutput: 450,
+		rpc: { orderlyTimeoutMs: 200 },
 		async seed(session) {
 			await session.appendMessage({ role: "user", content: "a".repeat(9 * 1024 * 1024), timestamp: 1 });
 		},
 	});
+	await fixture.request({ type: "get_state", id: "ready" });
 	fixture.send({ type: "get_messages", id: "first-large" });
 	fixture.send({ type: "get_entries", id: "second-large" });
 	fixture.input.end();
@@ -688,6 +690,7 @@ it("drains one large response before admitting another valid response under back
 	expect(
 		fixture.records.filter((record) => record.type === "response").map(({ id, success }) => [id, success]),
 	).toEqual([
+		["ready", true],
 		["first-large", true],
 		["second-large", true],
 	]);

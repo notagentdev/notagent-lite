@@ -1,5 +1,6 @@
 import { Writable } from "node:stream";
-import { expect, it } from "vitest";
+import { setTimeout as delay } from "node:timers/promises";
+import { expect, it, vi } from "vitest";
 import { createOutputChannel } from "../../src/modes/output.ts";
 import { capture } from "../cli/fixture.ts";
 
@@ -27,7 +28,31 @@ it("reserves stdout, keeps frames ordered, and resolves each write only after fl
 	expect(stdout.stream.write).toBe(originalInjected);
 });
 
-it("bounds a stalled drain and restores normal stdout writes", async () => {
+it("waits for a live reader beyond the former drain deadline and keeps the pending byte budget", async () => {
+	const written = Promise.withResolvers<() => void>();
+	const slow = new Writable({
+		write(...[, , callback]) {
+			written.resolve(callback);
+		},
+	});
+	vi.useFakeTimers();
+	const output = createOutputChannel(slow, capture().stream, { maxPendingBytes: 10 });
+	try {
+		const frame = output.write("frame");
+		const drained = output.drain();
+		const release = await written.promise;
+		await vi.advanceTimersByTimeAsync(2_100);
+		expect(output.availableBytes?.()).toBe(5);
+		release();
+		await Promise.all([frame, drained]);
+		expect(output.availableBytes?.()).toBe(10);
+	} finally {
+		await output.close();
+		vi.useRealTimers();
+	}
+});
+
+it("bounds a stalled shutdown drain and restores normal stdout writes", async () => {
 	const stderr = capture();
 	const stalled = new Writable({
 		write() {
@@ -35,12 +60,30 @@ it("bounds a stalled drain and restores normal stdout writes", async () => {
 		},
 	});
 	const original = stalled.write;
-	const output = createOutputChannel(stalled, stderr.stream, { drainTimeoutMs: 10 });
-	const frame = expect(output.write("frame")).rejects.toThrow("Timed out draining output");
-	await expect(output.close()).rejects.toThrow("Timed out draining output");
-	await frame;
+	const output = createOutputChannel(stalled, stderr.stream);
+	const shutdown = new AbortController();
+	const frame = output.write("frame");
+	const closed = output.close(shutdown.signal);
+	const pending = Promise.all([
+		expect(frame).rejects.toThrow("Timed out draining output"),
+		expect(closed).rejects.toThrow("Timed out draining output"),
+	]);
+	await delay(10);
+	shutdown.abort(new Error("Timed out draining output"));
+	await pending;
 	expect(stalled.write).toBe(original);
 	stalled.destroy();
+});
+
+it("reports the stdout error code when the stream supplies no usable message", async () => {
+	const broken = new Writable({
+		write(...[, , callback]) {
+			callback(Object.assign(new Error(" "), { code: "EPIPE" }));
+		},
+	});
+	const output = createOutputChannel(broken, capture().stream);
+	await expect(output.write("frame")).rejects.toThrow("Could not write stdout: EPIPE");
+	await expect(output.close()).rejects.toThrow("Could not write stdout: EPIPE");
 });
 
 it("rejects excessive queued bytes and notifies the caller once", async () => {
