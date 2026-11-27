@@ -125,7 +125,7 @@ Defined in `interactive_mode.rs:1615-1628` (regular) and `1571-1582` (fullscreen
 | 5 | widgets above editor | empty | extension widgets |
 | 6 | **editor** | 3 rows: border, prompt row, border | section 6 |
 | 7 | widgets below editor | empty | |
-| 8 | **footer** | 1 row (stats + model) | plus an optional location row and an optional goal row (section 7) |
+| 8 | **footer** | 1 row (stats + model) | plus an optional location row with the session name and the goal (section 7) |
 | 9 | subagent panel | empty | notagent feature |
 
 There are **no separators** between regions other than what each region renders itself. The
@@ -1043,20 +1043,19 @@ With a draft (pinned by `input_text_keeps_its_marker_and_spacing_when_padding_ch
 ### 7.1 Rows
 
 1. **Stats row** (always).
-2. **Location and session name row** (shown when either side has text). The left side shows
-   `cwd` (home → `~`) and ` (branch)` when `showWorkspaceInFooter` is on (default **off**).
-   The right side shows the session name in `success`, with the first-prompt fallback visible
-   while automatic naming runs. It shares the stats row's right edge and gap. The name keeps its
-   room: a location that does not fit beside it is truncated with `fg(dim,"...")`, and only a name
-   wider than the row is truncated itself.
-   The notagent-lite owner chose this layout. The source product joins both values on the left
-   with ` • `.
-3. **Goal row** (shown while the session has a goal): the goal indicator of the `goal` extension
-   (section [Session goals](#session-goals)) in `accent`, right-aligned. It shares the right edge and
-   gap of the rows above, so the right column reads model, session name, goal from the top. A goal
-   text wider than the row is cut without an ellipsis. The notagent-lite owner chose this layout. The
-   source product draws `fg(dim,"[goal ")` + `fg(c, "● <status> · <turns> · <tokens>")` + `fg(dim,"]")`
-   on the left.
+2. **Location row** (shown when either side has text). The left side shows `cwd` (home → `~`) and
+   ` (branch)` when `showWorkspaceInFooter` is on (default **off**). The right side, under the model,
+   shows the session name in `success`, with the first-prompt fallback visible while automatic naming
+   runs, and the goal indicator of the `goal` extension in `accent`
+   (section [Session goals](#session-goals)). When both exist they are joined as
+   `name` + `fg(dim," • ")` + `goal`, so the goal ends the row. The right side shares the stats row's
+   right edge and gap and keeps its room: a location that does not fit beside it is truncated with
+   `fg(dim,"...")`. The goal keeps its room before the name: a name that does not fit beside the goal
+   is truncated with `fg(dim,"...")` and left out when there is no room for more than the ellipsis. A
+   right side wider than the row is cut without an ellipsis.
+   The notagent-lite owner chose this layout. The source product joins location and name on the left
+   with ` • ` and draws a third row `fg(dim,"[goal ")` + `fg(c, "● <status> · <turns> · <tokens>")` +
+   `fg(dim,"]")`.
 
 Each row starts with 2 spaces; content width `W - 4` (padding `min(2, floor(W/2))` on each side);
 rows are **not** padded on the right, so the stats row ends at column `W - 3` (two columns free on
@@ -1540,8 +1539,8 @@ differ. Decisions taken for this specification:
 
 ## Session goals
 
-The `goal` extension’s status is the footer’s goal row (section 7.1): right-aligned under the model
-and the session name. It is not repeated among the extension status rows on the left. The row
+The `goal` extension’s status ends the footer’s location row (section 7.1), under the model and
+after the session name. It is not repeated among the extension status rows on the left. It
 shows `Pursuing goal (…)`, `Goal paused (/goal resume)`, `Goal stalled (/goal resume)`,
 `Goal unmet (… tokens)`, `Goal abandoned`, or
 `Goal achieved (…)`. A running goal without a token budget displays elapsed active run time.

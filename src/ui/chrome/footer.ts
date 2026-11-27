@@ -49,9 +49,9 @@ const PADDING = 2;
 const MIN_GAP = 2;
 
 /**
- * The footer: the stats row (tokens, cache, cost, context fill on the left, model and thinking level right-aligned),
- * when there is one the location row, and when a goal exists the goal row. The right column reads from the top:
- * model, session name, goal. Rows start with two spaces and keep two columns free on the right.
+ * The footer: the stats row (tokens, cache, cost, context fill on the left, model and thinking level right-aligned)
+ * and, when there is one, the location row with the session name and the goal under the model. Rows start with two
+ * spaces and keep two columns free on the right.
  */
 export class Footer implements Component {
 	private theme: Theme;
@@ -77,23 +77,38 @@ export class Footer implements Component {
 		const rows = [indent + this.statsRow(contentWidth)];
 		const location = this.locationText();
 		const name = sanitizeLine(this.state.sessionName ?? "");
-		if (location || name) rows.push(indent + this.nameRow(location, name, contentWidth));
 		const goal = sanitizeLine(this.state.goal ?? "");
-		if (goal) rows.push(indent + this.composeRow("", () => this.theme.fg("accent", goal), contentWidth));
+		if (location || name || goal) rows.push(indent + this.nameRow(location, name, goal, contentWidth));
 		return rows;
 	}
 
-	/** The location on the left and the session name on the right, under the model. The name keeps its room; a long path is cut. */
-	private nameRow(location: string, name: string, contentWidth: number): string {
+	/**
+	 * The location on the left; the session name and the goal on the right, under the model. The right side keeps
+	 * its room; a long path is cut.
+	 */
+	private nameRow(location: string, name: string, goal: string, contentWidth: number): string {
 		const { theme } = this;
-		if (name === "") return this.composeRow(location, () => "", contentWidth);
+		const right = this.nameAndGoal(name, goal, Math.max(0, contentWidth - MIN_GAP));
+		if (right === "") return this.composeRow(location, () => "", contentWidth);
 		const ellipsis = theme.fg("dim", "...");
-		const right = truncateToWidth(theme.fg("success", name), Math.max(0, contentWidth - MIN_GAP), ellipsis);
 		const room = Math.max(0, contentWidth - MIN_GAP - visibleWidth(right));
 		// A location without room for more than its ellipsis is dropped.
 		const fits = visibleWidth(location) <= room;
 		const left = fits ? location : room > visibleWidth(ellipsis) ? truncateToWidth(location, room, ellipsis) : "";
 		return this.composeRow(left, () => right, contentWidth);
+	}
+
+	/** `name • goal`. The goal keeps its room: a name that does not fit beside it is cut, or left out without room for it. */
+	private nameAndGoal(name: string, goal: string, width: number): string {
+		const { theme } = this;
+		const ellipsis = theme.fg("dim", "...");
+		const goalText = goal === "" ? "" : theme.fg("accent", goal);
+		if (name === "") return goalText;
+		if (goal === "") return truncateToWidth(theme.fg("success", name), width, ellipsis);
+		const separator = theme.fg("dim", " • ");
+		const nameRoom = width - visibleWidth(goalText) - visibleWidth(separator);
+		if (nameRoom <= visibleWidth(ellipsis)) return goalText;
+		return truncateToWidth(theme.fg("success", name), nameRoom, ellipsis) + separator + goalText;
 	}
 
 	invalidate(): void {

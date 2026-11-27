@@ -38,9 +38,13 @@ it("renders the goal footer, replacement dialog, and compact goal messages and t
 	const app = await start(runtime);
 	try {
 		app.terminal.enter("/goal Render the goal surface");
-		// The indicator is the footer's goal row: right-aligned under the model, not a status row on the left.
-		await app.see(/^ {20,}Pursuing goal \(\d+[smh]\)$/m);
+		// The indicator ends the footer's second row, under the model. It is no status row of its own.
+		await app.see(/ Pursuing goal \(\d+[smh]\)$/m);
 		expect(app.screen()).not.toMatch(/^ {2}Pursuing goal/m);
+		const footer = app.screen().split("\n").slice(-2);
+		expect(footer[1]).toMatch(/Pursuing goal \(\d+[smh]\)$/);
+		// The row above it is the stats row with the context fill.
+		expect(footer[0]).toMatch(/%\/|\?\//);
 		await app.see("Goal continued");
 		app.terminal.enter("/goal Pause and edit a goal");
 		await app.see("Replace goal?");
