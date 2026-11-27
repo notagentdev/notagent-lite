@@ -1051,7 +1051,12 @@ With a draft (pinned by `input_text_keeps_its_marker_and_spacing_when_padding_ch
    wider than the row is truncated itself.
    The notagent-lite owner chose this layout. The source product joins both values on the left
    with ` • `.
-3. **Goal row** (notagent goal mode; optional): `fg(dim,"[goal ")` + `fg(c, "● <status> · <turns> · <tokens>")` + `fg(dim,"]")`.
+3. **Goal row** (shown while the session has a goal): the goal indicator of the `goal` extension
+   (section [Session goals](#session-goals)) in `accent`, right-aligned. It shares the right edge and
+   gap of the rows above, so the right column reads model, session name, goal from the top. A goal
+   text wider than the row is cut without an ellipsis. The notagent-lite owner chose this layout. The
+   source product draws `fg(dim,"[goal ")` + `fg(c, "● <status> · <turns> · <tokens>")` + `fg(dim,"]")`
+   on the left.
 
 Each row starts with 2 spaces; content width `W - 4` (padding `min(2, floor(W/2))` on each side);
 rows are **not** padded on the right, so the stats row ends at column `W - 3` (two columns free on
@@ -1535,7 +1540,8 @@ differ. Decisions taken for this specification:
 
 ## Session goals
 
-The `goal` extension places one status line in the footer’s extension status region. The line
+The `goal` extension’s status is the footer’s goal row (section 7.1): right-aligned under the model
+and the session name. It is not repeated among the extension status rows on the left. The row
 shows `Pursuing goal (…)`, `Goal paused (/goal resume)`, `Goal stalled (/goal resume)`,
 `Goal unmet (… tokens)`, `Goal abandoned`, or
 `Goal achieved (…)`. A running goal without a token budget displays elapsed active run time.

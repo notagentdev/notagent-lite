@@ -2,6 +2,9 @@ import type { Goal, GoalStatus } from "./state.ts";
 
 export const GOAL_USAGE = "Usage: /goal [<objective>|clear|edit|pause|resume]";
 
+/** The key of the goal's extension status. The interactive footer shows this status in its goal row. */
+export const GOAL_STATUS_KEY = "goal";
+
 export const goalLabels: Record<GoalStatus, string> = {
 	active: "active",
 	paused: "paused",

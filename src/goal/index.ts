@@ -8,7 +8,7 @@ import {
 	type GoalEditor,
 	type GoalSelect,
 } from "./command.ts";
-import { goalIndicator } from "./display.ts";
+import { GOAL_STATUS_KEY, goalIndicator } from "./display.ts";
 import { removeObjectiveFile, restoreObjectiveFile } from "./files.ts";
 import { GOAL_MESSAGE_LABELS, goalMessage } from "./messages.ts";
 import {
@@ -23,6 +23,7 @@ import {
 } from "./state.ts";
 import { registerGoalTools } from "./tools.ts";
 
+export { GOAL_STATUS_KEY } from "./display.ts";
 export { GOAL_MESSAGE_LABELS, type GoalMessageKind } from "./messages.ts";
 export type { Goal, GoalStatus } from "./state.ts";
 export { GOAL_TOOLS } from "./tools.ts";
@@ -66,7 +67,7 @@ export function createGoalExtension(options: GoalExtensionOptions): ExtensionFac
 			const text = goal ? goalIndicator(goal) : undefined;
 			if (statusText === text) return;
 			statusText = text;
-			ui?.setStatus("goal", text);
+			ui?.setStatus(GOAL_STATUS_KEY, text);
 		};
 		const updateClock = () => {
 			const counting = running && entry?.goal.status === "active";

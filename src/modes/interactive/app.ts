@@ -17,6 +17,7 @@ import {
 import { getAgentDir, SettingsManager, type SettingsManagerContract, VERSION } from "../../config/index.ts";
 import type { RuntimeEvent, SessionRuntime } from "../../core/index.ts";
 import type { EditorFactory } from "../../extensions/index.ts";
+import { GOAL_STATUS_KEY } from "../../goal/index.ts";
 import { bindShutdownSignals, openBrowser } from "../../process/index.ts";
 import {
 	type AnimationDemand,
@@ -81,6 +82,8 @@ export class InteractiveApp {
 	private readonly startupNotices: Notices;
 	private readonly shells: ShellPreview;
 	private readonly statuses = new Container();
+	/** The goal's extension status, shown in the footer's goal row. */
+	private goalStatus?: string;
 	private readonly startup: StartupHeader;
 	private readonly pending: PendingMessages;
 	private readonly status: StatusRegion;
@@ -593,14 +596,19 @@ export class InteractiveApp {
 				? { cwd: this.session.getCwd(), homeDir: homedir(), branch: this.branch }
 				: undefined,
 			sessionName: this.sessionName,
+			goal: this.goalStatus,
 		};
 	}
 
+	/** The goal's status belongs to the footer's goal row; every other extension status gets a row of its own. */
 	private refreshStatuses(): void {
 		this.statuses.clear();
-		for (const value of this.extension.statuses.values()) {
+		this.goalStatus = this.extension.statuses.get(GOAL_STATUS_KEY);
+		for (const [key, value] of this.extension.statuses) {
+			if (key === GOAL_STATUS_KEY) continue;
 			this.statuses.addChild(new TruncatedText(this.theme.fg("dim", sanitizeLine(value)), 2, 0));
 		}
+		this.footer.setState(this.footerState());
 		this.changed();
 	}
 

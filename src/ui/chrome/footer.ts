@@ -41,14 +41,17 @@ export interface FooterState {
 	/** Working directory and branch, when `showWorkspaceInFooter` is on. */
 	readonly workspace?: { readonly cwd: string; readonly homeDir?: string; readonly branch?: string };
 	readonly sessionName?: string;
+	/** The goal indicator, for example `Pursuing goal (2m)`. */
+	readonly goal?: string;
 }
 
 const PADDING = 2;
 const MIN_GAP = 2;
 
 /**
- * The footer: the stats row (tokens, cache, cost, context fill on the left, model and thinking level right-aligned)
- * and, when there is one, the location row. Rows start with two spaces and keep two columns free on the right.
+ * The footer: the stats row (tokens, cache, cost, context fill on the left, model and thinking level right-aligned),
+ * when there is one the location row, and when a goal exists the goal row. The right column reads from the top:
+ * model, session name, goal. Rows start with two spaces and keep two columns free on the right.
  */
 export class Footer implements Component {
 	private theme: Theme;
@@ -75,6 +78,8 @@ export class Footer implements Component {
 		const location = this.locationText();
 		const name = sanitizeLine(this.state.sessionName ?? "");
 		if (location || name) rows.push(indent + this.nameRow(location, name, contentWidth));
+		const goal = sanitizeLine(this.state.goal ?? "");
+		if (goal) rows.push(indent + this.composeRow("", () => this.theme.fg("accent", goal), contentWidth));
 		return rows;
 	}
 

@@ -180,6 +180,34 @@ describe("footer", () => {
 		expect(name).toContain(theme.fg("success", "First second"));
 	});
 
+	it("shows the goal in the right column under the model and the session name", () => {
+		const [stats, name, goal] = frame(
+			new Footer(theme, {
+				...state,
+				workspace: { cwd: "/home/dev/demo", homeDir: "/home/dev", branch: "main" },
+				sessionName: "fix tests",
+				goal: "Pursuing goal (2m)",
+			}).render(80),
+		);
+		expect(name?.endsWith("fix tests")).toBe(true);
+		expect(goal).toBe(`${" ".repeat(60)}Pursuing goal (2m)`);
+		expect(goal?.length).toBe(stats?.length);
+	});
+
+	it("puts the goal directly under the model when there is no location and no session name", () => {
+		const rows = frame(new Footer(theme, { ...state, goal: "Goal paused (/goal resume)" }).render(80));
+		expect(rows).toHaveLength(2);
+		expect(rows[1]).toBe(`${" ".repeat(52)}Goal paused (/goal resume)`);
+		expect(new Footer(theme, state).render(80)).toHaveLength(1);
+	});
+
+	it("draws the goal in the accent colour, neutralizes terminal sequences and cuts it on a narrow terminal", () => {
+		const [, goal] = new Footer(theme, { ...state, goal: "\x1b]52;c;PAYLOAD\x07Pursuing goal\n(2m)" }).render(80);
+		expect(goal).not.toContain("PAYLOAD");
+		expect(goal).toContain(theme.fg("accent", "Pursuing goal (2m)"));
+		expectWithinWidth(frame(new Footer(theme, { ...state, goal: "Goal unmet (63.9K / 50K tokens)" }).render(20)), 20);
+	});
+
 	it("stays within every width", () => {
 		for (const width of WIDTHS)
 			expectWithinWidth(new Footer(theme, { ...state, sessionName: "x".repeat(300) }).render(width), width);
