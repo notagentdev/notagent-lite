@@ -2,8 +2,8 @@ import type { Model } from "@earendil-works/pi-ai";
 
 export const clinePassModels: readonly Model<"openai-completions">[] = [
 	{
-		id: "cline-pass/deepseek-v4.1-flash",
-		name: "DeepSeek V4.1 Flash",
+		id: "cline-pass/deepseek-v4.1-flash-1017",
+		name: "DeepSeek V4.1 Flash 1017",
 		api: "openai-completions",
 		provider: "cline-pass",
 		baseUrl: "https://api.cline.bot/api/v1",
@@ -15,16 +15,16 @@ export const clinePassModels: readonly Model<"openai-completions">[] = [
 			cacheRead: 0,
 			cacheWrite: 0,
 		},
-		contextWindow: 1048576,
+		contextWindow: 1000000,
 		maxTokens: 384000,
 		thinkingLevelMap: {
 			off: "none",
 			minimal: null,
-			low: "low",
+			low: null,
 			medium: null,
 			high: "high",
 			xhigh: null,
-			max: "max",
+			max: null,
 		},
 	},
 	{

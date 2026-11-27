@@ -13,12 +13,12 @@ const authContext = (env: Record<string, string> = {}) => ({
 const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 const catalog = [
 	[
-		"deepseek-v4.1-flash",
-		"DeepSeek V4.1 Flash",
-		1_048_576,
+		"deepseek-v4.1-flash-1017",
+		"DeepSeek V4.1 Flash 1017",
+		1_000_000,
 		384_000,
 		true,
-		["none", null, "low", null, "high", null, "max"],
+		["none", null, null, null, "high", null, null],
 	],
 	["qwen3.8-max", "Qwen3.8 Max", 1_000_000, 131_072, true, [null, "minimal", "low", "medium", "high", "xhigh", null]],
 	["kimi-k3", "Kimi K3", 1_048_576, 943_718, true, ["none", null, "low", null, "high", null, "max"]],
