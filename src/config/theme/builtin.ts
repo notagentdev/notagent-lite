@@ -1,6 +1,6 @@
 import type { UiThemeJson } from "./tokens.ts";
 
-/** The built-in dark theme: notagent's `dark.json`, value for value. */
+/** The built-in dark theme: notagent's `dark.json`, value for value, except the lavender accent. */
 export const DARK_THEME: UiThemeJson = {
 	name: "dark",
 	appearance: "dark",
@@ -16,7 +16,7 @@ export const DARK_THEME: UiThemeJson = {
 		gray: "#808080",
 		dimGray: "#666666",
 		darkGray: "#505050",
-		accent: "#22D3EE",
+		accent: "#B2B9F9",
 		selectedBg: "#3a3a4a",
 		userMsgBg: "#343541",
 		toolPendingBg: "#282832",

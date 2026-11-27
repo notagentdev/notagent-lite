@@ -19,7 +19,7 @@ import { darkTheme } from "./helpers.ts";
 
 const SPEC_VALUES: Record<"dark" | "light", Record<string, string>> = {
 	dark: {
-		accent: "#22d3ee",
+		accent: "#b2b9f9",
 		borderMuted: "#505050",
 		success: "#46a75b",
 		error: "#e66073",
@@ -87,7 +87,7 @@ describe("built-in themes", () => {
 describe("Theme output", () => {
 	it("emits truecolour foreground and background sequences and closes without re-opening", () => {
 		const theme = darkTheme();
-		expect(theme.fg("accent", "x")).toBe("\x1b[38;2;34;211;238mx\x1b[39m");
+		expect(theme.fg("accent", "x")).toBe("\x1b[38;2;178;185;249mx\x1b[39m");
 		expect(theme.bg("userMessageBg", "x")).toBe("\x1b[48;2;52;53;65mx\x1b[49m");
 		expect(theme.fg("muted", `a${theme.fg("error", "b")}c`)).toBe(
 			"\x1b[38;2;128;128;128ma\x1b[38;2;230;96;115mb\x1b[39mc\x1b[39m",
@@ -115,7 +115,7 @@ describe("Theme output", () => {
 
 	it("styles text with tokens, raw colours and attributes", () => {
 		const theme = darkTheme();
-		expect(theme.style("x", { fg: "accent", bold: true })).toBe("\x1b[38;2;34;211;238m\x1b[1mx\x1b[22m\x1b[39m");
+		expect(theme.style("x", { fg: "accent", bold: true })).toBe("\x1b[38;2;178;185;249m\x1b[1mx\x1b[22m\x1b[39m");
 		expect(theme.style("x", { bg: "toolDiffAddedBg" })).toBe("\x1b[48;2;34;58;43mx\x1b[49m");
 	});
 

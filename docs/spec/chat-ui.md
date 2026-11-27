@@ -1351,7 +1351,7 @@ Format: `colors` entry → resolved value (decimal RGB).
 
 | Key | dark | light |
 |---|---|---|
-| `accent` | `accent` → #22D3EE (34,211,238) | `accent` → #22D3EE (34,211,238) |
+| `accent` | `accent` → #B2B9F9 (178,185,249) | `accent` → #22D3EE (34,211,238) |
 | `border` | `blue` → #5f87ff (95,135,255) | `blue` → #547da7 (84,125,167) |
 | `borderAccent` | `cyan` → #00d7ff (0,215,255) | `teal` → #5a8080 (90,128,128) |
 | `borderMuted` | `darkGray` → #505050 (80,80,80) | `lightGray` → #b0b0b0 (176,176,176) |
@@ -1384,13 +1384,13 @@ Format: `colors` entry → resolved value (decimal RGB).
 | `mdHeading` | `text` → #d4d4d4 (212,212,212) | `yellow` → #9a7326 (154,115,38) |
 | `mdLink` | #81a2be (129,162,190) | `blue` → #547da7 (84,125,167) |
 | `mdLinkUrl` | `dimGray` → #666666 (102,102,102) | `dimGray` → #767676 (118,118,118) |
-| `mdCode` | `accent` → #22D3EE (34,211,238) | `teal` → #5a8080 (90,128,128) |
+| `mdCode` | `accent` → #B2B9F9 (178,185,249) | `teal` → #5a8080 (90,128,128) |
 | `mdCodeBlock` | `green` → #b5bd68 (181,189,104) | `green` → #588458 (88,132,88) |
 | `mdCodeBlockBorder` | `gray` → #808080 (128,128,128) | `mediumGray` → #6c6c6c (108,108,108) |
 | `mdQuote` | `gray` → #808080 (128,128,128) | `mediumGray` → #6c6c6c (108,108,108) |
 | `mdQuoteBorder` | `gray` → #808080 (128,128,128) | `mediumGray` → #6c6c6c (108,108,108) |
 | `mdHr` | `gray` → #808080 (128,128,128) | `mediumGray` → #6c6c6c (108,108,108) |
-| `mdListBullet` | `accent` → #22D3EE (34,211,238) | `green` → #588458 (88,132,88) |
+| `mdListBullet` | `accent` → #B2B9F9 (178,185,249) | `green` → #588458 (88,132,88) |
 | `toolDiffAdded` | `diffAdded` → #0fbc7a (15,188,122) | `diffAdded` → #22863a (34,134,58) |
 | `toolDiffRemoved` | `diffRemoved` → #cd3131 (205,49,49) | `diffRemoved` → #d73a49 (215,58,73) |
 | `toolDiffAddedBg` | #223a2b (34,58,43) | #dafbe1 (218,251,225) |
