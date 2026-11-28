@@ -591,7 +591,7 @@ export class InteractiveApp {
 			model,
 			thinkingLevel: this.runtime.thinkingLevel,
 			providerCount: this.providerCount,
-			backgroundShells: 0,
+			backgroundShells: this.runtime.backgroundShells,
 			workspace: this.options.workspaceInFooter
 				? { cwd: this.session.getCwd(), homeDir: homedir(), branch: this.branch }
 				: undefined,

@@ -26,6 +26,7 @@ export class CustomEditor extends Editor implements CustomEditorContract {
 	onEscape?: () => void;
 	onCtrlD?: () => void;
 	onPasteImage?: () => void;
+	onTaskDetach?: () => boolean;
 	/** Handler for extension-registered shortcuts. Returns true if handled. */
 	onExtensionShortcut?: (data: string) => boolean;
 	private readonly keybindings: KeybindingsManager;
@@ -88,6 +89,7 @@ export class CustomEditor extends Editor implements CustomEditorContract {
 			withRendererKeybindings(keys, () => super.handleInput(data));
 			return;
 		}
+		if (keys.matches(data, "app.tasks.detach") && this.onTaskDetach?.()) return;
 		for (const [action, handler] of this.actionHandlers) {
 			if (action !== "app.interrupt" && action !== "app.exit" && keys.matches(data, action)) {
 				handler();

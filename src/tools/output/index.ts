@@ -120,6 +120,19 @@ export class OutputAccumulator {
 		return this.spill(chunks, this.rawBytes);
 	}
 
+	/** Keep the entire log, even when the output would fit in the preview. */
+	saveFullOutput(): Promise<void> {
+		if (this.spool) return this.writes;
+		if (this.finished) throw new Error("Cannot save full output after finishing");
+		const chunks = this.raw;
+		this.raw = [];
+		return this.spill(chunks, this.rawBytes);
+	}
+
+	get totalOutputBytes(): number {
+		return this.rawBytes;
+	}
+
 	async finish(): Promise<void> {
 		if (this.finished) return;
 		this.finished = true;

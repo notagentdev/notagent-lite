@@ -19,15 +19,16 @@ function manager(platform: KeybindingPlatform = LINUX, config?: unknown): AppKey
 }
 
 describe("defaults", () => {
-	it("defines every application action with pi's defaults", () => {
+	it("defines the task shortcut alongside pi's default application bindings", () => {
 		const keys = manager();
 		expect(keys.getKeys("app.interrupt")).toEqual(["escape"]);
 		expect(keys.getKeys("app.tools.expand")).toEqual(["ctrl+o"]);
+		expect(keys.getKeys("app.tasks.detach")).toEqual(["ctrl+b"]);
 		expect(keys.getKeys("app.model.cycleBackward")).toEqual(["shift+ctrl+p"]);
 		expect(keys.getKeys("app.message.followUp")).toEqual(["alt+enter"]);
 		expect(keys.getKeys("app.session.new")).toEqual([]);
 		expect(keys.getKeys("tui.select.cancel")).toEqual(["escape", "ctrl+c"]);
-		expect(Object.keys(appKeybindingDefinitions(LINUX))).toHaveLength(43);
+		expect(Object.keys(appKeybindingDefinitions(LINUX))).toHaveLength(44);
 	});
 
 	it("uses the Windows defaults on Windows and under WSL", () => {

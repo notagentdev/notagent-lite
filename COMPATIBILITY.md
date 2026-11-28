@@ -322,6 +322,26 @@ The goal extension registers three model-only tools by default. They remain visi
 keep the tool declarations stable. Interactive and RPC modes support automatic continuation.
 [Goal specification](docs/spec/goal.md)
 
+## Background shell tasks
+
+- The built-in session shell tool defaults to a 600-second foreground deadline and caps it at
+  3,600 seconds. In interactive and RPC sessions, the command moves to the background at that
+  deadline. Print and JSON stop the command at the deadline and omit background parameters.
+- Interactive and RPC shell tools also accept `run_in_background`, `description` and
+  `disable_timeout`. They offer `task_list`, `task_output` and `task_stop`. A detached shell
+  call returns a task ID and a log path. Code mode receives those fields as structured output;
+  completed foreground calls retain their existing result shape.
+- Background completions use the existing custom-message and RPC event formats. Idle
+  completions can start a turn. Sessions retire their owned shell tasks at handover or shutdown
+  and replay only notices when restored. On POSIX, managed shell calls also clean up a surviving
+  process group after the root exits with both pipes closed.
+- The interactive footer counts running tasks. The `app.tasks.detach` binding defaults to
+  Ctrl+B and is active when foreground shell tools can be detached.
+- Standalone shell factories, extension-provided shell operations and user shell commands keep
+  their existing timeout contract. Extension-provided operations remain foreground-only.
+
+[Background shell task specification](docs/spec/background-tasks.md)
+
 ## MCP
 
 MCP accepts pi’s `mcpServers` format. Files are applied in ascending precedence from

@@ -22,6 +22,8 @@ export interface SpawnOwnedOptions {
 	drainMs?: number;
 	/** Leave descendants running by default, or terminate the owned tree before cutting off the pipes. */
 	afterDrain?: "abandon" | "terminate";
+	/** Join the root on termination, and on POSIX clean up the group after a normal pipe close. */
+	ownTreeUntilExit?: boolean;
 }
 
 export interface OwnedProcess {
@@ -70,6 +72,7 @@ export function spawnOwned(
 		const { pid, stdout, stderr } = child;
 		if (!stdout || !stderr) throw new Error("Could not open child output pipes");
 		const completion = Promise.withResolvers<ProcessOutcome>();
+		const rootExited = options.ownTreeUntilExit ? Promise.withResolvers<void>() : undefined;
 		let exit: ProcessExit | undefined;
 		let timeout: NodeJS.Timeout | undefined;
 		let drain: NodeJS.Timeout | undefined;
@@ -91,6 +94,21 @@ export function spawnOwned(
 			completion.resolve(outcome);
 		}
 
+		async function joinRoot() {
+			if (!rootExited || exit) return;
+			let deadline: NodeJS.Timeout | undefined;
+			try {
+				await Promise.race([
+					rootExited.promise,
+					new Promise<never>((...[, reject]) => {
+						deadline = setTimeout(() => reject(new Error("Shell process did not exit after termination")), 1000);
+					}),
+				]);
+			} finally {
+				clearTimeout(deadline);
+			}
+		}
+
 		function terminate(outcome: ProcessOutcome): Promise<void> {
 			if (termination) return termination;
 			if (settled) return Promise.resolve();
@@ -100,8 +118,9 @@ export function spawnOwned(
 				const windowsRootGone = host.platform === "win32" && exit !== undefined;
 				const cleanup: ProcessCleanup = windowsRootGone ? { descendantsMayBeRunning: true } : {};
 				try {
-					if (pid !== undefined && !windowsRootGone && (await terminateTree(pid, host)) === "unknown") {
-						cleanup.descendantsMayBeRunning = true;
+					if (pid !== undefined && !windowsRootGone) {
+						if ((await terminateTree(pid, host)) === "unknown") cleanup.descendantsMayBeRunning = true;
+						await joinRoot();
 					}
 				} catch (error) {
 					cleanup.terminationError = new Error(`Process tree termination failed (${outcome.kind}): ${String(error)}`, {
@@ -147,6 +166,7 @@ export function spawnOwned(
 		}
 
 		child.once("error", (error) => {
+			rootExited?.resolve();
 			if (!termination) finish({ kind: "spawn-error", error });
 			abandonPipes();
 		});
@@ -155,12 +175,20 @@ export function spawnOwned(
 		child.once("exit", (code, signal) => {
 			const status = exitStatus(code, signal);
 			exit = status;
+			rootExited?.resolve();
 			clearTimeout(timeout);
 			if (termination || settled) return;
 			drain = setTimeout(() => finishDrain(status), options.drainMs ?? 2000);
 		});
 		child.once("close", (code, signal) => {
-			if (!termination) finish({ ...(exit ?? exitStatus(code, signal)), drained: true });
+			rootExited?.resolve();
+			if (termination || settled) return;
+			const outcome = { ...(exit ?? exitStatus(code, signal)), drained: true };
+			if (options.ownTreeUntilExit && host.platform !== "win32" && exit) {
+				void terminate(outcome).catch(() => completion.promise);
+			} else {
+				finish(outcome);
+			}
 		});
 
 		if (options.stdin !== undefined && child.stdin) {

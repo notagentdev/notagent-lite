@@ -27,6 +27,7 @@ import {
 	type ResourceLoader,
 } from "../resources/index.ts";
 import { type CustomMessage, estimateTokens, type SessionManager } from "../session/index.ts";
+import { ShellTaskManager, TASK_NOTIFICATION_TYPE, taskNotification } from "../tools/index.ts";
 import type { CreateSessionRuntimeOptions, SessionDependencies } from "./create.ts";
 import type { RuntimeEvent, SessionEvents } from "./events.ts";
 import { foldHost } from "./fold-host.ts";
@@ -67,6 +68,8 @@ export class Generation {
 		model: PromiseWithResolvers<Model<string> | undefined>;
 	};
 	readonly toolWork = new ToolWork();
+	readonly shellTasks?: ShellTaskManager;
+	sendTaskNotice?: (message: ReturnType<typeof taskNotification>) => Promise<void>;
 	readonly events: SessionEvents;
 	private readonly inventory: ToolCatalog;
 	private toolsDirty = false;
@@ -148,11 +151,22 @@ export class Generation {
 		this.queue = new InputQueue((change) => {
 			if (this.acceptActions) this.events.emit({ type: "queue_changed", change });
 		});
+		if (options.mode === "tui" || options.mode === "rpc") {
+			this.shellTasks = new ShellTaskManager(
+				(result) => {
+					if (this.sendTaskNotice) this.detach(this.sendTaskNotice(taskNotification(result)));
+				},
+				() => {
+					if (this.acceptActions) this.events.emit({ type: "background_tasks_changed" });
+				},
+			);
+		}
 		this.inventory = new ToolCatalog(this.extensions, session.getCwd(), dependencies.shell, {
 			active: options.activeTools,
 			defaultTools: (defaults) => this.settings.getDefaultTools(defaults),
 			tools: options.customTools,
 			builtInOptions: options.toolOptions,
+			shellPolicy: { tasks: this.shellTasks },
 			wrapTool: (tool) => this.toolWork.wrap(tool),
 			fold: createContextFoldToolDefinition(foldHost(this)),
 			folding: this.folding,
@@ -530,6 +544,7 @@ export class Generation {
 	queueInputs(items: readonly { kind: "steer" | "followUp"; message: AgentMessage }[]): QueueSnapshot {
 		const result: QueueSnapshot = { steering: [], followUp: [] };
 		for (const { kind, message } of items) {
+			if (message.role === "custom" && message.customType === TASK_NOTIFICATION_TYPE) continue;
 			const images =
 				(message.role === "user" || message.role === "custom") && typeof message.content !== "string"
 					? message.content.flatMap((part) => (part.type === "image" ? [{ ...part }] : []))

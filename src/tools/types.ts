@@ -9,8 +9,11 @@ import type { SearchBackend } from "./fs/ripgrep.ts";
 export type BashToolInput = {
 	/** Shell command to execute */
 	command: string;
-	/** Timeout in seconds (optional, no default timeout) */
+	/** Timeout in seconds. Session tools default to 600. */
 	timeout?: number;
+	run_in_background?: boolean;
+	description?: string;
+	disable_timeout?: boolean;
 };
 
 /**
@@ -33,6 +36,7 @@ export type BashToolOutput = {
 };
 
 export interface BashToolDetails {
+	taskId?: string;
 	outputIncomplete?: boolean;
 	descendantsMayBeRunning?: boolean;
 	terminationError?: string;

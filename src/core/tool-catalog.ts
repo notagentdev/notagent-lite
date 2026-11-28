@@ -12,9 +12,12 @@ import {
 } from "../extensions/index.ts";
 import {
 	createCodingToolDefinitions,
+	createTaskToolDefinitions,
 	createToolDefinition,
 	getDefaultToolNames,
 	type ShellRunner,
+	type ShellSessionPolicy,
+	TASK_TOOL_NAMES,
 	type ToolsOptions,
 } from "../tools/index.ts";
 
@@ -84,20 +87,26 @@ export class ToolCatalog {
 			fold: ToolDefinition;
 			folding: boolean;
 			builtInOptions?: ToolsOptions;
+			shellPolicy: ShellSessionPolicy;
 			wrapTool: (tool: AgentTool) => ExecutableTool;
 		},
 	) {
 		this.runner = runner;
 		this.wrapTool = options.wrapTool;
 		const definitions = [
-			...createCodingToolDefinitions(cwd, options.builtInOptions, backend),
+			...createCodingToolDefinitions(cwd, options.builtInOptions, backend, options.shellPolicy),
 			...(["grep", "find", "ls"] as const).map((name) => createToolDefinition(name, cwd, options.builtInOptions)),
+			...(options.shellPolicy.tasks ? createTaskToolDefinitions(options.shellPolicy.tasks) : []),
 		];
 		this.builtIns = definitions.map(builtIn);
 		this.fold = builtIn(options.fold);
 		this.folding = options.folding;
 		this.custom = (options.tools ?? []).map(builtIn);
-		const defaults = [...getDefaultToolNames(backend), options.fold.name];
+		const defaults = [
+			...getDefaultToolNames(backend),
+			options.fold.name,
+			...(options.shellPolicy.tasks ? TASK_TOOL_NAMES : []),
+		];
 		this.requested = new Set(options.active ?? options.defaultTools?.(defaults) ?? defaults);
 		this.refresh();
 		this.initialActive = this.requestedTools;
@@ -187,6 +196,8 @@ export class ToolCatalog {
 	): void {
 		const builtIns = new Set(this.builtIns.map(({ definition }) => definition.name));
 		builtIns.add(this.fold.definition.name);
+		// Older transcripts have no recorded selection for the new defaults.
+		for (const name of TASK_TOOL_NAMES) builtIns.delete(name);
 		const names = new Set([
 			...recorded,
 			...this.initialActive.filter((name) => !builtIns.has(name) && !mentioned.has(name)),

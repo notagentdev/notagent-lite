@@ -34,7 +34,7 @@ src/
   session/      journal (append-only JSONL tree), index, projection (the model's context), migration
   fold/         context folding: planning, projection step, the context_fold tool, reminders
   compaction/   compaction and branch summaries
-  tools/        read, write, edit, bash, powershell, grep, find, ls; shell backends; output limits
+  tools/        file and shell tools; shell task manager; output limits
   hooks/        shell-command lifecycle hooks
   config/       paths, settings, project trust, credentials
   models/       model runtime on pi-ai: providers, custom providers, model resolution, thinking levels
@@ -154,6 +154,11 @@ Windows defaults to PowerShell; bash is opt-in there. The model-facing tool is n
 (`bash` or `powershell`). Script text never travels through the command line for PowerShell. Process
 trees are owned (process group on POSIX, tree termination on Windows) and every wait has an absolute
 deadline. stdout and stderr are decoded independently; output is spooled with back-pressure.
+
+Interactive and RPC generations own a task manager in `tools/tasks`. It follows the same backend
+and output pipeline when a foreground call detaches. The runtime routes terminal notices through
+its existing follow-up queue. Generation handover and disposal stop and join shell tasks before
+closing the journal. A restored journal replays notices as custom messages.
 
 ### D6 — Machine output is a reserved channel (MODE-01…-08)
 

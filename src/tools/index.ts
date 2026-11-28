@@ -6,7 +6,7 @@ import { createLsTool, createLsToolDefinition } from "./ls.ts";
 import { createPowerShellTool, createPowerShellToolDefinition } from "./powershell.ts";
 import { createReadTool, createReadToolDefinition } from "./read.ts";
 import type { ShellRunner } from "./shell/index.ts";
-import type { ShellDefinition, ShellToolOptions } from "./shell/tool.ts";
+import type { ShellDefinition, ShellSessionPolicy, ShellToolOptions } from "./shell/tool.ts";
 import type { Tool, ToolDef, ToolName, ToolsOptions } from "./types.ts";
 import { createWriteTool, createWriteToolDefinition } from "./write.ts";
 
@@ -38,9 +38,17 @@ export * from "./shell/index.ts";
 export {
 	type ShellDefinition,
 	type ShellOperationsOptions,
+	type ShellSessionPolicy,
 	ShellToolError,
 	type ShellToolOptions,
 } from "./shell/tool.ts";
+export {
+	createTaskToolDefinitions,
+	ShellTaskManager,
+	TASK_NOTIFICATION_TYPE,
+	TASK_TOOL_NAMES,
+	taskNotification,
+} from "./tasks/index.ts";
 export type { BashExecutionResult, Tool, ToolDef, ToolName, ToolsOptions } from "./types.ts";
 export { combineUsage } from "./usage.ts";
 export * from "./write.ts";
@@ -93,20 +101,25 @@ function shellDefinition(
 	};
 }
 
-type Factory<Result> = (cwd: string, options?: ToolsOptions, backend?: ShellRunner) => Result;
+type Factory<Result> = (
+	cwd: string,
+	options?: ToolsOptions,
+	backend?: ShellRunner,
+	session?: ShellSessionPolicy,
+) => Result;
 const definitions: Record<ToolName, Factory<ToolDef>> = {
 	read: (cwd, options) => createReadToolDefinition(cwd, options?.read),
-	bash: (cwd, options, backend) =>
+	bash: (cwd, options, backend, session) =>
 		shellDefinition(
 			cwd,
-			{ agentDir: options?.agentDir, ...options?.bash, backend },
+			{ agentDir: options?.agentDir, ...options?.bash, backend, session },
 			createBashToolDefinition,
 			createBashTool,
 		),
-	powershell: (cwd, options, backend) =>
+	powershell: (cwd, options, backend, session) =>
 		shellDefinition(
 			cwd,
-			{ agentDir: options?.agentDir, ...options?.powershell, backend },
+			{ agentDir: options?.agentDir, ...options?.powershell, backend, session },
 			createPowerShellToolDefinition,
 			createPowerShellTool,
 		),
@@ -141,8 +154,13 @@ export function createTool(name: ToolName, cwd: string, options?: ToolsOptions):
 	return create(cwd, options);
 }
 
-export function createCodingToolDefinitions(cwd: string, options?: ToolsOptions, backend?: ShellRunner): ToolDef[] {
-	return getDefaultToolNames(backend).map((name) => definitions[name](cwd, options, backend));
+export function createCodingToolDefinitions(
+	cwd: string,
+	options?: ToolsOptions,
+	backend?: ShellRunner,
+	session?: ShellSessionPolicy,
+): ToolDef[] {
+	return getDefaultToolNames(backend).map((name) => definitions[name](cwd, options, backend, session));
 }
 
 export function createCodingTools(cwd: string, options?: ToolsOptions, backend?: ShellRunner): Tool[] {

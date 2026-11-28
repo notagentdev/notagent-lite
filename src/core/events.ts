@@ -14,6 +14,7 @@ export type RuntimeEvent =
 	| { type: "hook_diagnostic"; diagnostic: HookRunDiagnostic }
 	| { type: "observer_error"; error: unknown }
 	| { type: "queue_changed"; change: InputQueueUpdate }
+	| { type: "background_tasks_changed" }
 	| { type: "session_recovered"; recovery: { bytesRemoved: number; line: number } };
 
 export class SessionEvents {

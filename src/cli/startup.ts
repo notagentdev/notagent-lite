@@ -358,10 +358,15 @@ export async function buildServices(options: GenerationOptions) {
 	}
 }
 
-export async function selectedTools(args: Args, dependencies: SessionDependencies): Promise<string[] | undefined> {
+export async function selectedTools(
+	args: Args,
+	dependencies: SessionDependencies,
+	mode: AppMode,
+): Promise<string[] | undefined> {
 	if (!args.tools && !args.excludeTools && !args.noTools && !args.noBuiltinTools) return;
-	const { getBuiltInToolNames, getDefaultToolNames } = await import("../tools/index.ts");
-	const builtIns = getBuiltInToolNames(dependencies.shell);
+	const { getBuiltInToolNames, getDefaultToolNames, TASK_TOOL_NAMES } = await import("../tools/index.ts");
+	const taskTools = mode === "interactive" || mode === "rpc" ? TASK_TOOL_NAMES : [];
+	const builtIns = [...getBuiltInToolNames(dependencies.shell), ...taskTools];
 	const extensions = dependencies.extensions?.getAllRegisteredTools() ?? [];
 	const extensionDefaults = extensions
 		.filter(
@@ -369,7 +374,7 @@ export async function selectedTools(args: Args, dependencies: SessionDependencie
 				definition.defaultActive !== false && [undefined, "direct", "model-only"].includes(definition.exposure),
 		)
 		.map(({ definition }) => definition.name);
-	const builtInDefaults = [...getDefaultToolNames(dependencies.shell), "context_fold"];
+	const builtInDefaults = [...getDefaultToolNames(dependencies.shell), "context_fold", ...taskTools];
 	const defaults = [
 		...(args.noTools || args.noBuiltinTools
 			? []

@@ -6,6 +6,7 @@ import type { BeforeAgentStartTrigger, InputSource, SendMessageOptions } from ".
 import { VIRTUAL_MODEL_API } from "../models/index.ts";
 import { expandPromptTemplate, expandSkillCommand } from "../resources/index.ts";
 import type { CustomMessage } from "../session/index.ts";
+import { TASK_NOTIFICATION_TYPE } from "../tools/index.ts";
 import { runCompaction } from "./compaction-control.ts";
 import type { CreateSessionRuntimeOptions } from "./create.ts";
 import { measureContext } from "./fold-host.ts";
@@ -16,6 +17,10 @@ import type { PromptOptions, QueuedInputDisposition } from "./types.ts";
 type CustomContent = Pick<CustomMessage, "customType" | "content" | "display" | "details">;
 type IdleOffer = { message: CustomContent; signal?: AbortSignal };
 type RunInput = Extract<AgentMessage, { role: "user" | "custom" }>;
+
+export function isTaskNotification(message: AgentMessage): boolean {
+	return message.role === "custom" && message.customType === TASK_NOTIFICATION_TYPE;
+}
 
 function customMessage(message: CustomContent): CustomMessage {
 	return { ...message, role: "custom", content: message.content ?? [], timestamp: Date.now() };
@@ -31,7 +36,7 @@ interface InputPorts {
 	checkActive: () => void;
 	isIdle: () => boolean;
 	run: (work: PromptPreflight) => Promise<void>;
-	drain: (generation: Generation) => void;
+	drain: (generation: Generation) => boolean;
 	beforePrompt: (generation: Generation, signal: AbortSignal) => Promise<void>;
 }
 
@@ -215,6 +220,17 @@ export class PromptInput {
 		if (options?.onlyIfIdle) {
 			if (!options.triggerTurn || options.deliverAs === "nextTurn" || options.deliverAs === "beforeNextRequest")
 				throw new Error("onlyIfIdle requires triggerTurn with immediate delivery");
+			if (
+				options.deliverAs === "followUp" &&
+				options.onlyIfIdle === true &&
+				message.customType === TASK_NOTIFICATION_TYPE
+			) {
+				// The existing follow-up queue owns admission in either case. Only an idle
+				// runtime may start a drain; otherwise the current run claims the notice.
+				generation.queue.enqueue("followUp", customMessage(message));
+				this.retryIdleOffer(generation);
+				return;
+			}
 			if (generation.starting || generation.beforeNextRequest) return;
 			const signal = typeof options.onlyIfIdle === "boolean" ? undefined : options.onlyIfIdle;
 			if (signal?.aborted) return;
@@ -246,7 +262,15 @@ export class PromptInput {
 		this.idleOffers.delete(generation);
 	}
 
-	retryIdleOffer(generation: Generation): void {
+	retryIdleOffer(generation: Generation, retryTasks = true): void {
+		if (
+			retryTasks &&
+			this.ports.isIdle() &&
+			!this.admitting.has(generation) &&
+			generation.queue.snapshot().some(({ message }) => isTaskNotification(message)) &&
+			this.ports.drain(generation)
+		)
+			return;
 		if (this.idleOffers.has(generation)) generation.detach(this.startIdleOffer(generation));
 	}
 

@@ -154,11 +154,11 @@ export class InputQueue {
 		return this.withState(item, "cancelled");
 	}
 
-	clear(): InputItem<"cancelled">[] {
+	clear(keep?: (message: AgentMessage) => boolean): InputItem<"cancelled">[] {
 		const cancelled: InputItem<"cancelled">[] = [];
 		for (const item of this.pending.values()) {
 			const lane = this.lanes[item.kind];
-			if (lane.active?.admitting === item.id) continue;
+			if (lane.active?.admitting === item.id || keep?.(item.message)) continue;
 			this.pending.delete(item.id);
 			lane.active?.remaining.delete(item.id);
 			lane.size--;
@@ -166,6 +166,10 @@ export class InputQueue {
 		}
 		for (const lane of Object.values(this.lanes)) {
 			if (lane.active?.admitting !== undefined) continue;
+			if (lane.size) {
+				if (lane.active && !lane.active.remaining.size) lane.active = undefined;
+				continue;
+			}
 			lane.ids = [];
 			lane.head = 0;
 			lane.active = undefined;

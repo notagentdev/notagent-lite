@@ -1,7 +1,7 @@
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import type { RunOutcome } from "../agent/index.ts";
-import type { AgentSettledEvent, SessionStartEvent } from "../extensions/index.ts";
+import type { AgentSettledEvent, ExtensionMode, SessionStartEvent } from "../extensions/index.ts";
 import { cycleModel, effectiveThinkingLevel, getSupportedThinkingLevels, VIRTUAL_MODEL_API } from "../models/index.ts";
 import type { SessionManager } from "../session/index.ts";
 import { runCompaction } from "./compaction-control.ts";
@@ -10,7 +10,7 @@ import { type RuntimeEvent, SessionEvents } from "./events.ts";
 import { bindExtensionActions } from "./extension-bindings.ts";
 import { measureContext } from "./fold-host.ts";
 import { Generation } from "./generation.ts";
-import { PromptInput, type PromptPreflight } from "./input.ts";
+import { isTaskNotification, PromptInput, type PromptPreflight } from "./input.ts";
 import { awaitPolicy, ExtensionPolicyTimeout } from "./policy.ts";
 import { runPromptLoop } from "./prompt-run.ts";
 import { discoverResources } from "./resources.ts";
@@ -28,6 +28,7 @@ export class SessionRuntime {
 	private readonly machine = new RuntimeState(() => this.generation.applyPendingFolding());
 	private readonly events = new SessionEvents();
 	private readonly options: CreateSessionRuntimeOptions;
+	private mode?: ExtensionMode;
 	private readonly lifecycle = new SessionOperations(this);
 	private readonly input: PromptInput;
 	private generation: Generation;
@@ -42,6 +43,7 @@ export class SessionRuntime {
 
 	constructor(options: CreateSessionRuntimeOptions, listener?: (event: RuntimeEvent) => unknown) {
 		this.options = options;
+		this.mode = options.mode;
 		this.input = new PromptInput(
 			{
 				current: () => this.generation,
@@ -64,6 +66,10 @@ export class SessionRuntime {
 
 	private bind(generation: Generation, sharesModels = false): void {
 		generation.extensions.onError((error) => this.events.emit({ type: "extension_error", error }));
+		generation.sendTaskNotice = (message) =>
+			this.whenReady(generation, () =>
+				this.sendCustomMessage(message, { deliverAs: "followUp", triggerTurn: true, onlyIfIdle: true }),
+			);
 		bindExtensionActions(this, generation, sharesModels);
 		if (this.bindings) this.bindMode(generation, this.bindings);
 	}
@@ -81,6 +87,7 @@ export class SessionRuntime {
 	}
 
 	initialize(): Promise<void> {
+		if (!this.initialization) this.mode ??= this.bindings?.mode;
 		this.initialization ??= this.exclusive(async (signal) => {
 			const { session, extensions } = this.generation;
 			const workspace = await prepareWorkspace(
@@ -95,6 +102,7 @@ export class SessionRuntime {
 				workspace,
 				{
 					...this.options,
+					mode: this.mode,
 					toolOptions: workspace.toolOptions,
 					activeTools: this.initialActiveTools ?? this.options.activeTools,
 				},
@@ -172,6 +180,13 @@ export class SessionRuntime {
 	}
 	get isBashRunning() {
 		return this.shell !== undefined;
+	}
+	get backgroundShells(): number {
+		return this.generation.shellTasks?.runningCount ?? 0;
+	}
+	detachForegroundShells(): boolean {
+		if (this.disposed || this.replacement) return false;
+		return this.generation.shellTasks?.detachForeground() ?? false;
 	}
 	get hasPendingBashMessages() {
 		return this.generation.pendingBash.length > 0;
@@ -305,7 +320,7 @@ export class SessionRuntime {
 	clearQueue() {
 		const generation = this.generation;
 		generation.pausedQueue = false;
-		return generation.queueInputs(generation.queue.clear());
+		return generation.queueInputs(generation.queue.clear(isTaskNotification));
 	}
 	getContextUsage() {
 		const generation = this.generation;
@@ -421,7 +436,7 @@ export class SessionRuntime {
 				if (!interrupted && shellFlushed && outcome?.status !== "failed" && this.drain(generation)) return;
 				generation.events.emit({ type: event.type, aborted: event.aborted });
 				generation.notifyExtension(event);
-				this.input.retryIdleOffer(generation);
+				this.input.retryIdleOffer(generation, !draining || outcome?.status === "completed");
 			},
 		);
 	}
@@ -629,7 +644,8 @@ export class SessionRuntime {
 				return work(generation, signal);
 			},
 			(aborted) => {
-				if (!aborted && !this.drain(generation)) this.input.retryIdleOffer(generation);
+				if (!aborted && this.drain(generation)) return;
+				this.input.retryIdleOffer(generation);
 			},
 		);
 	}
@@ -690,7 +706,10 @@ export class SessionRuntime {
 					// Staging has succeeded. Once shutdown is dispatched, the handover commits.
 					const previousSessionFile = old.session.getSessionFile();
 					try {
-						await this.shutdownExtensions(old, reason, session.getSessionFile());
+						await Promise.all([
+							this.shutdownExtensions(old, reason, session.getSessionFile()),
+							this.stopShellTasks(old),
+						]);
 						old.observeHook({ event: "SessionEnd", reason });
 					} finally {
 						old.acceptJournalActions = false;
@@ -777,6 +796,7 @@ export class SessionRuntime {
 				configured,
 				{
 					...options,
+					mode: this.mode,
 					folding:
 						old.requestedFolding === old.settings.getContextFolding()
 							? configured.settings.getContextFolding()
@@ -844,12 +864,22 @@ export class SessionRuntime {
 		}
 	}
 
+	private async stopShellTasks(generation: Generation): Promise<void> {
+		for (const warning of (await generation.shellTasks?.close()) ?? []) {
+			this.events.emit({ type: "observer_error", error: new Error(warning) });
+		}
+	}
+
 	private async disposeGeneration(): Promise<void> {
-		await this.abort();
+		const outgoing = this.generation;
+		const [, cleanup] = await Promise.all([this.abort(), outgoing.shellTasks?.close()]);
 		const generation = this.generation;
+		const errors: unknown[] = (cleanup ?? []).map((warning) => new Error(warning));
+		if (generation !== outgoing) {
+			for (const warning of (await generation.shellTasks?.close()) ?? []) errors.push(new Error(warning));
+		}
 		const wasActive = generation.acceptActions;
 		generation.acceptActions = false;
-		const errors: unknown[] = [];
 		try {
 			await generation.writes.flush();
 			if (wasActive) {

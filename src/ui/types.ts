@@ -199,6 +199,7 @@ export type AppKeybinding =
 	| "app.model.cycleBackward"
 	| "app.model.select"
 	| "app.tools.expand"
+	| "app.tasks.detach"
 	| "app.thinking.toggle"
 	| "app.session.toggleNamedFilter"
 	| "app.editor.external"

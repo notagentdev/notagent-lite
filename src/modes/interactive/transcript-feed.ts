@@ -3,7 +3,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, AssistantMessageEvent, Usage } from "@earendil-works/pi-ai";
 import type { RuntimeEvent, SessionRuntime } from "../../core/index.ts";
 import type { SessionEntry } from "../../session/index.ts";
-import { previewEdit, writePreviewLines } from "../../tools/index.ts";
+import { previewEdit, TASK_NOTIFICATION_TYPE, writePreviewLines } from "../../tools/index.ts";
 import type {
 	AssistantItem,
 	ExploreEntry,
@@ -15,6 +15,7 @@ import type {
 	Transcript,
 	TranscriptItem,
 } from "../../ui/index.ts";
+import { taskMessageRenderer, taskToolRenderer } from "../../ui/index.ts";
 
 type ToolEvent = Extract<
 	RuntimeEvent,
@@ -343,7 +344,9 @@ export class TranscriptFeed {
 					id,
 					revision: 0,
 					message,
-					renderer: this.runtime.extensionRunner.getMessageRenderer(message.customType),
+					renderer:
+						this.runtime.extensionRunner.getMessageRenderer(message.customType) ??
+						(message.customType === TASK_NOTIFICATION_TYPE ? taskMessageRenderer : undefined),
 				});
 				break;
 		}
@@ -430,9 +433,11 @@ export class TranscriptFeed {
 				? prior.renderers
 				: this.runtime.extensionRunner.resolveToolRenderers(name, () => {
 						const definition = this.runtime.getToolDefinition(name);
-						if (!definition) return;
-						const { renderCall, renderResult, renderShell } = definition;
-						if (renderCall || renderResult || renderShell) return { renderCall, renderResult, renderShell };
+						if (definition) {
+							const { renderCall, renderResult, renderShell } = definition;
+							if (renderCall || renderResult || renderShell) return { renderCall, renderResult, renderShell };
+						}
+						return taskToolRenderer(name);
 					}),
 		};
 		this.putTool(item);

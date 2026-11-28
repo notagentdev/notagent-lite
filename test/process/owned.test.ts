@@ -107,6 +107,29 @@ posixOnly("requires POSIX process groups, signals, and process semantics").suite
 		}
 	});
 
+	test("keeps ownership after a shell exits with a quiet descendant", async () => {
+		const root = `
+			const child = require("node:child_process").spawn(process.execPath,
+				["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"], { stdio: "ignore" });
+			console.log(child.pid);
+			child.unref();
+		`;
+		const result = await execFileCaptured(node, ["-e", root], { cwd, ownTreeUntilExit: true, maxBytes: 100 });
+		const pid = Number(result.stdout.trim());
+		try {
+			expect(result.outcome).toEqual({ kind: "exited", code: 0, drained: true });
+			expect(pid).toBeGreaterThan(0);
+			await expect
+				.poll(async () => {
+					const state = await execFileCaptured("ps", ["-o", "stat=", "-p", String(pid)], { cwd, maxBytes: 32 });
+					return state.stdout.trim();
+				})
+				.toMatch(/^(?:Z.*)?$/);
+		} finally {
+			killIfAlive(pid);
+		}
+	});
+
 	test("preserves a timely exit when the default drain window outlasts the execution timeout", async () => {
 		const root = `const child = require('node:child_process').spawn(process.execPath,
 			['-e', 'setTimeout(() => {}, 10000)'], { stdio: ['ignore', 'inherit', 'ignore'] });

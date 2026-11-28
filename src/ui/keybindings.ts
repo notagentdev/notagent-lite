@@ -41,6 +41,7 @@ export function appKeybindingDefinitions(platform: KeybindingPlatform): Record<A
 		},
 		"app.model.select": { defaultKeys: "ctrl+l", description: "Open model selector" },
 		"app.tools.expand": { defaultKeys: "ctrl+o", description: "Toggle tool output" },
+		"app.tasks.detach": { defaultKeys: "ctrl+b", description: "Move running work to the background" },
 		"app.thinking.toggle": { defaultKeys: "ctrl+t", description: "Toggle thinking blocks" },
 		"app.session.toggleNamedFilter": { defaultKeys: "ctrl+n", description: "Toggle named session filter" },
 		"app.editor.external": { defaultKeys: "ctrl+g", description: "Open external editor" },
@@ -249,6 +250,7 @@ const HOTKEY_GROUPS: readonly (readonly [title: string, actions: readonly string
 	["Editing", [...editorKeys, "tui.input.newLine", "tui.input.tab", "app.clipboard.pasteImage", "app.editor.external"]],
 	["Sending and queueing", ["tui.input.submit", "app.message.followUp", "app.message.dequeue"]],
 	["Interrupting and leaving", ["app.interrupt", "app.clear", "app.exit", "app.suspend"]],
+	["Tasks", ["app.tasks.detach"]],
 	[
 		"Models and thinking",
 		["app.model.select", "app.model.cycleForward", "app.model.cycleBackward", "app.thinking.cycle"],

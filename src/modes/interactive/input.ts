@@ -225,6 +225,7 @@ export function createInput(host: InputHost) {
 				pasteImage();
 				return true;
 			}
+			if (keys.matches(data, "app.tasks.detach") && runtime.detachForegroundShells()) return true;
 			for (const [action, handler] of Object.entries(actions)) {
 				if (!isAction(action) || !handler || !keys.matches(data, action)) continue;
 				if (action === "app.exit" && (readDraft() || attachments.length)) return false;
@@ -242,6 +243,7 @@ export function createInput(host: InputHost) {
 					if (isAction(action) && handler) editor.onAction(action, handler);
 				}
 				editor.onPasteImage = pasteImage;
+				editor.onTaskDetach = () => runtime.detachForegroundShells();
 			}
 		},
 		submit,

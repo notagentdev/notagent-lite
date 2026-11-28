@@ -405,7 +405,7 @@ async function start({
 			if (model.api !== VIRTUAL_MODEL_API && !(await dependencies.models.checkAuth(model.provider, { signal })))
 				throw new Error(`No usable credentials for "${model.provider}".`);
 		}
-		const activeTools = await selectedTools(parsed, dependencies);
+		const activeTools = await selectedTools(parsed, dependencies, mode);
 		const startSource = args.fork ? "fork" : session.getEntryCount() ? "resume" : "new";
 		if (parsed.name !== undefined) {
 			const name = parsed.name.trim();
@@ -451,7 +451,7 @@ async function start({
 						await generation.dependencies.models.setRuntimeApiKey(selection.model.provider, parsed.apiKey, {
 							signal: generationSignal,
 						});
-					await selectedTools(parsed, generation.dependencies);
+					await selectedTools(parsed, generation.dependencies, mode);
 					generationResources.set(nextTrust.settings, {
 						hooks: generation.dependencies.hooks ?? [],
 						diagnostics: generation.hookDiagnostics,

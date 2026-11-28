@@ -1,8 +1,7 @@
-import { constants as osConstants } from "node:os";
 import { delimiter, join } from "node:path";
 import { Type } from "typebox";
 import type { ExtensionToolContext, ToolDefinition } from "../../extensions/index.ts";
-import type { OwnedProcess } from "../../process/index.ts";
+import type { OwnedProcess, ProcessOutcome } from "../../process/index.ts";
 import {
 	consumeOutput,
 	DEFAULT_MAX_BYTES,
@@ -12,6 +11,14 @@ import {
 	type OutputSnapshot,
 	type OutputStream,
 } from "../output/index.ts";
+import {
+	DEFAULT_SHELL_TIMEOUT,
+	MAX_BACKGROUND_TIMEOUT,
+	MAX_FOREGROUND_TIMEOUT,
+	renderDetachedResult,
+	type ShellTaskManager,
+	shellExitCode,
+} from "../tasks/index.ts";
 import type {
 	BashExecutionResult,
 	BashOperations,
@@ -32,6 +39,21 @@ const parameters = Type.Object({
 	timeout: Type.Optional(Type.Number({ description: "Timeout in seconds (optional, no default timeout)" })),
 });
 
+const sessionParameters = Type.Object({
+	...parameters.properties,
+	timeout: Type.Optional(Type.Number({ description: "Deadline in seconds. Defaults to 600." })),
+});
+const backgroundParameters = Type.Object({
+	...sessionParameters.properties,
+	run_in_background: Type.Optional(
+		Type.Boolean({ description: "Start as a background task and return its ID immediately." }),
+	),
+	description: Type.Optional(Type.String({ description: "Short label. Required when run_in_background is true." })),
+	disable_timeout: Type.Optional(
+		Type.Boolean({ description: "Run without a deadline. Applies only to background tasks." }),
+	),
+});
+
 const outputSchema = Type.Object({
 	output: Type.String({ description: "Combined stdout and stderr, possibly truncated" }),
 	truncated: Type.Boolean(),
@@ -46,8 +68,20 @@ const outputSchema = Type.Object({
 	wall_time_seconds: Type.Number(),
 });
 
+const backgroundOutputSchema = Type.Union([
+	outputSchema,
+	Type.Object({
+		task_id: Type.String(),
+		status: Type.Literal("running"),
+		description: Type.String(),
+		output: Type.String({ description: "Capped output so far" }),
+		full_output_path: Type.Optional(Type.String()),
+	}),
+]);
+
 type Details = BashToolDetails | undefined;
-type Definition = ToolDefinition<typeof parameters, Details>;
+type ShellParameters = typeof parameters | typeof backgroundParameters;
+type Definition = ToolDefinition<ShellParameters, Details>;
 type Execute = Definition["execute"];
 
 /** Direct callers receive a rejection, while the runtime can journal the captured output. */
@@ -70,7 +104,11 @@ export type ShellDefinition = Omit<Definition, "execute"> & {
 	): ReturnType<Execute>;
 };
 
-export type ShellToolOptions = BashToolOptions & ShellSettings & { backend?: ShellRunner };
+export interface ShellSessionPolicy {
+	tasks?: ShellTaskManager;
+}
+export type ShellToolOptions = BashToolOptions &
+	ShellSettings & { backend?: ShellRunner; session?: ShellSessionPolicy };
 export type ShellOperationsOptions = ShellSettings & { backend?: ShellRunner; agentDir?: string };
 
 export const SHELL_GUIDELINES = [
@@ -100,10 +138,14 @@ async function runLocal(
 		throw error;
 	});
 	const [outcome] = await Promise.all([child.done, consumed]);
+	return localExecution(outcome, timeout);
+}
+
+function localExecution(outcome: ProcessOutcome, timeout: number | undefined): BashExecutionResult {
 	if (outcome.kind === "spawn-error") throw outcome.error;
 	if (outcome.kind === "aborted") throw new Error("aborted", { cause: outcome.terminationError });
 	if (outcome.kind === "timeout") throw new Error(`timeout:${timeout}`, { cause: outcome.terminationError });
-	const exitCode = outcome.kind === "exited" ? outcome.code : 128 + (osConstants.signals[outcome.signal] ?? 0);
+	const exitCode = shellExitCode(outcome);
 	return {
 		exitCode,
 		...(outcome.drained ? {} : { outputIncomplete: true }),
@@ -248,14 +290,25 @@ function metadata(name: ToolName, cwd: string, options: ShellToolOptions, backen
 			: name === "powershell"
 				? " Use exit $LASTEXITCODE immediately after a native command to preserve its exact status in a compound statement."
 				: "";
+	const tasks = options.session?.tasks;
+	const deadline = options.session
+		? `Foreground commands default to a ${DEFAULT_SHELL_TIMEOUT}s deadline and allow up to ${MAX_FOREGROUND_TIMEOUT}s. ${
+				tasks
+					? "A foreground command that reaches its deadline is moved to the background and reports itself when it finishes."
+					: "A foreground command that reaches its deadline is stopped. Background execution is not available here. Do not set `run_in_background`."
+			}`
+		: "The optional timeout is in seconds.";
+	const background = tasks
+		? `\n\nWith \`run_in_background\` the command starts as a task and returns its ID immediately. A short \`description\` is required. Background commands default to ${DEFAULT_SHELL_TIMEOUT}s and allow up to ${MAX_BACKGROUND_TIMEOUT}s, or no deadline with \`disable_timeout\`. Use this for builds, tests, watchers and servers. The result arrives on its own. Keep working or end your turn instead of polling task_output. Use task_stop only to cancel.`
+		: "";
 	return {
 		name,
 		label: name,
-		description: `Execute a command in ${shellName}${version} with working directory ${cwd}. The shell is non-interactive and profile-free, and stdin is closed. The optional timeout is in seconds. Returns the combined stdout and stderr tail, capped at ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB. If truncated, full output is saved to a temporary file.${advice}`,
+		description: `Execute a command in ${shellName}${version} with working directory ${cwd}. The shell is non-interactive and profile-free, and stdin is closed. ${deadline} Returns the combined stdout and stderr tail, capped at ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB. If truncated, full output is saved to a temporary file.${advice}${background}`,
 		promptSnippet: name === "bash" ? "Execute bash commands (ls, grep, find, etc.)" : "Execute PowerShell commands",
 		promptGuidelines: options.exposeSessionEnvironment === false ? undefined : [...SHELL_GUIDELINES],
-		parameters,
-		outputSchema,
+		parameters: tasks ? backgroundParameters : options.session ? sessionParameters : parameters,
+		outputSchema: tasks ? backgroundOutputSchema : outputSchema,
 		constrainedSampling: { type: "json_schema", strict: "prefer" } as const,
 	};
 }
@@ -272,12 +325,25 @@ function define(
 ): ShellDefinition {
 	return {
 		...metadata(name, cwd, options, backend),
-		async execute(toolCallId, { command, timeout }, signal?, onUpdate?, ctx?) {
+		async execute(...[, input, signal, onUpdate, ctx]) {
+			const { command, run_in_background: background = false, disable_timeout: noDeadline = false } = input;
+			const tasks = options.operations ? undefined : options.session?.tasks;
+			if (background && !tasks) throw new Error("Background execution is not available here.");
+			const description = input.description?.trim();
+			if (background && !description) {
+				throw new Error("`description` is required when starting a command in the background.");
+			}
+			const max = background ? MAX_BACKGROUND_TIMEOUT : MAX_FOREGROUND_TIMEOUT;
+			const timeout =
+				options.session && !options.operations ? Math.min(input.timeout ?? DEFAULT_SHELL_TIMEOUT, max) : input.timeout;
+			if (input.timeout !== undefined && !Number.isFinite(input.timeout)) {
+				throw new Error("Invalid timeout: expected a finite number of seconds");
+			}
 			const timeoutMs = timeoutInMilliseconds(timeout);
 			const spawn = spawnContext(command, cwd, options, ctx);
 			const output = new OutputAccumulator({
 				tempFilePrefix: `notagent-lite-${name}`,
-				structuredMaxBytes: STRUCTURED_MAX_BYTES,
+				structuredMaxBytes: background ? undefined : STRUCTURED_MAX_BYTES,
 			});
 			const started = performance.now();
 			let lastUpdate = -Infinity;
@@ -289,10 +355,13 @@ function define(
 				const snapshot = output.snapshot();
 				onUpdate({ content: [{ type: "text", text: snapshot.content }], details: outputDetails(snapshot) });
 			};
-			const onData = (data: Buffer, stream?: OutputStream) => {
-				const write = output.append(data, stream);
+			const onOutput = () => {
 				dirty = true;
 				if (performance.now() - lastUpdate >= UPDATE_INTERVAL_MS) emit();
+			};
+			const onData = (data: Buffer, stream?: OutputStream) => {
+				const write = output.append(data, stream);
+				onOutput();
 				return write;
 			};
 
@@ -307,6 +376,20 @@ function define(
 						signal,
 						env: spawn.env,
 					});
+				} else if (backend && tasks) {
+					const release = await tasks.run({
+						backend,
+						shell: spawn,
+						command,
+						description: description || command.trim().split(/\r?\n/, 1)[0]?.slice(0, 120) || name,
+						background,
+						timeoutMs: background && noDeadline ? undefined : timeoutMs,
+						signal,
+						output,
+						onOutput,
+					});
+					if (release.kind === "detached") return renderDetachedResult(release);
+					execution = localExecution(release.outcome, timeout);
 				} else if (backend) {
 					execution = await runLocal(
 						await backend.run(spawn.command, {
@@ -405,7 +488,7 @@ export function createShellTool(
 	name: ToolName,
 	cwd: string,
 	options: ShellToolOptions = {},
-): TypeBoxAgentTool<typeof parameters, Details> & { promptSnippet: string; promptGuidelines?: string[] } {
+): TypeBoxAgentTool<ShellParameters, Details> & { promptSnippet: string; promptGuidelines?: string[] } {
 	let pending: Promise<ShellDefinition> | undefined;
 	return {
 		...metadata(name, cwd, options, options.backend),

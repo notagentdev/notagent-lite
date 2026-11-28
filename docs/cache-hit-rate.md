@@ -263,6 +263,16 @@ changes in goal context at the transcript tail.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Goal continuations, objective edit, budget limit | 7 | 39,050 | 13,687 | 0 | 74.0% | 21,014 | – |
 
+### Background shell tasks
+
+`test/cache/background-tasks.test.ts` starts a shell task in RPC mode, lets the initial turn
+settle, and releases the task so its completion starts a new turn. The session journals a single
+tool declaration snapshot. Requests two and three read the entire previous request from cache.
+
+| Scenario | Requests | Cache read | Cache write | Uncached | Hit rate | Cost | Cost change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Background shell task and idle completion | 3 | 7,843 | 4,101 | 0 | 65.7% | 5,911 | – |
+
 ### Provider behavior from the installed pi-ai adapter code
 
 | API | Prompt sections | Tool declarations |

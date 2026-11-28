@@ -66,6 +66,7 @@ export {
 	type ThinkingSelectorOptions,
 	type UserMessageSelectorOptions,
 } from "./dialogs/simple-selectors.ts";
+export { taskMessageRenderer, taskToolRenderer } from "./dialogs/tasks.ts";
 export { layoutTree, TREE_FILTERS, type TreeFilter, type TreeRow } from "./dialogs/tree-model.ts";
 export { TreeSelector, type TreeSelectorOptions } from "./dialogs/tree-selector.ts";
 export { diffInfoLine, renderDiffRows, washedAddedRow } from "./diff/diff.ts";

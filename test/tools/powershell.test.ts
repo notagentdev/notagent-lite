@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
-import { access } from "node:fs/promises";
+import { access, readFile, rm } from "node:fs/promises";
 import { delimiter, isAbsolute, join } from "node:path";
-import { beforeAll, describe, expect, test } from "vitest";
+import { beforeAll, describe, expect, test, vi } from "vitest";
 import { captureOwned } from "../../src/process/index.ts";
 import {
 	createLocalPowerShellOperations,
@@ -9,6 +9,7 @@ import {
 	createPowerShellToolDefinition,
 } from "../../src/tools/powershell.ts";
 import { resolveShellBackend, type ShellBackend, type ShellDiscovery } from "../../src/tools/shell/index.ts";
+import { ShellTaskManager, type ShellTaskSnapshot } from "../../src/tools/tasks/manager.ts";
 
 const cwd = process.cwd();
 const noPrefix = { shell: "pwsh" };
@@ -43,6 +44,28 @@ suite(available ? "PowerShell on local pwsh" : "PowerShell skipped because pwsh 
 		expect(result.stdout.replaceAll("\r\n", "\n")).toBe("設定\ncafé 'quoted'\n");
 		expect(result.stderr).toBe("漢");
 		expect(result.outcome).toEqual({ kind: "exited", code: 0, drained: true });
+	});
+
+	test("reports a detached PowerShell script using the same task log and completion contract", async () => {
+		const notices: ShellTaskSnapshot[] = [];
+		const tasks = new ShellTaskManager((result) => notices.push(result), vi.fn());
+		let path: string | undefined;
+		try {
+			const tool = createPowerShellToolDefinition(cwd, { backend, session: { tasks } });
+			const result = await tool.execute("background", {
+				command: "[Console]::Write('PowerShell log'); exit 17",
+				description: "PowerShell task",
+				run_in_background: true,
+			});
+			path = result.details?.fullOutputPath;
+			if (!path) throw new Error("Background PowerShell task did not produce a log path");
+			await vi.waitFor(() => expect(notices).toHaveLength(1), { timeout: 5_000 });
+			expect(notices[0]?.task).toMatchObject({ id: result.details?.taskId, status: "failed", exitCode: 17 });
+			expect(await readFile(path, "utf8")).toBe("PowerShell log");
+		} finally {
+			await tasks.close();
+			if (path) await rm(path, { force: true });
+		}
 	});
 
 	test.each([
