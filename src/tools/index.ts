@@ -53,7 +53,11 @@ export type { BashExecutionResult, Tool, ToolDef, ToolName, ToolsOptions } from 
 export { combineUsage } from "./usage.ts";
 export * from "./write.ts";
 
-type BackendSelection = Pick<ShellRunner, "dialect">;
+export interface SessionShell extends ShellRunner {
+	secondaryPowerShell?: ShellRunner;
+}
+
+type BackendSelection = Pick<SessionShell, "dialect" | "secondaryPowerShell">;
 export const readOnlyToolNames = ["read", "grep", "find", "ls"] as const;
 export const allToolNames: ReadonlySet<ToolName> = new Set([
 	"read",
@@ -67,6 +71,7 @@ export const allToolNames: ReadonlySet<ToolName> = new Set([
 ]);
 
 export function getDefaultToolNames(backend?: BackendSelection): readonly ToolName[] {
+	if (backend?.secondaryPowerShell) return ["read", "bash", "powershell", "edit", "write"];
 	const shell = backend
 		? backend.dialect === "bash"
 			? "bash"
@@ -104,7 +109,7 @@ function shellDefinition(
 type Factory<Result> = (
 	cwd: string,
 	options?: ToolsOptions,
-	backend?: ShellRunner,
+	backend?: SessionShell,
 	session?: ShellSessionPolicy,
 ) => Result;
 const definitions: Record<ToolName, Factory<ToolDef>> = {
@@ -119,7 +124,13 @@ const definitions: Record<ToolName, Factory<ToolDef>> = {
 	powershell: (cwd, options, backend, session) =>
 		shellDefinition(
 			cwd,
-			{ agentDir: options?.agentDir, ...options?.powershell, backend, session },
+			{
+				agentDir: options?.agentDir,
+				...options?.powershell,
+				backend: backend?.secondaryPowerShell ?? backend,
+				secondaryPowerShell: Boolean(backend?.secondaryPowerShell),
+				session,
+			},
 			createPowerShellToolDefinition,
 			createPowerShellTool,
 		),
@@ -134,7 +145,12 @@ const tools: Record<ToolName, Factory<Tool>> = {
 	read: (cwd, options) => createReadTool(cwd, options?.read),
 	bash: (cwd, options, backend) => createBashTool(cwd, { agentDir: options?.agentDir, ...options?.bash, backend }),
 	powershell: (cwd, options, backend) =>
-		createPowerShellTool(cwd, { agentDir: options?.agentDir, ...options?.powershell, backend }),
+		createPowerShellTool(cwd, {
+			agentDir: options?.agentDir,
+			...options?.powershell,
+			backend: backend?.secondaryPowerShell ?? backend,
+			secondaryPowerShell: Boolean(backend?.secondaryPowerShell),
+		}),
 	edit: (cwd, options) => createEditTool(cwd, { mutations: options?.mutations, ...options?.edit }),
 	write: (cwd, options) => createWriteTool(cwd, { mutations: options?.mutations, ...options?.write }),
 	grep: (cwd, options) => createGrepTool(cwd, { searchBackend: options?.searchBackend, ...options?.grep }),
@@ -157,13 +173,13 @@ export function createTool(name: ToolName, cwd: string, options?: ToolsOptions):
 export function createCodingToolDefinitions(
 	cwd: string,
 	options?: ToolsOptions,
-	backend?: ShellRunner,
+	backend?: SessionShell,
 	session?: ShellSessionPolicy,
 ): ToolDef[] {
 	return getDefaultToolNames(backend).map((name) => definitions[name](cwd, options, backend, session));
 }
 
-export function createCodingTools(cwd: string, options?: ToolsOptions, backend?: ShellRunner): Tool[] {
+export function createCodingTools(cwd: string, options?: ToolsOptions, backend?: SessionShell): Tool[] {
 	return getDefaultToolNames(backend).map((name) => tools[name](cwd, options, backend));
 }
 

@@ -1,9 +1,45 @@
 import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
+import { finishedProcess } from "../../src/process/index.ts";
 import { TASK_NOTIFICATION_TYPE, TASK_TOOL_NAMES } from "../../src/tools/index.ts";
 import { formatRow, promptTokens, totals } from "./metrics.ts";
 import { simulatedSession } from "./session.ts";
+
+it("reuses the entire cached prefix with both Windows shell tools", async () => {
+	const run = () => finishedProcess({ kind: "exited", code: 0, drained: true });
+	const { runtime, session, simulator } = await simulatedSession({
+		mode: "rpc",
+		files: {},
+		folding: false,
+		shell: { dialect: "bash", run, secondaryPowerShell: { dialect: "pwsh", run } },
+		appendSystemPrompt: ["Stable cached prefix. ".repeat(500)],
+		script: ({ index }) =>
+			index < 2
+				? { toolCalls: [{ name: index === 0 ? "bash" : "powershell", input: { command: "echo hello" } }] }
+				: { text: "Both shells ran." },
+	});
+	await runtime.prompt("Run a command in each shell");
+	expect(simulator.errors).toEqual([]);
+	expect(simulator.requests).toHaveLength(3);
+	const [first, ...repeated] = simulator.requests;
+	if (!first) throw new Error("Expected a first request");
+	const firstBody = JSON.stringify(first.body);
+	expect(firstBody).toContain('"name":"bash"');
+	expect(firstBody).toContain('"name":"powershell"');
+	expect(firstBody).toContain("Bash is the primary shell.");
+	let previous = first;
+	for (const request of repeated) {
+		expect(request.body.tools).toEqual(first.body.tools);
+		expect(request.body.system).toEqual(first.body.system);
+		expect(request.usage.cache_read_input_tokens).toBe(promptTokens(previous));
+		previous = request;
+	}
+	expect(
+		session.getBranch().filter((entry) => entry.type === "message" && entry.message.role === "system"),
+	).toHaveLength(1);
+	console.log(formatRow("Windows Git Bash and PowerShell", totals(simulator.requests)));
+});
 
 it("reads the complete cached prefix when a background task starts and its idle completion arrives", async () => {
 	const command = `const fs = require("node:fs");

@@ -104,7 +104,14 @@ function shellDialect(executable: string): ShellDialect {
 	return "bash";
 }
 
-async function discover(settings: ShellSettings, platform: NodeJS.Platform, io: ShellDiscovery): Promise<ShellBackend> {
+function discover(settings: ShellSettings, platform: NodeJS.Platform, io: ShellDiscovery): Promise<ShellBackend>;
+function discover(
+	settings: ShellSettings,
+	platform: "win32",
+	io: ShellDiscovery,
+	gitBashOnly: true,
+): Promise<string | undefined>;
+async function discover(settings: ShellSettings, platform: NodeJS.Platform, io: ShellDiscovery, gitBashOnly = false) {
 	const host = { ...io, platform };
 	const windows = platform === "win32";
 	const path = windows ? win32 : posix;
@@ -194,6 +201,45 @@ async function discover(settings: ShellSettings, platform: NodeJS.Platform, io: 
 	const isWow64 = io.arch === "ia32" && Boolean(envValue(io.env, "PROCESSOR_ARCHITEW6432"));
 	const systemDirs = isWow64 ? ["Sysnative", "System32"] : ["System32"];
 
+	async function accessible(executable: string) {
+		try {
+			await io.access(executable, constants.F_OK);
+			return true;
+		} catch (error) {
+			if (
+				error instanceof Error &&
+				"code" in error &&
+				["ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes(String(error.code))
+			)
+				return false;
+			throw error;
+		}
+	}
+
+	async function* gitBashCandidates() {
+		for (const dir of new Set(programDirs)) yield win32.join(dir, "Git", "bin", "bash.exe");
+		for (const git of search("git.exe")) {
+			if (gitBashOnly && !(await accessible(git))) continue;
+			const result = await capture(git, ["var", "GIT_SHELL_PATH"]);
+			const gitShell = win32.normalize(result.stdout.trim());
+			if (
+				result.outcome.kind !== "exited" ||
+				result.outcome.code !== 0 ||
+				!win32.isAbsolute(gitShell) ||
+				!/\\usr\\bin\\sh\.exe$/i.test(gitShell)
+			)
+				continue;
+			yield win32.resolve(win32.dirname(gitShell), "..", "..", "bin", "bash.exe");
+		}
+	}
+
+	if (gitBashOnly) {
+		for await (const candidate of gitBashCandidates()) {
+			if (!isLegacyWsl(candidate, io.env) && (await accessible(candidate))) return candidate;
+		}
+		return;
+	}
+
 	const selected = settings.shell;
 	const selectedDialect =
 		selected === "bash" || selected === "pwsh" || selected === "powershell" ? selected : undefined;
@@ -211,25 +257,9 @@ async function discover(settings: ShellSettings, platform: NodeJS.Platform, io: 
 		backend = await first(candidates, dialect, dialect === "bash" && /(?:^|[/\\])sh(?:\.exe)?$/i.test(expanded));
 	} else if (selectedDialect === "bash" || (!selectedDialect && !windows)) {
 		if (windows) {
-			backend = await first(
-				programDirs.map((dir) => path.join(dir, "Git", "bin", "bash.exe")),
-				"bash",
-			);
-			if (!backend) {
-				const gitPaths = search("git.exe");
-				for (const git of gitPaths) {
-					const result = await capture(git, ["var", "GIT_SHELL_PATH"]);
-					const gitShell = win32.normalize(result.stdout.trim());
-					if (
-						result.outcome.kind !== "exited" ||
-						result.outcome.code !== 0 ||
-						!win32.isAbsolute(gitShell) ||
-						!/\\usr\\bin\\sh\.exe$/i.test(gitShell)
-					)
-						continue;
-					backend = await probe(win32.resolve(win32.dirname(gitShell), "..", "..", "bin", "bash.exe"), "bash");
-					if (backend) break;
-				}
+			for await (const candidate of gitBashCandidates()) {
+				backend = await probe(candidate, "bash");
+				if (backend) break;
 			}
 			backend ??= await first(search("bash.exe"), "bash");
 		} else {
@@ -259,6 +289,11 @@ async function discover(settings: ShellSettings, platform: NodeJS.Platform, io: 
 	if (backend) return backend;
 	const wanted = explicit ?? selected ?? (windows ? "PowerShell" : "bash or sh");
 	throw new Error(`Could not resolve shell ${wanted}${errors.length ? `:\n${errors.join("\n")}` : ""}`);
+}
+
+/** Session startup only considers Git for Windows, never a Bash launcher found on PATH. */
+export function findGitBash(io: ShellDiscovery) {
+	return discover({}, "win32", io, true);
 }
 
 export function resolveShellBackend(

@@ -16,7 +16,7 @@ import { ModelRegistry, ModelRuntime } from "../../src/models/index.ts";
 import { spawnOwned } from "../../src/process/index.ts";
 import { ResourceLoader } from "../../src/resources/index.ts";
 import { SessionManager } from "../../src/session/index.ts";
-import type { ShellBackend } from "../../src/tools/index.ts";
+import type { SessionShell } from "../../src/tools/index.ts";
 import { type AnthropicSimulator, type Script, startAnthropicSimulator } from "./anthropic-simulator.ts";
 
 /** The model the simulation bills: a real catalog entry of pi-ai's Anthropic provider. */
@@ -43,6 +43,7 @@ export interface SimulatedSessionOptions {
 	transcriptChanges?: boolean;
 	ui?: ExtensionUIContext;
 	mode?: ExtensionMode;
+	shell?: SessionShell;
 	loadInlineExtensions?: (cwd: string, models: ModelRuntime) => Promise<InlineExtension[]>;
 }
 
@@ -80,7 +81,7 @@ export async function simulatedSession(options: SimulatedSessionOptions) {
 	const model = models.getModel("anthropic", MODEL_ID);
 	if (model === undefined) throw new Error(`pi-ai has no anthropic/${MODEL_ID}`);
 	const settings = SettingsManager.inMemory({ compaction: { enabled: false }, contextFolding: options.folding });
-	const shell: ShellBackend = {
+	const shell: SessionShell = options.shell ?? {
 		dialect: "bash",
 		executable: process.execPath,
 		version: process.version,

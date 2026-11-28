@@ -145,19 +145,21 @@ Bound extension actions, context accessors and captured UI functions carry gener
 The `sessionManager` accessor is guarded and returns the underlying journal object, whose methods
 follow that object’s lifetime.
 
-### D5 — One shell backend per session (TOOL-06…-10, -12)
+### D5 — Shell selection is fixed at startup (TOOL-06…-10, -12)
 
-A `ShellBackend` (bash, PowerShell 7, Windows PowerShell 5.1) is chosen once per session and used by the
-model's shell tool, by the user's `!` commands, by RPC `bash` and by hook declarations. Extension `exec`
-directly spawns an executable and argv.
-Windows defaults to PowerShell; bash is opt-in there. The model-facing tool is named after the dialect
-(`bash` or `powershell`). Script text never travels through the command line for PowerShell. Process
-trees are owned (process group on POSIX, tree termination on Windows) and every wait has an absolute
-deadline. stdout and stderr are decoded independently; output is spooled with back-pressure.
+Without a `shellPath` setting, Windows sessions prefer Git Bash from Git for Windows when installed.
+The model's primary shell tool, user `!` commands and RPC `bash` use Git Bash. The model also gets
+`powershell` if PowerShell 7 or Windows PowerShell 5.1 resolves, for tasks bash cannot do on Windows.
+Windows hooks keep using PowerShell. Windows sessions without Git Bash use PowerShell for all shell
+entry points. An explicit `shellPath` selects a single backend. Other platforms default to bash.
+The shell tool descriptions and schemas are fixed at startup. Extension `exec` directly spawns an
+executable and argv. Script text never travels through the command line for PowerShell. Process trees
+are owned (process group on POSIX, tree termination on Windows) and every wait has an absolute deadline.
+stdout and stderr are decoded independently and output is spooled with back-pressure.
 
-Interactive and RPC generations own a task manager in `tools/tasks`. It follows the same backend
-and output pipeline when a foreground call detaches. The runtime routes terminal notices through
-its existing follow-up queue. Generation handover and disposal stop and join shell tasks before
+Interactive and RPC generations own one task manager in `tools/tasks` shared by both shell tools.
+Each task retains its backend and output pipeline when a foreground call detaches. The runtime routes
+terminal notices through its existing follow-up queue. Generation handover and disposal stop and join shell tasks before
 closing the journal. A restored journal replays notices as custom messages.
 
 ### D6 — Machine output is a reserved channel (MODE-01…-08)

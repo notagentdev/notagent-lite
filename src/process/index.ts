@@ -269,6 +269,7 @@ export { powerShellArgs, runPowerShell } from "./powershell.ts";
 export {
 	createShellResolver,
 	deferShellBackend,
+	findGitBash,
 	resolveShellBackend,
 	type ShellBackend,
 	type ShellDialect,

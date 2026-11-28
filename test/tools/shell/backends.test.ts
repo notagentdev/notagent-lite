@@ -3,7 +3,14 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { expect, test } from "vitest";
+import { configuredSessionShell } from "../../../src/cli/startup.ts";
 import { captureOwned } from "../../../src/process/index.ts";
+import {
+	createCodingTools,
+	getBuiltInToolNames,
+	getDefaultToolNames,
+	type ShellSettings,
+} from "../../../src/tools/index.ts";
 import { createShellResolver, resolveShellBackend, type ShellDiscovery } from "../../../src/tools/shell/index.ts";
 import { posixOnly } from "../../platform.ts";
 
@@ -38,6 +45,93 @@ function windowsDiscovery(
 const pathPwsh = "D:\\bin\\pwsh.exe";
 const standardPwsh = "D:\\Programs\\PowerShell\\7\\pwsh.exe";
 const system51 = "D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+const standardGitBash = "D:\\Programs\\Git\\bin\\bash.exe";
+const git = "D:\\bin\\git.exe";
+const bashVersion = "notagent-lite-shell:5.2.15\n";
+const pwshVersion = "notagent-lite-Core:7.6\n";
+
+function sessionShell(io: ShellDiscovery, settings: ShellSettings = {}, platform: NodeJS.Platform = "win32") {
+	return configuredSessionShell({ platform, env: io.env, shellDiscovery: io }, io.cwd, settings);
+}
+
+test("prefers a standard Git Bash installation and puts the secondary PowerShell tool immediately after Bash", async () => {
+	const { io, launches } = windowsDiscovery({
+		[standardGitBash]: bashVersion,
+		[pathPwsh]: pwshVersion,
+		[git]: "E:/Tools/Git/usr/bin/sh.exe\n",
+	});
+	const { shell, hookShell } = await sessionShell(io);
+	const tools = createCodingTools(cwd, undefined, shell);
+	expect(getBuiltInToolNames(shell)).toEqual(["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"]);
+	expect(tools.map(({ name }) => name)).toEqual(["read", "bash", "powershell", "edit", "write"]);
+	expect(tools[1]).toMatchObject({
+		description: createCodingTools(cwd, undefined, { ...shell, secondaryPowerShell: undefined })[1]?.description,
+		promptSnippet: "Execute bash commands (ls, grep, find, etc.)",
+	});
+	expect(tools[2]).toMatchObject({
+		description: expect.stringContaining("accessing the registry"),
+		promptSnippet: expect.stringContaining("Bash is the primary shell."),
+	});
+	expect(launches.map(({ file }) => file)).toEqual([pathPwsh]);
+	expect(hookShell.dialect).toBe("pwsh");
+});
+
+test("finds Git Bash in a nonstandard installation through git var and keeps Windows PowerShell 5.1 available", async () => {
+	const executable = "E:\\Tools\\Git\\bin\\bash.exe";
+	const { io, launches } = windowsDiscovery({
+		[git]: "E:/Tools/Git/usr/bin/sh.exe\n",
+		[executable]: bashVersion,
+		[system51]: "notagent-lite-Desktop:5.1\n",
+	});
+	const { shell } = await sessionShell(io);
+	expect(shell).toMatchObject({
+		dialect: "bash",
+		secondaryPowerShell: { dialect: "powershell", executable: system51 },
+	});
+	expect(launches.map(({ file }) => file)).toEqual([git, system51]);
+});
+
+test("ignores WSL and other PATH Bash entries and keeps default PowerShell discovery lazy", async () => {
+	const { io, checked, launches } = windowsDiscovery(
+		{ "D:\\Windows\\System32\\bash.exe": bashVersion, "D:\\bin\\bash.exe": bashVersion, [pathPwsh]: pwshVersion },
+		{ Path: "D:\\bin;D:\\Windows\\System32" },
+	);
+	const { shell } = await sessionShell(io);
+	expect(getDefaultToolNames(shell)).toEqual(["read", "powershell", "edit", "write"]);
+	expect(createCodingTools(cwd, undefined, shell)[1]).toMatchObject({ promptSnippet: "Execute PowerShell commands" });
+	expect(checked).toEqual([standardGitBash, git, "D:\\Windows\\System32\\git.exe"]);
+	expect(launches).toEqual([]);
+});
+
+test("offers only Bash when Git Bash resolves and neither PowerShell edition is available", async () => {
+	const { io } = windowsDiscovery({ [standardGitBash]: bashVersion });
+	const { shell } = await sessionShell(io);
+	expect(getDefaultToolNames(shell)).toEqual(["read", "bash", "edit", "write"]);
+});
+
+test.each([
+	{ settings: { shell: "bash" }, dialect: "bash", tool: "bash" },
+	{ settings: { shell: "powershell" }, dialect: "powershell", tool: "powershell" },
+	{ settings: { shellPath: pathPwsh }, dialect: "pwsh", tool: "powershell" },
+] as const)(
+	"keeps one shell tool and skips automatic discovery with explicit $settings",
+	async ({ settings, dialect, tool }) => {
+		const { io, checked } = windowsDiscovery({ [standardGitBash]: bashVersion, [pathPwsh]: pwshVersion });
+		const { shell, hookShell } = await sessionShell(io, settings);
+		expect(shell.dialect).toBe(dialect);
+		expect(hookShell).toBe(shell);
+		expect(getDefaultToolNames(shell)).toEqual(["read", tool, "edit", "write"]);
+		expect(checked).toEqual([]);
+	},
+);
+
+test("keeps non-Windows sessions on Bash without checking for Git Bash", async () => {
+	const { io, checked } = windowsDiscovery({ [standardGitBash]: bashVersion, [pathPwsh]: pwshVersion });
+	const { shell, hookShell } = await sessionShell(io, {}, "darwin");
+	expect(hookShell).toBe(shell);
+	expect(getDefaultToolNames(shell)).toEqual(["read", "bash", "edit", "write"]);
+	expect(checked).toEqual([]);
+});
 
 test("probes Windows PATH PowerShell first and shares the probe for the session", async () => {
 	const { checked, io, launches } = windowsDiscovery({

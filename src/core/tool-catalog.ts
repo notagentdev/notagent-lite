@@ -15,7 +15,7 @@ import {
 	createTaskToolDefinitions,
 	createToolDefinition,
 	getDefaultToolNames,
-	type ShellRunner,
+	type SessionShell,
 	type ShellSessionPolicy,
 	TASK_TOOL_NAMES,
 	type ToolsOptions,
@@ -78,7 +78,7 @@ export class ToolCatalog {
 	constructor(
 		runner: ExtensionRunner,
 		cwd: string,
-		backend: ShellRunner,
+		backend: SessionShell,
 		options: {
 			active?: string[];
 			/** The `defaultTools` setting resolved against the default tools; undefined keeps them. */

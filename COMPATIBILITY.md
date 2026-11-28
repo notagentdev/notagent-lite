@@ -64,7 +64,7 @@ rows and the tree shows them under its all-entries filter.
 | `createBashTool` | adapter (difference: backend is selected on first execute and descriptions become backend-specific when resolved) |
 | `createBashToolDefinition` | adapter (difference: backend is selected on first execute and descriptions become backend-specific when resolved) |
 | `createCodemodeExtension` | adapter (difference: notagent-lite's code mode factory with optional runtime settings) |
-| `createCodingTools` | adapter (difference: uses PowerShell on Windows and bash elsewhere) |
+| `createCodingTools` | adapter (difference: standalone extension calls use PowerShell on Windows and bash elsewhere, session coding tools follow the startup selection below) |
 | `createEditTool` | adapter (difference: uses atomic writes with notagent-lite’s edit and output handling) |
 | `createEditToolDefinition` | adapter (difference: uses atomic writes with notagent-lite’s edit and output handling) |
 | `createEventBus` | same |
@@ -321,6 +321,17 @@ The goal extension registers three model-only tools by default. They remain visi
 `codemode.mode: "only"` and follow explicit tool selections and exclusions. Goal state changes
 keep the tool declarations stable. Interactive and RPC modes support automatic continuation.
 [Goal specification](docs/spec/goal.md)
+
+## Windows session shells
+
+- Windows sessions automatically select Git Bash from Git for Windows when `shellPath` is not
+  set. The session tool list and the backend-aware `getDefaultToolNames` and `createCodingTools`
+  factories put `bash` first among the shell tools and include `powershell` only when PowerShell
+  resolves. The PowerShell description and prompt snippet reserve it for tasks bash cannot do on
+  Windows. Explicit tool lists still apply.
+- User `!` commands and RPC `bash` follow the primary session shell. Windows hooks use PowerShell
+  in Git Bash sessions. Without Git Bash, Windows sessions default to PowerShell. An explicit
+  `shellPath` uses a single backend.
 
 ## Background shell tasks
 

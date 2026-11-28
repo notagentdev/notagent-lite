@@ -1,12 +1,12 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { EventEmitter, once } from "node:events";
-import { openSync, WriteStream } from "node:fs";
+import { openSync, readFileSync, WriteStream } from "node:fs";
 import { mkdir, open, readFile, writeFile } from "node:fs/promises";
 import { Socket } from "node:net";
 import { join, win32 } from "node:path";
 import { Readable } from "node:stream";
 import { promisify } from "node:util";
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall, getCurrentTools } from "@earendil-works/pi-ai";
 import { expect, it, vi } from "vitest";
 import { openModeOutput } from "../../src/cli/entry.ts";
 import { TrustStore } from "../../src/config/index.ts";
@@ -179,7 +179,7 @@ posixOnly("requires the POSIX mkfifo command").test(
 	},
 );
 
-it("answers without probing a blocked Windows shell when no tools or hooks need one", async () => {
+it("answers without probing PowerShell when Git Bash is absent and no tools or hooks need a shell", async () => {
 	const { baseArgs, run } = await fixture([fauxAssistantMessage("hello")]);
 	const access = vi.fn(async () => {
 		throw Object.assign(new Error("blocked by policy"), { code: "EACCES" });
@@ -197,8 +197,144 @@ it("answers without probing a blocked Windows shell when no tools or hooks need 
 	});
 	expect(await result.done, result.stderr.text()).toBe(0);
 	expect(result.stdout.text()).toContain("hello");
-	expect(access).not.toHaveBeenCalled();
+	expect(access).toHaveBeenCalledExactlyOnceWith(win32.join(target, "git.exe"), 0);
 });
+
+it.each([
+	{ settings: {}, flags: ["--tools", "powershell"], names: ["powershell"] },
+	{ settings: { defaultTools: ["bash"] }, flags: [], names: ["bash"] },
+	{ settings: { shellPath: "D:\\bin\\pwsh.exe" }, flags: [], names: ["read", "powershell", "edit", "write"] },
+])("honors Windows shell and tool selections in $settings with $flags", async ({ settings, flags, names }) => {
+	const { baseArgs, cwd, agentDir, run } = await fixture([
+		({ messages }) => {
+			expect(
+				getCurrentTools(messages)
+					.map(({ name }) => name)
+					.slice(0, names.length),
+			).toEqual(names);
+			expect(getCurrentTools(messages).filter(({ name }) => name === "bash" || name === "powershell")).toHaveLength(1);
+			return fauxAssistantMessage("Selection verified");
+		},
+	]);
+	await mkdir(agentDir);
+	await writeFile(join(agentDir, "settings.json"), JSON.stringify(settings));
+	const access = vi.fn(async () => {});
+	const result = run([...baseArgs, "--offline", "--print", "--no-session", ...flags, "Check tools"], {
+		platform: "win32",
+		shellDiscovery: {
+			arch: "x64",
+			cwd,
+			env: { Path: "D:\\bin", ProgramFiles: "D:\\Programs" },
+			access,
+			spawn(file, args, options) {
+				expect(file).toBe("D:\\bin\\pwsh.exe");
+				expect(args).toContain("-NonInteractive");
+				return spawn(process.execPath, ["-e", "console.log('notagent-lite-Core:7.6')"], { ...options, cwd });
+			},
+		},
+	});
+	expect(await result.done, result.stderr.text()).toBe(0);
+	expect(result.stdout.text()).toContain("Selection verified");
+	if ("shellPath" in settings) expect(access).not.toHaveBeenCalled();
+});
+
+it("uses Git Bash for user commands and RPC, and PowerShell for hooks and secondary code mode calls", async () => {
+	const { baseArgs, cwd, agentDir, run } = await fixture([
+		({ messages }) => {
+			expect(
+				getCurrentTools(messages)
+					.map(({ name }) => name)
+					.slice(0, 5),
+			).toEqual(["read", "bash", "powershell", "edit", "write"]);
+			return fauxAssistantMessage(
+				fauxToolCall("codemode", {
+					code: 'await tools.bash({command: "code-bash"}); return await tools.powershell({command: "code-powershell"})',
+				}),
+				{ stopReason: "toolUse" },
+			);
+		},
+		fauxAssistantMessage("Shell calls finished"),
+	]);
+	const bash = "D:\\Programs\\Git\\bin\\bash.exe";
+	const pwsh = "D:\\bin\\pwsh.exe";
+	const calls: { file: string; script: string }[] = [];
+	const shellDiscovery = {
+		arch: "x64" as const,
+		cwd,
+		env: { Path: "D:\\bin", ProgramFiles: "D:\\Programs" },
+		access: async (file: unknown) => {
+			if (file !== bash && file !== pwsh) throw Object.assign(new Error("Missing"), { code: "ENOENT" });
+		},
+		spawn: ((file, args, options) => {
+			const filePath = options.env?.NOTAGENT_LITE_POWERSHELL_SCRIPT;
+			if (file === pwsh && filePath) {
+				const script = readFileSync(filePath, "utf8");
+				calls.push({ file, script });
+				return spawn(
+					process.execPath,
+					["-e", "process.stdout.write(process.argv[1])", script === "hook-powershell" ? "" : script],
+					{ ...options, cwd },
+				);
+			}
+			const script = args[1] ?? "";
+			if (file === bash && !script.includes("BASH_VERSION")) calls.push({ file, script });
+			const output =
+				file === pwsh ? "notagent-lite-Core:7.6" : script.includes("BASH_VERSION") ? "notagent-lite-shell:5.2" : script;
+			return spawn(process.execPath, ["-e", "console.log(process.argv[1])", output], { ...options, cwd });
+		}) satisfies SpawnProcess,
+	};
+	await mkdir(agentDir);
+	await writeFile(join(agentDir, "hooks.json"), JSON.stringify([{ event: "PreToolUse", command: "hook-powershell" }]));
+	const host = vi.spyOn(interactive, "runInteractiveMode").mockImplementationOnce(async (runtime) => {
+		await runtime.initialize();
+		expect(await runtime.executeUserShell("!user-bash")).toMatchObject({ output: "user-bash\n" });
+		return 0;
+	});
+	try {
+		const interactiveRun = run([...baseArgs, "--offline", "--no-session"], {
+			platform: "win32",
+			shellDiscovery,
+			stdin: Object.assign(Readable.from([]), { isTTY: true }),
+			stdout: Object.assign(capture().stream, { isTTY: true }),
+		});
+		expect(await interactiveRun.done, interactiveRun.stderr.text()).toBe(0);
+		expect(host).toHaveBeenCalledOnce();
+	} finally {
+		host.mockRestore();
+	}
+	const input = piped();
+	const rpc = run([...baseArgs, "--offline", "--mode", "rpc", "--no-session", "--tools", "+codemode"], {
+		stdin: input,
+		platform: "win32",
+		shellDiscovery,
+	});
+	try {
+		input.write('{"type":"bash","id":"bash","command":"rpc-bash"}\n');
+		await vi.waitFor(
+			() => expect(rpc.stdout.text().includes('"command":"bash","success":true'), rpc.stderr.text()).toBe(true),
+			{
+				timeout: 5000,
+			},
+		);
+		input.write('{"type":"prompt","id":"prompt","message":"Call both shells"}\n');
+		await vi.waitFor(() => expect(rpc.stdout.text().includes('"type":"agent_settled"'), rpc.stderr.text()).toBe(true), {
+			timeout: 5000,
+		});
+		expect(rpc.stdout.text()).toContain("Shell calls finished");
+		expect(rpc.stdout.text()).toContain("code-powershell");
+		expect(calls.filter(({ file }) => file === bash).map(({ script }) => script)).toEqual([
+			"user-bash",
+			"rpc-bash",
+			"code-bash",
+		]);
+		expect(calls.filter(({ file }) => file === pwsh).map(({ script }) => script)).toEqual(
+			expect.arrayContaining(["hook-powershell", "code-powershell"]),
+		);
+	} finally {
+		input.end();
+		expect(await rpc.done, rpc.stderr.text()).toBe(0);
+	}
+}, 15_000);
 
 it.each(["print", "json", "rpc"] as const)(
 	"waits for Windows process-tree shutdown and releases the %s session lock after Ctrl+C",
@@ -257,7 +393,7 @@ it.each(["print", "json", "rpc"] as const)(
 					cwd: "D:\\workspace",
 					env: { Path: "D:\\bin", SYSTEMROOT: "D:\\Windows" },
 					access: async (path) => {
-						expect(path).toBe(executable);
+						if (path !== executable) throw Object.assign(new Error("Missing"), { code: "ENOENT" });
 					},
 					spawn: launch,
 				},

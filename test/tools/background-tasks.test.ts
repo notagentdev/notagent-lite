@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { type ShellRunner, spawnOwned } from "../../src/process/index.ts";
 import {
 	createBashToolDefinition,
+	createCodingToolDefinitions,
 	createTaskToolDefinitions,
 	ShellTaskManager,
 	taskNotification,
@@ -57,6 +58,49 @@ async function start(command: string, input: { timeout?: number; disable_timeout
 	logs.add(required(started.details?.fullOutputPath));
 	return { id, started };
 }
+
+it("shares task IDs, list results, deadlines and foreground detachment across Bash and PowerShell", async () => {
+	const { runner } = await fixture();
+	const context = runner.createToolContext("shell", undefined);
+	const definitions = createCodingToolDefinitions(
+		directory,
+		undefined,
+		{ ...shell, secondaryPowerShell: { ...shell, dialect: "pwsh" } },
+		{ tasks: manager },
+	);
+	const bash = required(definitions.find(({ name }) => name === "bash"));
+	const powerShell = required(definitions.find(({ name }) => name === "powershell"));
+	const list = required(createTaskToolDefinitions(manager).find(({ name }) => name === "task_list"));
+	const execute = async (tool: typeof bash, input: object) => {
+		const result = await tool.execute(tool.name, input, undefined, undefined, context);
+		logs.add(required(result.details?.fullOutputPath));
+		return required(result.details?.taskId);
+	};
+	for (const [manual, timed] of [
+		[bash, powerShell],
+		[powerShell, bash],
+	] as const) {
+		const first = execute(manual, { command: gated, description: manual.name });
+		await vi.waitFor(() => expect(manager.detachForeground()).toBe(true));
+		const firstId = await first;
+		const secondId = await execute(timed, {
+			command: gated,
+			description: timed.name,
+			run_in_background: true,
+			timeout: 0.5,
+		});
+		expect(secondId).not.toBe(firstId);
+		expect(manager.runningCount).toBe(2);
+		expect(await list.execute("list", {}, undefined, undefined, context)).toMatchObject({
+			content: [{ text: expect.stringContaining(firstId) }],
+			details: { count: 2 },
+		});
+		await vi.waitFor(() => expect(manager.get(secondId)?.task.status).toBe("timed_out"));
+		await manager.stop(firstId, "Test ended");
+	}
+	expect(manager.runningCount).toBe(0);
+	expect(manager.list(true, 20)).toHaveLength(4);
+});
 
 it("starts immediately, lists only active tasks by default, and reports live and completed output", async () => {
 	const { id, started } = await start(gated);

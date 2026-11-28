@@ -108,7 +108,7 @@ export interface ShellSessionPolicy {
 	tasks?: ShellTaskManager;
 }
 export type ShellToolOptions = BashToolOptions &
-	ShellSettings & { backend?: ShellRunner; session?: ShellSessionPolicy };
+	ShellSettings & { backend?: ShellRunner; session?: ShellSessionPolicy; secondaryPowerShell?: boolean };
 export type ShellOperationsOptions = ShellSettings & { backend?: ShellRunner; agentDir?: string };
 
 export const SHELL_GUIDELINES = [
@@ -301,11 +301,16 @@ function metadata(name: ToolName, cwd: string, options: ShellToolOptions, backen
 	const background = tasks
 		? `\n\nWith \`run_in_background\` the command starts as a task and returns its ID immediately. A short \`description\` is required. Background commands default to ${DEFAULT_SHELL_TIMEOUT}s and allow up to ${MAX_BACKGROUND_TIMEOUT}s, or no deadline with \`disable_timeout\`. Use this for builds, tests, watchers and servers. The result arrives on its own. Keep working or end your turn instead of polling task_output. Use task_stop only to cancel.`
 		: "";
+	const role =
+		name === "powershell" && options.secondaryPowerShell
+			? "Bash is the primary shell. Use PowerShell only for tasks bash cannot do on Windows, such as accessing the registry, managing services, or using Windows-only cmdlets and .NET APIs."
+			: undefined;
 	return {
 		name,
 		label: name,
-		description: `Execute a command in ${shellName}${version} with working directory ${cwd}. The shell is non-interactive and profile-free, and stdin is closed. ${deadline} Returns the combined stdout and stderr tail, capped at ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB. If truncated, full output is saved to a temporary file.${advice}${background}`,
-		promptSnippet: name === "bash" ? "Execute bash commands (ls, grep, find, etc.)" : "Execute PowerShell commands",
+		description: `Execute a command in ${shellName}${version} with working directory ${cwd}. The shell is non-interactive and profile-free, and stdin is closed. ${deadline} Returns the combined stdout and stderr tail, capped at ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB. If truncated, full output is saved to a temporary file.${role ? ` ${role}` : ""}${advice}${background}`,
+		promptSnippet:
+			name === "bash" ? "Execute bash commands (ls, grep, find, etc.)" : (role ?? "Execute PowerShell commands"),
 		promptGuidelines: options.exposeSessionEnvironment === false ? undefined : [...SHELL_GUIDELINES],
 		parameters: tasks ? backgroundParameters : options.session ? sessionParameters : parameters,
 		outputSchema: tasks ? backgroundOutputSchema : outputSchema,

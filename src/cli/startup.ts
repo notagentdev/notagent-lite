@@ -27,11 +27,14 @@ import type { PackageResolution } from "../packages/index.ts";
 import {
 	createShellResolver,
 	deferShellBackend,
+	findGitBash,
 	processHost,
 	type ShellDiscovery,
 	type ShellRunner,
+	type ShellSettings,
 } from "../process/index.ts";
 import type { SessionManager } from "../session/index.ts";
+import type { SessionShell } from "../tools/index.ts";
 import { type Args, parseArgs } from "./args.ts";
 import { startupBuiltins, toolExclusions, toolSelection } from "./builtins.ts";
 import type { TerminalStreams } from "./session.ts";
@@ -55,14 +58,52 @@ const absolutePaths = (paths: string[] | undefined, base: string) =>
 	paths?.map((path) => (/^-?builtin:/.test(path) ? path : resolve(base, expandHome(path))));
 
 export function configuredShell(startup: StartupOptions, cwd: string, shellPath?: string): ShellRunner {
-	const { env, platform, shellDiscovery } = startup;
-	const selection = { shellPath };
-	const discover = createShellResolver(
-		selection,
-		platform,
-		shellDiscovery ?? { ...processHost, cwd, env, arch: process.arch, access },
+	const settings = { shellPath };
+	return deferShellBackend(
+		createShellResolver(settings, startup.platform, discoveryFor(startup, cwd)),
+		settings,
+		startup.platform,
 	);
-	return deferShellBackend(discover, selection, platform);
+}
+
+type ShellStartup = Pick<StartupOptions, "env" | "platform" | "shellDiscovery">;
+
+function discoveryFor({ env, shellDiscovery }: ShellStartup, cwd: string): ShellDiscovery {
+	return shellDiscovery ?? { ...processHost, cwd, env, arch: process.arch, access };
+}
+
+function withShellPrefix(backend: ShellRunner, prefix: string | undefined): ShellRunner {
+	return prefix ? { ...backend, run: (script, spawn) => backend.run(`${prefix}\n${script}`, spawn) } : backend;
+}
+
+export async function configuredSessionShell(
+	startup: ShellStartup,
+	cwd: string,
+	{ shell, shellPath, shellCommandPrefix }: ShellSettings,
+): Promise<{ shell: SessionShell; hookShell: ShellRunner }> {
+	const platform = startup.platform ?? process.platform;
+	const io = discoveryFor(startup, cwd);
+	const selection = { shell, shellPath };
+	const resolveHookShell = createShellResolver(selection, platform, io);
+	const hookShell = deferShellBackend(resolveHookShell, selection, platform);
+	if (platform === "win32" && shell === undefined && shellPath === undefined) {
+		const gitBash = await findGitBash(io);
+		if (gitBash) {
+			const powerShell = await resolveHookShell().catch(() => undefined);
+			const primary = { shell: "bash", shellPath: gitBash, shellCommandPrefix };
+			return {
+				shell: {
+					...deferShellBackend(createShellResolver(primary, platform, io), primary, platform),
+					secondaryPowerShell: powerShell && withShellPrefix(powerShell, shellCommandPrefix),
+				},
+				hookShell,
+			};
+		}
+	}
+	return {
+		shell: withShellPrefix(hookShell, shellCommandPrefix),
+		hookShell,
+	};
 }
 
 export async function createModels(
@@ -280,7 +321,10 @@ export async function buildServices(options: GenerationOptions) {
 		if (args.tuiMode) settings.applyOverrides({ tuiMode: args.tuiMode });
 		if (args.verbose) settings.applyOverrides({ quietStartup: false });
 		if (args.models) settings.applyOverrides({ enabledModels: args.models });
-		const hookShell = configuredShell(options, cwd, settings.getShellPath());
+		const { shell, hookShell } = await configuredSessionShell(options, cwd, {
+			shellPath: settings.getShellPath(),
+			shellCommandPrefix: settings.getShellCommandPrefix(),
+		});
 		models = await createModels(options, cwd, signal, hookShell);
 		const { loaded, packages, parsed } = await loadExtensionsFor(options, cwd, settings, models, preloaded);
 		loadedRuntime = loaded.runtime;
@@ -299,7 +343,6 @@ export async function buildServices(options: GenerationOptions) {
 			systemPrompt: args.systemPrompt,
 			appendSystemPrompt: args.appendSystemPrompt,
 		});
-		const prefix = settings.getShellCommandPrefix();
 		const packagePaths = {
 			skillPaths: args.noSkills
 				? []
@@ -318,9 +361,6 @@ export async function buildServices(options: GenerationOptions) {
 				? resources.reload({ extensionPaths: packagePaths })
 				: undefined,
 		]);
-		const shell: ShellRunner = prefix
-			? { ...hookShell, run: (script, spawn) => hookShell.run(`${prefix}\n${script}`, spawn) }
-			: hookShell;
 		signal.throwIfAborted();
 		const { tools, modifiers } = toolSelection(parsed);
 		const dependencies: SessionDependencies = {
