@@ -1,6 +1,6 @@
 # A4 — Built-in tools, shell execution, run modes, and provider wiring
 
-This audit describes the vendored `referenz/` checkout, which declares coding-agent and pi-ai version 1.6.0 (`package.json:2–3`, `../ai/package.json:2–3`). References beginning with `src/` or `docs/` are relative to `referenz/packages/coding-agent/`. References beginning with `../ai/` or `../agent/` identify sibling packages. Findings are based on source inspection unless explicitly marked otherwise. Windows execution and live provider calls were outside this source audit.
+This audit describes the [pi repository](https://github.com/earendil-works/pi) at commit `c11a73b`, which declares coding-agent and pi-ai version 1.6.0 (`package.json:2–3`, `../ai/package.json:2–3`). References beginning with `src/` or `docs/` are relative to its `packages/coding-agent/`. References beginning with `../ai/` or `../agent/` identify sibling packages. Findings are based on source inspection unless explicitly marked otherwise. Windows execution and live provider calls were outside this source audit.
 
 ## 1. Tool contracts and implementation
 

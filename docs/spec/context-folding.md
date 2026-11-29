@@ -1,6 +1,6 @@
 # Context folding
 
-Source citations beginning with `core/` or `modes/` are relative to notagent's `crates/notagent/src/`. Other notagent paths are relative to its repository root. Pi citations are relative to `referenz/`.
+Source citations beginning with `core/` or `modes/` are relative to notagent's `crates/notagent/src/`. Other notagent paths are relative to its repository root. Pi citations are relative to the root of the [pi repository](https://github.com/earendil-works/pi) at commit `c11a73b`.
 
 ## Model interface
 

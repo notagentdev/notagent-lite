@@ -1,6 +1,6 @@
 # A3 · Pi extension compatibility surface
 
-Reference: the vendored coding-agent 1.6.0. Paths in this report are relative to `referenz/packages/coding-agent/`. `types`, `runner` and `loader` refer to the corresponding files under `src/core/extensions/`. `session`, `runtime`, `resources` and `packages` refer to `src/core/{agent-session,agent-session-runtime,resource-loader,package-manager}.ts`. `loop` is `../agent/src/agent-loop.ts`. The source governs when guide and implementation differ.
+Reference: coding-agent 1.6.0 in the [pi repository](https://github.com/earendil-works/pi) at commit `c11a73b`. Paths in this report are relative to its `packages/coding-agent/`. `types`, `runner` and `loader` refer to the corresponding files under `src/core/extensions/`. `session`, `runtime`, `resources` and `packages` refer to `src/core/{agent-session,agent-session-runtime,resource-loader,package-manager}.ts`. `loop` is `../agent/src/agent-loop.ts`. The source governs when guide and implementation differ.
 
 ## Event dispatch
 

@@ -1,6 +1,6 @@
 # A1 audit — agent loop, session runtime, store, and compaction
 
-This audit covers the local pi reference implementation and its session-format and compaction documentation. Findings are verified by tracing source paths. Focused in-memory checks also ran the extracted control-flow or projection functions for CORE-02, CORE-11, CORE-12, CORE-15, CORE-16, and CORE-18, with dependencies stubbed where needed. The review did not run a live provider or a full integration suite. Evidence paths below are relative to `referenz/packages/`.
+This audit covers the local pi reference implementation and its session-format and compaction documentation. Findings are verified by tracing source paths. Focused in-memory checks also ran the extracted control-flow or projection functions for CORE-02, CORE-11, CORE-12, CORE-15, CORE-16, and CORE-18, with dependencies stubbed where needed. The review did not run a live provider or a full integration suite. Evidence paths below are relative to `packages/` of the [pi repository](https://github.com/earendil-works/pi) at commit `c11a73b`.
 
 The largest design risks are split ownership of queue and transcript state, cancellation without a single commit boundary, and session replacement before the new runtime is ready. The biggest recurring cost is rebuilding the active projection from the full session on each model request.
 

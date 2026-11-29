@@ -1,6 +1,6 @@
 # Lifecycle hooks
 
-Source citations beginning with `core/`, `modes/`, `config.rs` or `main_app.rs` are relative to notagent's `crates/notagent/src/`. Other notagent paths are relative to its repository root. Pi citations are relative to `referenz/`.
+Source citations beginning with `core/`, `modes/`, `config.rs` or `main_app.rs` are relative to notagent's `crates/notagent/src/`. Other notagent paths are relative to its repository root. Pi citations are relative to the root of the [pi repository](https://github.com/earendil-works/pi) at commit `c11a73b`.
 
 ## Declaration and selection
 

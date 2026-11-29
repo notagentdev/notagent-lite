@@ -1,6 +1,6 @@
 # A3 · Audit of Pi's extension host
 
-Reference: coding-agent 1.6.0 in `referenz/packages/coding-agent/`. Paths are relative to that directory. Findings are based on static control-flow inspection. The failure scenarios describe consequences of the cited code. Startup and rendering costs have no benchmark measurements here.
+Reference: coding-agent 1.6.0 in `packages/coding-agent/` of the [pi repository](https://github.com/earendil-works/pi) at commit `c11a73b`. Paths are relative to that directory. Findings are based on static control-flow inspection. The failure scenarios describe consequences of the cited code. Startup and rendering costs have no benchmark measurements here.
 
 ## Findings
 
