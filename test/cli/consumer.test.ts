@@ -6,13 +6,15 @@ import { expect, it } from "vitest";
 import { stageRelease } from "./release-fixture.ts";
 
 const exec = promisify(execFile);
+// A real pack plus an offline install of every dependency takes about a minute on a developer machine.
+const NPM_TIMEOUT = 150_000;
 const runNpm = (args: string[], cwd: string) =>
 	process.platform === "win32"
-		? exec("cmd.exe", ["/d", "/s", "/c", "npm", ...args], { cwd, timeout: 55_000 })
-		: exec("npm", args, { cwd, timeout: 55_000 });
+		? exec("cmd.exe", ["/d", "/s", "/c", "npm", ...args], { cwd, timeout: NPM_TIMEOUT })
+		: exec("npm", args, { cwd, timeout: NPM_TIMEOUT });
 
 it("packs documentation and the renderer and runs an isolated npm consumer under both pi scopes", {
-	timeout: 65_000,
+	timeout: 2 * NPM_TIMEOUT + 60_000,
 }, async (test) => {
 	const { cwd, temporary } = await stageRelease(test);
 	const agentDir = join(temporary, "agent");
