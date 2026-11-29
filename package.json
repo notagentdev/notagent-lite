@@ -3,6 +3,12 @@
 	"version": "0.1.0",
 	"description": "A minimal terminal coding agent, compatible with pi extensions",
 	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/notagentdev/notagent-lite.git"
+	},
+	"homepage": "https://github.com/notagentdev/notagent-lite#readme",
+	"bugs": "https://github.com/notagentdev/notagent-lite/issues",
 	"type": "module",
 	"main": "./dist/index.js",
 	"types": "./dist/index.d.ts",
