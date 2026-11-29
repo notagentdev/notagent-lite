@@ -194,7 +194,12 @@ export function spawnOwned(
 		if (options.stdin !== undefined && child.stdin) {
 			child.stdin.on("error", (error: NodeJS.ErrnoException) => {
 				// A child is allowed to exit or stop reading without consuming all input.
-				if (error.code !== "EPIPE" && error.code !== "ECONNRESET" && error.code !== "ERR_STREAM_DESTROYED") {
+				if (
+					error.code !== "EPIPE" &&
+					error.code !== "ECONNRESET" &&
+					error.code !== "ERR_STREAM_DESTROYED" &&
+					!(host.platform === "win32" && error.code === "EOF")
+				) {
 					streamError(error);
 				}
 			});

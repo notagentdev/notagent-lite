@@ -36,7 +36,12 @@ function windowsDiscovery(
 			launches.push({ file, args });
 			const version = executables[file];
 			if (version === undefined) throw Object.assign(new Error("Missing"), { code: "ENOENT" });
-			return spawn(process.execPath, ["-e", `process.stdout.write(${JSON.stringify(version)})`], { ...options, cwd });
+			// Keep the synthetic PATH for discovery. The real Windows child needs its host environment.
+			return spawn(process.execPath, ["-e", `process.stdout.write(${JSON.stringify(version)})`], {
+				...options,
+				cwd,
+				env: process.env,
+			});
 		},
 	};
 	return { checked, io, launches };

@@ -20,10 +20,10 @@ it("packs documentation and the renderer and runs an isolated npm consumer under
 	const agentDir = join(temporary, "agent");
 	const consumer = join(temporary, "consumer");
 	await mkdir(consumer);
-	const { stdout } = await runNpm(
-		["pack", "--json", "--pack-destination", process.platform === "win32" ? `"${temporary}"` : temporary],
-		cwd,
-	);
+	// npm otherwise walks up to an ancestor package when the temp root is inside a checkout.
+	await writeFile(join(consumer, "package.json"), '{"private":true}\n');
+	// Pass a relative destination so cmd.exe does not have to reparse a quoted path.
+	const { stdout } = await runNpm(["pack", "--json", "--pack-destination", ".."], cwd);
 	const [pack]: { filename: string; files: { path: string }[] }[] = JSON.parse(stdout);
 	if (!pack) throw new Error("npm pack did not report an artifact");
 	const paths = pack.files.map(({ path }) => path);

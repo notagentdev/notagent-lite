@@ -229,7 +229,11 @@ it.each([
 			spawn(file, args, options) {
 				expect(file).toBe("D:\\bin\\pwsh.exe");
 				expect(args).toContain("-NonInteractive");
-				return spawn(process.execPath, ["-e", "console.log('notagent-lite-Core:7.6')"], { ...options, cwd });
+				return spawn(process.execPath, ["-e", "console.log('notagent-lite-Core:7.6')"], {
+					...options,
+					cwd,
+					env: process.env,
+				});
 			},
 		},
 	});
@@ -273,14 +277,18 @@ it("uses Git Bash for user commands and RPC, and PowerShell for hooks and second
 				return spawn(
 					process.execPath,
 					["-e", "process.stdout.write(process.argv[1])", script === "hook-powershell" ? "" : script],
-					{ ...options, cwd },
+					{ ...options, cwd, env: process.env },
 				);
 			}
 			const script = args[1] ?? "";
 			if (file === bash && !script.includes("BASH_VERSION")) calls.push({ file, script });
 			const output =
 				file === pwsh ? "notagent-lite-Core:7.6" : script.includes("BASH_VERSION") ? "notagent-lite-shell:5.2" : script;
-			return spawn(process.execPath, ["-e", "console.log(process.argv[1])", output], { ...options, cwd });
+			return spawn(process.execPath, ["-e", "console.log(process.argv[1])", output], {
+				...options,
+				cwd,
+				env: process.env,
+			});
 		}) satisfies SpawnProcess,
 	};
 	await mkdir(agentDir);
@@ -368,10 +376,15 @@ it.each(["print", "json", "rpc"] as const)(
 				return helper;
 			}
 			expect(file).toBe(executable);
+			// The fake discovery environment is only for selecting the executable.
 			if (!options.env?.NOTAGENT_LITE_POWERSHELL_SCRIPT) {
-				return spawn(process.execPath, ["-e", "console.log('notagent-lite-Core:7.6')"], { ...options, cwd });
+				return spawn(process.execPath, ["-e", "console.log('notagent-lite-Core:7.6')"], {
+					...options,
+					cwd,
+					env: process.env,
+				});
 			}
-			tool = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { ...options, cwd });
+			tool = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { ...options, cwd, env: process.env });
 			tool.once("spawn", () => started.resolve());
 			return tool;
 		};

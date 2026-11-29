@@ -8,16 +8,28 @@ const cwd = process.cwd();
 const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
 const native = (source: string) => `& ${quote(process.execPath)} -e ${quote(source)}`;
 
+const core =
+	process.platform === "win32"
+		? await resolveShellBackend({ shell: "pwsh" }).catch((error: unknown) => {
+				// Only allow a missing binary on developer machines. CI provides both editions.
+				if (!process.env.CI && error instanceof Error && error.message === "Could not resolve shell pwsh") {
+					process.stdout.write("Skipping PowerShell 7 transport tests: pwsh.exe is not installed.\n");
+					return undefined;
+				}
+				throw error;
+			})
+		: undefined;
+
 windowsOnly("requires Windows").suite("Windows PowerShell discovery and transport", () => {
 	for (const { dialect, edition, version } of [
 		{ dialect: "pwsh", edition: "Core", version: /^7\.\d+$/ },
 		{ dialect: "powershell", edition: "Desktop", version: /^5\.1$/ },
 	] as const) {
-		describe(`${dialect}.exe`, () => {
+		describe.skipIf(dialect === "pwsh" && !core)(`${dialect}.exe`, () => {
 			let backend: ShellBackend | undefined;
 
 			beforeAll(async () => {
-				backend = await resolveShellBackend({ shell: dialect });
+				backend = dialect === "pwsh" ? core : await resolveShellBackend({ shell: dialect });
 			});
 
 			function run(script: string) {
@@ -71,6 +83,16 @@ windowsOnly("requires Windows").suite("Windows PowerShell discovery and transpor
 				expect(result.outcome, JSON.stringify(result)).toEqual({ kind: "exited", code: 0, drained: true });
 				expect(result.stdout + result.stderr).toContain("native diagnostic");
 			});
+
+			if (dialect === "powershell") {
+				test("powershell.exe preserves a downstream error after redirected native stderr", async () => {
+					const result = await run(
+						`${native("console.error('native diagnostic')")} 2>&1 | ForEach-Object { Write-Error 'downstream failure' }`,
+					);
+					expect(result.outcome, JSON.stringify(result)).toEqual({ kind: "exited", code: 1, drained: true });
+					expect(result.stderr).toContain("downstream failure");
+				});
+			}
 		});
 	}
 

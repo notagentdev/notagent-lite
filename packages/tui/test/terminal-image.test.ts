@@ -6,6 +6,7 @@ import assert from "node:assert";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { pathToFileURL } from "node:url";
 import { Image, setImageTranscoder } from "../src/components/image.ts";
 import {
 	cropKittyImageLine,
@@ -828,12 +829,15 @@ describe("image cell sizing", () => {
 });
 
 describe("imageFallback", () => {
+	// The display keeps native separators while the hyperlink uses a file URL.
+	const homePath = join("~", ".pi", "agent", "shot.png");
+
 	it("shortens home-prefixed absolute paths without hyperlinks", () => {
 		setCapabilities({ images: null, trueColor: false, hyperlinks: false });
 		try {
 			const abs = join(homedir(), ".pi", "agent", "shot.png");
 			const result = imageFallback("image/png", { widthPx: 1280, heightPx: 720 }, abs);
-			assert.strictEqual(result, "[Image: ~/.pi/agent/shot.png [image/png] 1280x720]");
+			assert.strictEqual(result, `[Image: ${homePath} [image/png] 1280x720]`);
 		} finally {
 			resetCapabilitiesCache();
 		}
@@ -844,14 +848,12 @@ describe("imageFallback", () => {
 		try {
 			const abs = join(homedir(), ".pi", "agent", "shot.png");
 			const result = imageFallback("image/png", { widthPx: 10, heightPx: 10 }, abs);
-			assert.ok(result.includes("\x1b]8;;file://"), "expected OSC 8 file link");
 			assert.ok(
-				result.includes(abs.replaceAll("\\", "/")) || result.includes(abs),
-				"file URL should target absolute path",
+				result.includes(`\x1b]8;;${pathToFileURL(abs).href}\x1b\\`),
+				"expected an OSC 8 link to the absolute path",
 			);
-			// Visible text must use ~/... not the expanded home path.
 			const visible = result.replace(/\x1b\]8;;.*?\x1b\\/g, "");
-			assert.strictEqual(visible, "[Image: ~/.pi/agent/shot.png [image/png] 10x10]");
+			assert.strictEqual(visible, `[Image: ${homePath} [image/png] 10x10]`);
 		} finally {
 			resetCapabilitiesCache();
 		}

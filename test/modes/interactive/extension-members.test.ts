@@ -357,9 +357,9 @@ it("setEditorComponent preserves app controls and extension shortcuts on a forei
 	commands.terminal.key("\x0f");
 	await commands.see("Tool output: expanded");
 	commands.terminal.key("Foreign follow-up");
-	commands.terminal.key("\x1b\r");
+	commands.terminal.queueFollowUp();
 	await commands.see("Follow-up: Foreign follow-up");
-	commands.terminal.key("\x1b[1;3A");
+	commands.terminal.dequeue();
 	await vi.waitFor(() => expect(commands.runtime.pendingMessageCount).toBe(0));
 	commands.terminal.key("\x03");
 	commands.terminal.key("\x16");

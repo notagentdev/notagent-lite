@@ -16,8 +16,11 @@ const metadataName = ".notagent-lite-package.json";
 const digest = (key: string) => createHash("sha256").update(key).digest("hex");
 const exists = async (path: string) => (await fileStat(path)) !== undefined;
 
-function identityDirectory(root: string, source: PackageSourceSpec): string {
-	return join(root, digest(source.identity));
+// Windows subprocesses such as cmd.exe still impose limits on their working directory.
+const packageKeyLength = process.platform === "win32" ? 32 : 64;
+
+function identityDirectory(root: string, source: PackageSourceSpec, length = packageKeyLength): string {
+	return join(root, digest(source.identity).slice(0, length));
 }
 
 function selectorKey(source: ManagedSource): string {
@@ -25,8 +28,8 @@ function selectorKey(source: ManagedSource): string {
 	return digest(selector);
 }
 
-function installDirectory(root: string, source: ManagedSource): string {
-	return join(identityDirectory(root, source), selectorKey(source));
+function installDirectory(root: string, source: ManagedSource, length = packageKeyLength): string {
+	return join(identityDirectory(root, source, length), selectorKey(source).slice(0, length));
 }
 
 function legacyGitDirectory(root: string, source: Extract<ManagedSource, { kind: "git" }>): string | undefined {
@@ -131,7 +134,8 @@ function git(args: string[], cwd: string, stage: string, allowFile: boolean) {
 	const env = Object.fromEntries(
 		Object.entries(process.env).filter(([key]) => !gitLocalVariables.has(key.toUpperCase())),
 	);
-	return command("git", ["-c", `core.hooksPath=${join(stage, ".git-hooks-disabled")}`, ...args], cwd, {
+	const config = process.platform === "win32" ? ["-c", "core.longpaths=true"] : [];
+	return command("git", [...config, "-c", `core.hooksPath=${join(stage, ".git-hooks-disabled")}`, ...args], cwd, {
 		...env,
 		GIT_TERMINAL_PROMPT: "0",
 		GCM_INTERACTIVE: "never",
@@ -195,22 +199,25 @@ async function verifiedLegacyGit(dir: string, source: Extract<ManagedSource, { k
 	}
 }
 
-async function installedLegacyPackage(root: string, directory: string, source: ManagedSource) {
-	const installed = await atInstallDirectory(directory, source);
-	if (installed || source.kind !== "git") return installed;
-	const legacy = legacyGitDirectory(root, source);
-	return legacy ? verifiedLegacyGit(join(legacy, selectorKey(source)), source) : undefined;
+async function readInstallation(directory: string, source: ManagedSource): Promise<InstalledPackage | undefined> {
+	const version = await readText(join(directory, versionPointer));
+	if (version === undefined) return atInstallDirectory(directory, source);
+	if (!/^\.version-[A-Za-z0-9]+$/.test(version)) throw new Error(`Invalid package version pointer at ${directory}`);
+	const installed = await atInstallDirectory(join(directory, version), source);
+	if (!installed) throw new Error(`Incomplete published package at ${directory}`);
+	return installed;
 }
 
 export async function installedPackage(root: string, source: PackageSourceSpec): Promise<InstalledPackage | undefined> {
 	if (source.kind !== "local") {
-		const directory = installDirectory(root, source);
-		const version = await readText(join(directory, versionPointer));
-		if (version === undefined) return installedLegacyPackage(root, directory, source);
-		if (!/^\.version-[A-Za-z0-9]+$/.test(version)) throw new Error(`Invalid package version pointer at ${directory}`);
-		const installed = await atInstallDirectory(join(directory, version), source);
-		if (!installed) throw new Error(`Incomplete published package at ${directory}`);
-		return installed;
+		const installed = await readInstallation(installDirectory(root, source), source);
+		if (installed) return installed;
+		if (packageKeyLength !== 64) {
+			const previous = await readInstallation(installDirectory(root, source, 64), source);
+			if (previous) return previous;
+		}
+		const legacy = source.kind === "git" ? legacyGitDirectory(root, source) : undefined;
+		return legacy && source.kind === "git" ? verifiedLegacyGit(join(legacy, selectorKey(source)), source) : undefined;
 	}
 	const info = await fileStat(source.path);
 	return info?.isDirectory() || info?.isFile() ? { path: source.path } : undefined;
@@ -361,6 +368,7 @@ export async function deletePackage(
 	await persist();
 	if (source.kind === "local") return;
 	await discardPackageDirectory(root, identityDirectory(root, source));
+	if (packageKeyLength !== 64) await discardPackageDirectory(root, identityDirectory(root, source, 64));
 	if (legacy) {
 		for (const directory of legacy.matches) await discardPackageDirectory(root, directory);
 		await removeEmptyDirectory(legacy.parent);

@@ -102,7 +102,7 @@ export async function rpcFixture(
 	const done = runRpcMode(runtime, { stdin: input, stdout, stderr, signals, ...options.rpc });
 	cleanup.push(async () => {
 		input.end();
-		signals.emit("SIGTERM");
+		signals.emit((options.rpc?.platform ?? process.platform) === "win32" ? "SIGBREAK" : "SIGTERM");
 		await done;
 	});
 

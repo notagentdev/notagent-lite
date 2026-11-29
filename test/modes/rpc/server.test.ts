@@ -265,7 +265,8 @@ it("returns parse errors and drains the last unterminated command after EOF", as
 });
 
 it.each([
-	["SIGTERM", 143],
+	// Windows delivers Ctrl+Break to JavaScript. SIGTERM is a forced termination there.
+	process.platform === "win32" ? (["SIGBREAK", 149] as const) : (["SIGTERM", 143] as const),
 	["SIGHUP", 129],
 ] as const)("aborts and drains pending frames on %s", async (signal, code) => {
 	const entered = Promise.withResolvers<void>();
@@ -716,7 +717,7 @@ it("lets pending work finish when a single signal arrives during orderly EOF shu
 	const end = once(fixture.input, "end");
 	fixture.input.end();
 	await end;
-	fixture.signals.emit("SIGTERM");
+	fixture.signals.emit(process.platform === "win32" ? "SIGBREAK" : "SIGTERM");
 	release.resolve();
 	expect(await fixture.response("hold-work")).toMatchObject({ success: true });
 	expect(await fixture.done).toBe(0);

@@ -628,6 +628,8 @@ it.each([
 	selection.resolve(choice);
 	if (choice.startsWith("Resume")) {
 		await vi.waitFor(() => expect(readGoal(runtime.sessionManager.getBranch())?.goal.status).toBe("complete"));
+		// The tool marks the goal complete before the final provider request settles.
+		await runtime.waitForIdle();
 		expect(payloads).toHaveLength(2);
 	} else {
 		await runtime.waitForIdle();

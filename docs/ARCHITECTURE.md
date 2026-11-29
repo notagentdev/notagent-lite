@@ -155,7 +155,11 @@ entry points. An explicit `shellPath` selects a single backend. Other platforms 
 The shell tool descriptions and schemas are fixed at startup. Extension `exec` directly spawns an
 executable and argv. Script text never travels through the command line for PowerShell. Process trees
 are owned (process group on POSIX, tree termination on Windows) and every wait has an absolute deadline.
-stdout and stderr are decoded independently and output is spooled with back-pressure.
+stdout and stderr are decoded independently and output is spooled with back-pressure. On Windows,
+tree termination needs a live root. If an independent descendant retains the output pipes after the
+root has exited, the drain deadline reports a possible survivor. Windows PowerShell 5.1 can mark a
+successful pipeline failed when it redirects native stderr. The runner treats that diagnostic-only
+case as success when the native exit code is zero.
 
 Interactive and RPC generations own one task manager in `tools/tasks` shared by both shell tools.
 Each task retains its backend and output pipeline when a foreground call detaches. The runtime routes
@@ -189,7 +193,8 @@ The fullscreen renderer owns a complete transcript document.
 
 Settings, credentials, trust and every file the tools write are replaced via write-to-temp and rename in
 the same directory. Cancellation is honoured up to the commit point; after it, the operation reports
-success.
+success. On Windows, replacement retries briefly when an open reader blocks the rename. If the
+reader is still open at the end of the retries, the save fails and the previous file stays intact.
 
 ### D9 — MCP, code mode and tool search are taken over from pi (audits 05 and 06)
 

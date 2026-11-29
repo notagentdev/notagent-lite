@@ -13,8 +13,12 @@ export async function watchGitBranch(
 	report: (error: unknown) => void,
 ): Promise<FSWatcher | undefined> {
 	let head: string;
+	// Git for Windows may start a separate Git process. Let this bounded lookup
+	// finish so killing the launcher cannot leave a child holding the workspace.
+	const options = process.platform === "win32" ? { cwd, timeout: 2_000 } : { cwd, signal };
 	try {
-		const { stdout } = await exec("git", ["rev-parse", "--git-path", "HEAD"], { cwd, signal });
+		const { stdout } = await exec("git", ["rev-parse", "--git-path", "HEAD"], options);
+		if (signal.aborted) return;
 		head = resolve(cwd, stdout.trim());
 	} catch (error) {
 		if (

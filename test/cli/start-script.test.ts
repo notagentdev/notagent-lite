@@ -29,7 +29,10 @@ async function workspace() {
 		'export default function report(): void {\n\tprocess.stderr.write("KEY=" + (process.env.OPENAI_API_KEY ?? "unset") + " KEEP=" + (process.env.NAL_KEEP ?? "unset") + "\\n");\n}\n',
 	);
 	const env = {
-		PATH: process.env.PATH,
+		// PowerShell on Windows resolves bare executable names using PATHEXT.
+		PATH: process.env.PATH ?? process.env.Path,
+		PATHEXT: process.env.PATHEXT,
+		SystemRoot: process.env.SystemRoot,
 		HOME: directory,
 		USERPROFILE: directory,
 		NOTAGENT_LITE_AGENT_DIR: join(directory, "agent"),

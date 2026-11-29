@@ -1,11 +1,13 @@
 import { unlink } from "node:fs/promises";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Text } from "@notagent-lite/tui";
 import { describe, expect, it } from "vitest";
 import type { BashModeItem, ExploreEntry, ExploreItem } from "../../src/ui/transcript/items.ts";
 import { fixture } from "../core/fixture.ts";
 import { darkTheme, frame } from "./helpers.ts";
-import { renderAlone, textResult, tool } from "./transcript-helpers.ts";
+import { ENV, renderAlone, textResult, tool } from "./transcript-helpers.ts";
 
 const theme = darkTheme();
 const TEST_OUTPUT = Array.from(Array(37).keys(), (index) => `line ${index + 1}`)
@@ -291,7 +293,7 @@ describe("write tool", () => {
 
 	it("links the path when the terminal supports hyperlinks", () => {
 		const rows = renderAlone(tool("write", { path: "a.txt", content: "" }), 40, { env: { hyperlinks: true } });
-		expect(rows[1]).toContain("\x1b]8;;file:///work/a.txt");
+		expect(rows[1]).toContain(`\x1b]8;;${pathToFileURL(join(ENV.cwd, "a.txt")).href}`);
 	});
 });
 

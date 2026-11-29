@@ -6,7 +6,12 @@ import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getProjectPaths, SettingsManager } from "../../src/config/index.ts";
 import * as filesystem from "../../src/fs/index.ts";
-import { PACKAGE_HELP, PackageManager, type PackageProgressEvent } from "../../src/packages/index.ts";
+import {
+	PACKAGE_HELP,
+	PackageManager,
+	type PackageProgressEvent,
+	parsePackageSource,
+} from "../../src/packages/index.ts";
 import * as processes from "../../src/process/index.ts";
 
 let dir: string;
@@ -420,7 +425,19 @@ it("serializes concurrent installs across managers without duplicate npm work or
 it("Resolution and restart see a complete installation across each interrupted publication step", async () => {
 	const { source, publish } = await gitFixture();
 	const { packages, settingsManager } = await manager();
-	expect(await packages.install(source)).toMatchObject({ status: "installed" });
+	const original = await packages.install(source);
+	expect(original).toMatchObject({ status: "installed" });
+	if (process.platform === "win32") {
+		if (!original.installedPath) throw new Error("Missing installed Git checkout");
+		const oldSelector = dirname(dirname(original.installedPath));
+		const identity = parsePackageSource(source, cwd).identity;
+		const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+		const fullSelector = join(store, hash(identity), hash(""));
+		// Recreate the published layout used by previous Windows versions.
+		await mkdir(dirname(fullSelector));
+		await rename(oldSelector, fullSelector);
+		await rm(dirname(oldSelector), { recursive: true });
+	}
 	await publish("second");
 	async function content(reader: PackageManager) {
 		const { resources, diagnostics } = await reader.resolveAll();
@@ -465,7 +482,8 @@ it("Reuses a legacy Git checkout only when its origin matches the full transport
 	const conflicting = "ssh://other@example.org/team/repo.git";
 	await write(join(legacy, "extensions", "main.ts"), "legacy fixture");
 	await write(join(dirname(legacy), ".notagent-lite-package.json"), '{"revision":"existing"}');
-	await command("git", ["init"], legacy);
+	// This fixture intentionally recreates the old full-hash layout on Windows.
+	await command("git", ["-c", "core.longpaths=true", "init"], legacy);
 	await command("git", ["remote", "add", "origin", actual], legacy);
 	settingsManager.setPackages([conflicting, actual]);
 	await settingsManager.flush();

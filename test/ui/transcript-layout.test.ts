@@ -108,7 +108,11 @@ it.each([3, 24, 72])("preserves the mixed transcript's exact bytes at width %i",
 	for (const item of items) transcript.upsert(item);
 	const rows = transcript.render(width);
 	expectExactWidth(rows, width);
-	expect(rows.map((row) => JSON.stringify(row)).join("\n")).toMatchSnapshot();
+	// Keep the layout snapshot independent of the current Windows drive in fixture file URLs.
+	const bytes = rows.map((row) => JSON.stringify(row)).join("\n");
+	expect(
+		process.platform === "win32" ? bytes.replace(/file:\/\/\/[A-Z]:\/work\//gi, "file:///work/") : bytes,
+	).toMatchSnapshot();
 });
 
 it("fits wide and short extension rows at the message and tool boundaries", () => {

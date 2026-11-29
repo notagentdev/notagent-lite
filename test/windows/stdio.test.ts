@@ -107,14 +107,16 @@ windowsOnly("requires Windows batch shims and taskkill").suite("Owned stdio on W
 	});
 
 	test("reports possible survivors and cuts off the inherited pipes after the leader exits", async () => {
-		const child = await spawnOwnedStdio(process.execPath, [fixture, "orphan"], {
+		const child = await spawnOwnedStdio(process.execPath, [fixture, "controlled-orphan"], {
 			cwd: workspace(),
 			env: process.env,
 			drainMs: 150,
 		});
 		const output = readOutput(child);
 		try {
+			// Let the descendants announce their PIDs before releasing the leader.
 			await expect.poll(output, { timeout: 3_000 }).toMatch(/leaf:\d+/);
+			child.stdin.write("exit\n");
 			await expect(child.done).resolves.toEqual({
 				kind: "exited",
 				code: 0,
@@ -128,7 +130,10 @@ windowsOnly("requires Windows batch shims and taskkill").suite("Owned stdio on W
 			expect(child.stdout.destroyed && child.stderr.destroyed).toBe(true);
 		} finally {
 			await child.stop();
-			for (const match of output().matchAll(/(?:branch|leaf):(\d+)/g)) signalIfPresent(Number(match[1]), "SIGKILL");
+			const descendants = [...output().matchAll(/(?:branch|leaf):(\d+)/g)].map((match) => Number(match[1]));
+			for (const pid of descendants) signalIfPresent(pid, "SIGKILL");
+			// Windows keeps the working directory busy until the detached fixtures exit.
+			for (const pid of descendants) await expect.poll(() => signalIfPresent(pid, 0)).toBe(false);
 		}
 	});
 });

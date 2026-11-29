@@ -158,7 +158,12 @@ export async function spawnOwnedStdio(
 
 	stdin.on("error", (error: NodeJS.ErrnoException) => {
 		// EOF can race with the peer closing or exiting.
-		if (error.code !== "EPIPE" && error.code !== "ECONNRESET" && error.code !== "ERR_STREAM_DESTROYED") {
+		if (
+			error.code !== "EPIPE" &&
+			error.code !== "ECONNRESET" &&
+			error.code !== "ERR_STREAM_DESTROYED" &&
+			!(host.platform === "win32" && error.code === "EOF")
+		) {
 			streamError(error);
 		}
 	});

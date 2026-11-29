@@ -234,8 +234,9 @@ test.each(["cutoff", "abort"])(
 				return child;
 			},
 		};
+		// unref alone leaves Windows children in the root Node process's kill-on-close job.
 		const script = `require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 300)'],
-		{ stdio: ['ignore', 'inherit', 'inherit'] }).unref();`;
+		{ detached: process.platform === "win32", stdio: ['ignore', 'inherit', 'inherit'] }).unref();`;
 		const child = spawnOwned(node, ["-e", script], { cwd, drainMs: 30, afterDrain: "terminate" }, host);
 		await exited.promise;
 		if (mode === "abort") await child.kill();
@@ -285,7 +286,7 @@ test("Ordinary Windows exit preserves a descendant with redirected pipes", async
 		},
 	};
 	const script = `const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'],
-		{ stdio: 'ignore' });
+		{ detached: process.platform === "win32", stdio: 'ignore' });
 		console.log(child.pid);
 		child.unref();`;
 	const result = await execFileCaptured(

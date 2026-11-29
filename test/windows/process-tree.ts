@@ -5,6 +5,8 @@ const role = process.argv[2];
 if (role === "tree-root" || role === "tree-child" || role === "pipe-root") {
 	const next = role === "tree-root" ? "tree-child" : "leaf";
 	const child = spawn(process.execPath, [fileURLToPath(import.meta.url), next], {
+		// libuv kills non-detached children when their Windows Node parent exits.
+		detached: role === "pipe-root",
 		stdio: ["ignore", "inherit", "inherit"],
 		windowsHide: true,
 	});

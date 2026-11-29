@@ -29,6 +29,16 @@ export class RecordingTerminal extends TestTerminal {
 		this.input(data);
 	}
 
+	queueFollowUp(): void {
+		// Windows uses Ctrl+Q because consoles cannot reliably distinguish Alt+Enter.
+		this.key(process.platform === "win32" ? "\x11" : "\x1b\r");
+	}
+
+	dequeue(): void {
+		// Windows uses Alt+Q for dequeue in place of Alt+Up.
+		this.key(process.platform === "win32" ? "\x1bq" : "\x1b[1;3A");
+	}
+
 	enter(text: string): void {
 		if (text) this.key(`\x1b[200~${text}\x1b[201~`);
 		this.key("\r");

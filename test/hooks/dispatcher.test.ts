@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
 import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "vitest";
@@ -326,7 +327,12 @@ test("A timed-out blocking hook refuses even when tree cleanup fails", async () 
 			],
 		});
 	} finally {
-		root?.kill();
+		if (root && root.exitCode === null && root.signalCode === null) {
+			// On Windows the working directory stays busy until the fixture actually exits.
+			const closed = once(root, "close");
+			root.kill();
+			await closed;
+		}
 	}
 });
 

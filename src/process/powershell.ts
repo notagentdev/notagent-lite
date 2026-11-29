@@ -70,10 +70,41 @@ if ($notagentLiteCommand -is [System.Management.Automation.ApplicationInfo] -and
 			}
 		}
 	}
+	# Windows PowerShell 5.1 marks a pipeline failed when it redirects native stderr,
+	# even when the executable succeeded. Only forgive new native stderr records.
+	$legacyPipeline = $false
+	if ($PSVersionTable.PSVersion.Major -eq 5 -and
+		$last -is [System.Management.Automation.Language.PipelineAst] -and $last.PipelineElements.Count -gt 1) {
+		foreach ($redirection in $last.PipelineElements.Redirections) {
+			if ($redirection -is [System.Management.Automation.Language.MergingRedirectionAst] -and
+				$redirection.FromStream -eq 'Error' -and $redirection.ToStream -eq 'Output') {
+				$legacyPipeline = $true
+				break
+			}
+		}
+	}
+	if ($legacyPipeline) {
+		$status += @'
+if ($LASTEXITCODE -eq 0 -and $Error.Count -gt 0 -and -not [object]::ReferenceEquals($Error[0], $notagentLitePreviousError)) {
+	$notagentLiteOnlyNativeStderr = $true
+	foreach ($notagentLiteError in $Error) {
+		if ([object]::ReferenceEquals($notagentLiteError, $notagentLitePreviousError)) { break }
+		if ($notagentLiteError.FullyQualifiedErrorId -notin 'NativeCommandError', 'NativeCommandErrorMessage') {
+			$notagentLiteOnlyNativeStderr = $false
+			break
+		}
+	}
+	if ($notagentLiteOnlyNativeStderr) { exit 0 }
+}
+'@ + [char]10
+	}
 	$status += 'exit 1'
 	if ($null -ne $end -and $end.Statements.Count -gt 0) {
 		$offset = $last.Extent.EndOffset
 		$source = $source.Insert($offset, [string][char]10 + $status + [char]10)
+		if ($legacyPipeline) {
+			$source = $source.Insert($last.Extent.StartOffset, '$notagentLitePreviousError = $Error[0]; ')
+		}
 	} elseif ($null -ne $end -and -not $end.Unnamed) {
 		$source = $source.Insert($end.Extent.EndOffset - 1, [string][char]10 + $status + [char]10)
 	} elseif ($null -eq $end) {

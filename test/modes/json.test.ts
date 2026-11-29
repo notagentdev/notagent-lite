@@ -93,7 +93,8 @@ describe("JSON mode through main", () => {
 
 	it.each([
 		{ signal: "SIGINT", code: 130 },
-		{ signal: "SIGTERM", code: 143 },
+		// Windows forwards shutdown through IPC because child.kill(SIGTERM) is unconditional.
+		process.platform === "win32" ? { signal: "SIGBREAK", code: 149 } : { signal: "SIGTERM", code: 143 },
 		{ signal: "SIGHUP", code: 129 },
 	])("aborts on $signal and drains queued frames before returning $code", async ({ signal, code }) => {
 		const entered = Promise.withResolvers<void>();

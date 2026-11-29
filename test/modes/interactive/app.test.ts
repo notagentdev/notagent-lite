@@ -308,7 +308,7 @@ it("steers and follows up while a request is active, and restores queued input w
 	await ui.see("Working...");
 	ui.terminal.enter("steer now");
 	ui.terminal.key("\x1b[200~follow later\x1b[201~");
-	ui.terminal.key("\x1b\r");
+	ui.terminal.queueFollowUp();
 	await ui.see("Steering: steer now");
 	await ui.see("Follow-up: follow later");
 	first.resolve();
@@ -698,14 +698,14 @@ it.each(["dequeue", "interrupt"] as const)("resubmits text and image-only queued
 	await vi.waitFor(() => expect(runtime.pendingMessageCount).toBe(1));
 	ui.terminal.key("\x16");
 	await vi.waitFor(() => expect(images).toHaveLength(0));
-	ui.terminal.key("\x1b\r");
+	ui.terminal.queueFollowUp();
 	await vi.waitFor(() =>
 		expect(runtime.getQueueSnapshot().followUp).toEqual([
 			{ text: "", images: [{ type: "image", mimeType: "image/png", data: "aW1hZ2Uy" }] },
 		]),
 	);
 	if (action === "dequeue") {
-		ui.terminal.key(process.platform === "win32" ? "\x1bq" : "\x1b[1;3A");
+		ui.terminal.dequeue();
 		await vi.waitFor(() => expect(runtime.pendingMessageCount).toBe(0));
 	}
 	ui.terminal.key("\x1b");

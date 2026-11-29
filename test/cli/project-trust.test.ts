@@ -890,7 +890,8 @@ it.each([
 			await ui.see(inherited ? "Untrusted · this directory" : "Undecided");
 			if (keys) for (const key of keys.match(/\x1b\[B/g) ?? []) ui.terminal.key(key);
 			ui.terminal.key("\r");
-			await ui.see(`${decision ? "Trusted" : "Untrusted"} · ${inherited ? "parent folder" : "this directory"}`);
+			// The length of the canonical path determines where this notice wraps.
+			await ui.seeWrapped(`${decision ? "Trusted" : "Untrusted"} · ${inherited ? "parent folder" : "this directory"}`);
 			const store = new TrustStore(f.agentDir);
 			expect(await store.resolveProjectTrust(cwd)).toBe(decision);
 			expect(await store.resolveProjectTrust(sibling)).toBe(inherited ? true : null);
@@ -908,7 +909,7 @@ it("shows when an invocation override still governs a newly saved trust decision
 	const ui = await f.ready;
 	try {
 		ui.terminal.enter("/trust");
-		await ui.see("Untrusted · command-line flag for this invocation");
+		await ui.seeWrapped("Untrusted · command-line flag for this invocation");
 		ui.terminal.key("\r");
 		await ui.see("Saved project trust");
 		// The notice includes the temporary path, so where it wraps depends on the platform's temp directory.

@@ -108,6 +108,7 @@ export class InteractiveApp {
 	private windowsVsCode = false;
 	private theme: Theme;
 	private git?: AbortController;
+	private readonly gitProbes = new Set<Promise<unknown>>();
 	private branch?: string;
 	private customHeader?: DisposableComponent;
 	private customFooter?: DisposableComponent;
@@ -870,7 +871,7 @@ export class InteractiveApp {
 			else this.startupNotices.show(errorText(error), "warning");
 			this.changed();
 		};
-		void watchGitBranch(
+		const probe = watchGitBranch(
 			this.session.getCwd(),
 			signal,
 			(branch) => {
@@ -888,6 +889,10 @@ export class InteractiveApp {
 			},
 			report,
 		).catch(report);
+		if (process.platform === "win32") {
+			this.gitProbes.add(probe);
+			void probe.then(() => this.gitProbes.delete(probe));
+		}
 	}
 
 	private runtimeEvent(event: RuntimeEvent): void {
@@ -1373,6 +1378,7 @@ export class InteractiveApp {
 			this.git?.abort();
 			unsubscribe();
 			try {
+				if (this.gitProbes.size) await Promise.all(this.gitProbes);
 				this.dialogs.close();
 				await this.terminalSession.waitForHandoff();
 			} catch (error) {

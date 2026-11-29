@@ -9,7 +9,8 @@ export function platformWorkspace() {
 		directory = await mkdtemp(join(tmpdir(), "notagent-lite Windows "));
 	});
 	afterEach(async () => {
-		if (directory) await rm(directory, { recursive: true, force: true });
+		// Windows can retain handles to a fixture's working directory briefly after exit.
+		if (directory) await rm(directory, { recursive: true, force: true, maxRetries: 5 });
 	});
 	return () => directory;
 }

@@ -470,6 +470,7 @@ posixOnly("requires delivery of SIGTERM to the binary as a POSIX signal").test(
 	13_000,
 );
 
+// The three sequential CLI launches took about 16 seconds on the Windows test PC.
 it("opens a named session by exact ID and applies leading tool removal before startup", async () => {
 	const { cwd, agentDir } = await fixture();
 	const dir = join(cwd, "sessions");
@@ -518,7 +519,7 @@ it("opens a named session by exact ID and applies leading tool removal before st
 	await expect(run(["--tools", "read,-write", "mixed"])).rejects.toMatchObject({
 		stderr: expect.stringContaining("cannot mix plain names"),
 	});
-}, 10_000);
+}, 25_000);
 
 it("routes package and credential commands without starting a session", async () => {
 	const { run, faux } = await fixture();

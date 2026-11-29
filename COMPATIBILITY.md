@@ -322,6 +322,12 @@ The goal extension registers three model-only tools by default. They remain visi
 keep the tool declarations stable. Interactive and RPC modes support automatic continuation.
 [Goal specification](docs/spec/goal.md)
 
+## Windows managed packages
+
+New managed installations on Windows use shorter package directory names so Git and npm lifecycle
+commands have room for nested paths. Existing package installations using full-length directory names
+continue to resolve and can be removed normally.
+
 ## Windows session shells
 
 - Windows sessions automatically select Git Bash from Git for Windows when `shellPath` is not

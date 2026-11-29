@@ -80,7 +80,7 @@ windowsOnly("requires Windows").suite("Windows file tools and persistent storage
 		}
 	});
 
-	test("atomically replaces settings while a reader holds the old file open", async () => {
+	test("preserves settings when a reader blocks replacement and saves after close", async () => {
 		const directory = workspace();
 		const agentDir = join(directory, "agent");
 		const settings = await SettingsManager.create(directory, agentDir);
@@ -89,16 +89,19 @@ windowsOnly("requires Windows").suite("Windows file tools and persistent storage
 		const handle = await open(getAgentPaths(agentDir).settings, "r");
 		try {
 			settings.setTheme("light");
-			await settings.flush();
-			const reloaded = await SettingsManager.create(directory, agentDir);
-			expect(reloaded.getTheme()).toBe("light");
+			// Node uses MoveFileExW, which cannot replace this open destination.
+			await expect(settings.flush()).rejects.toMatchObject({ cause: { code: "EPERM" } });
+			expect((await SettingsManager.create(directory, agentDir)).getTheme()).toBe("dark");
 			expect(JSON.parse(await handle.readFile("utf8"))).toMatchObject({ theme: "dark" });
 		} finally {
 			await handle.close();
 		}
+		settings.setTheme("light");
+		await settings.flush();
+		expect((await SettingsManager.create(directory, agentDir)).getTheme()).toBe("light");
 	});
 
-	test("atomically replaces credentials while a reader holds the old file open", async () => {
+	test("preserves credentials when a reader blocks replacement and saves after close", async () => {
 		const agentDir = join(workspace(), "agent");
 		const auth = new FileCredentialStore(agentDir);
 		const oldKey = { type: "api_key", key: "old-test-key" } as const;
@@ -106,11 +109,14 @@ windowsOnly("requires Windows").suite("Windows file tools and persistent storage
 		await auth.modify("fixture", async () => oldKey);
 		const handle = await open(getAgentPaths(agentDir).auth, "r");
 		try {
-			await auth.modify("fixture", async () => newKey);
-			await expect(new FileCredentialStore(agentDir).read("fixture")).resolves.toEqual(newKey);
+			// A blocked rename must allow a subsequent retry without damaging the old credentials.
+			await expect(auth.modify("fixture", async () => newKey)).rejects.toMatchObject({ code: "EPERM" });
+			await expect(new FileCredentialStore(agentDir).read("fixture")).resolves.toEqual(oldKey);
 			expect(JSON.parse(await handle.readFile("utf8"))).toMatchObject({ fixture: oldKey });
 		} finally {
 			await handle.close();
 		}
+		await auth.modify("fixture", async () => newKey);
+		await expect(new FileCredentialStore(agentDir).read("fixture")).resolves.toEqual(newKey);
 	});
 });

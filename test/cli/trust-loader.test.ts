@@ -91,8 +91,13 @@ it("keeps the trust probe in step with the filesystem paths the project loaders 
 	};
 	const untrusted = await reads(false);
 	const trusted = await reads(true);
-	// Git worktree markers are metadata for trusted context resolution and do not trigger trust.
-	const gated = [...trusted].filter((path) => !untrusted.has(path) && basename(path) !== ".git");
+	// Git metadata and Windows PATHEXT probes for the fixture MCP command are runtime lookups.
+	const gated = [...trusted].filter(
+		(path) =>
+			!untrusted.has(path) &&
+			basename(path) !== ".git" &&
+			!(process.platform === "win32" && /^fixture\.[^.]+$/i.test(basename(path)) && dirname(path) === workDir),
+	);
 	const catalog = await getProjectTrustPaths(workDir, agentDir);
 	expect(catalog).toEqual(expect.arrayContaining([ancestorContext, leafContext, nativeMcp, piMcp]));
 	expect(gated).toContain(join(projectDir, "prompts", "fixture.md"));

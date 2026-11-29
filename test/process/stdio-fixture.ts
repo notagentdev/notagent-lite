@@ -20,6 +20,8 @@ if (role === "echo" || role === "flood") {
 	if (role === "tree" || exitsEarly || role === "branch") {
 		const next = role === "branch" ? "leaf" : "branch";
 		const child = spawn(process.execPath, [fileURLToPath(import.meta.url), next], {
+			// Keep the orphan alive after Windows Node closes its child job on exit.
+			detached: exitsEarly && process.platform === "win32",
 			stdio: role === "redirected" ? "ignore" : ["ignore", "inherit", "inherit"],
 			windowsHide: true,
 		});

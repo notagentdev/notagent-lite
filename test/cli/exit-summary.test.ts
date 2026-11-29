@@ -86,10 +86,10 @@ it.each(["print", "json", "rpc"] as const)("keeps the summary off the %s output 
 	if (mode === "rpc") {
 		const stdin = piped();
 		const result = run([...args, "--mode", "rpc"], { stdin });
-		stdin.write(`${JSON.stringify({ id: "prompt", type: "prompt", message: "Prompt" })}\n`);
-		await vi.waitFor(() => expect(result.stdout.text()).toContain("Mode reply"));
-		stdin.end();
-		expect(await result.done).toBe(0);
+		// EOF drains queued RPC commands. Waiting for a reply first races Windows shell discovery.
+		stdin.end(`${JSON.stringify({ id: "prompt", type: "prompt", message: "Prompt" })}\n`);
+		expect(await result.done, result.stderr.text()).toBe(0);
+		expect(result.stdout.text()).toContain("Mode reply");
 		expect(result.stdout.text()).not.toMatch(/Token usage:|To continue this session/);
 	} else {
 		const result = run([...args, ...(mode === "json" ? ["--mode", "json"] : ["--print"]), "Prompt"]);
