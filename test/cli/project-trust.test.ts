@@ -911,7 +911,8 @@ it("shows when an invocation override still governs a newly saved trust decision
 		await ui.see("Untrusted · command-line flag for this invocation");
 		ui.terminal.key("\r");
 		await ui.see("Saved project trust");
-		await ui.see("Untrusted · command-line flag for this invocation");
+		// The notice includes the temporary path, so where it wraps depends on the platform's temp directory.
+		await ui.see(/Untrusted\s+·\s+command-line\s+flag\s+for\s+this\s+invocation\./);
 		expect(await new TrustStore(f.agentDir).isProjectTrusted(f.cwd)).toBe(true);
 	} finally {
 		await ui.quit();
