@@ -1,6 +1,6 @@
 # Chat UI specification: notagent's look, rebuilt on pi-tui
 
-Status: analysis deliverable A5. Source of truth: `/Users/dev/projects/notagent-main-v2`
+Status: analysis deliverable A5. Source of truth: [notagent](https://github.com/notagentdev/notagent) 0.1.81
 (notagent v0.1.81, Rust). Every statement here comes from the Rust sources and the tests that
 pin their output. A few details were also checked against the release binary
 (`target/release/notagent`, run once in a pseudo-terminal at 80×30 with a throw-away `HOME`);
