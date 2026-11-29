@@ -9,6 +9,9 @@ import { VERSION } from "../../src/config/index.ts";
 import { posixOnly } from "../platform.ts";
 
 const run = promisify(execFile);
+// Each test starts the program from its sources up to three times. CI measured up to 11 s on Windows and over 15 s
+// on Ubuntu with Node 22 for start.ps1, so the default 15 s test limit has no margin.
+const SCRIPT_TIMEOUT = 60_000;
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const directories: string[] = [];
 
@@ -60,7 +63,9 @@ posixOnly("start.sh is a bash script").suite("start.sh", () => {
 		expect(stdout.trim()).toBe(VERSION);
 	});
 
-	it("keeps the environment by default and removes the providers' credential variables with --no-env", async () => {
+	it("keeps the environment by default and removes the providers' credential variables with --no-env", {
+		timeout: SCRIPT_TIMEOUT,
+	}, async () => {
 		const { directory, extension, env } = await workspace();
 		const kept = await run(script, ["-e", extension, "--help"], { cwd: directory, env });
 		expect(kept.stderr).toContain("KEY=fixture-key KEEP=kept");
@@ -71,7 +76,7 @@ posixOnly("start.sh is a bash script").suite("start.sh", () => {
 	});
 });
 
-it("start.ps1 does the same under PowerShell", async (context) => {
+it("start.ps1 does the same under PowerShell", { timeout: SCRIPT_TIMEOUT }, async (context) => {
 	if (!(await pwshAvailable())) context.skip("requires pwsh");
 	const { directory, extension, env } = await workspace();
 	const script = join(root, "start.ps1");
