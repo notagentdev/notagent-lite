@@ -605,27 +605,35 @@ it("stops the renderer and reports a cleanup failure when input draining rejects
 });
 
 it.each([200, 15_001])("Fullscreen copies only the changed tail with %i historical messages", async (count) => {
-	const { runtime, session } = await fixture(
-		[fauxAssistantMessage("Bounded fullscreen streaming answer ".repeat(12))],
-		{
-			models: [{ id: "large-window", contextWindow: 2_000_000 }],
-			tokensPerSecond: 2500,
-		},
-	);
-	for (let index = 0; index < count; index++) {
-		await session.appendMessage({ role: "user", content: `History row ${index}`, timestamp: index });
+	// The fixture directory lies under the system temp directory. When that is inside a Git work tree, the
+	// branch arrives at an unpredictable moment and changes the startup header above the whole history. This
+	// test measures streaming only, so it pins the workspace to "no branch".
+	const watch = vi.spyOn(gitBranch, "watchGitBranch").mockResolvedValue(undefined);
+	try {
+		const { runtime, session } = await fixture(
+			[fauxAssistantMessage("Bounded fullscreen streaming answer ".repeat(12))],
+			{
+				models: [{ id: "large-window", contextWindow: 2_000_000 }],
+				tokensPerSecond: 2500,
+			},
+		);
+		for (let index = 0; index < count; index++) {
+			await session.appendMessage({ role: "user", content: `History row ${index}`, timestamp: index });
+		}
+		const ui = await run(runtime, { tuiMode: "fullscreen" });
+		await ui.see(`History row ${count - 1}`);
+		const rowsCopied = ui.app.transcriptRowsCopied;
+		const written = ui.app.transcript.stats.rowsWritten;
+		ui.terminal.enter("Stream bounded output");
+		await ui.see("Bounded fullscreen streaming answer");
+		await vi.waitFor(() => expect(runtime.isIdle).toBe(true));
+		expect(ui.app.transcriptRowsCopied - rowsCopied).toBeGreaterThan(0);
+		expect(ui.app.transcriptRowsCopied - rowsCopied).toBeLessThan(500);
+		expect(ui.app.transcript.stats.rowsWritten - written).toBeLessThan(500);
+		await ui.quit();
+	} finally {
+		watch.mockRestore();
 	}
-	const ui = await run(runtime, { tuiMode: "fullscreen" });
-	await ui.see(`History row ${count - 1}`);
-	const rowsCopied = ui.app.transcriptRowsCopied;
-	const written = ui.app.transcript.stats.rowsWritten;
-	ui.terminal.enter("Stream bounded output");
-	await ui.see("Bounded fullscreen streaming answer");
-	await vi.waitFor(() => expect(runtime.isIdle).toBe(true));
-	expect(ui.app.transcriptRowsCopied - rowsCopied).toBeGreaterThan(0);
-	expect(ui.app.transcriptRowsCopied - rowsCopied).toBeLessThan(500);
-	expect(ui.app.transcript.stats.rowsWritten - written).toBeLessThan(500);
-	await ui.quit();
 });
 
 it("Writes a renderer startup error to stderr after restoring the terminal", async () => {
