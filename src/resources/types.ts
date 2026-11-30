@@ -9,6 +9,7 @@ export interface ContextFile {
 }
 
 export interface BuildSystemPromptOptions {
+	compactPrompt?: boolean;
 	/** Custom system prompt (replaces the default prefix). */
 	customPrompt?: string;
 	/** Exact full prompt replacement set by a before_agent_start handler. */

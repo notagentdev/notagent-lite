@@ -72,6 +72,8 @@ export async function fixture(responses: FauxResponseStep[] = [], options: Fixtu
 							args[0],
 							async () => {
 								const context = options.collapsingAdapter ? collapseSystemMessages(args[1]) : args[1];
+								// Observe at the adapter port without installing an application payload transformer.
+								if (!options.streamOptions?.onPayload) payloads.push(structuredClone(context.messages));
 								await args[2]?.onPayload?.(context, args[0]);
 								return faux.provider.streamSimple(args[0], context, args[2]);
 							},
@@ -130,19 +132,7 @@ export async function fixture(responses: FauxResponseStep[] = [], options: Fixtu
 		session,
 		extensions: runner,
 		buildGeneration: options.buildGeneration ?? buildGeneration,
-		streamOptions: {
-			onPayload: (payload) => {
-				if (
-					typeof payload === "object" &&
-					payload !== null &&
-					"messages" in payload &&
-					Array.isArray(payload.messages)
-				) {
-					payloads.push(structuredClone(payload.messages));
-				}
-			},
-			...options.streamOptions,
-		},
+		streamOptions: options.streamOptions,
 	});
 	sessions.push(runtime);
 	return { runtime, session, cwd, faux, model, models, payloads, settings, shell, buildGeneration, runner };

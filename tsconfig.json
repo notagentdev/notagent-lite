@@ -18,5 +18,5 @@
 		"types": ["node"],
 		"noEmit": true
 	},
-	"include": ["src/**/*.ts", "test/**/*.ts", "scripts/**/*.ts"]
+	"include": ["src/**/*.ts", "test/**/*.ts", "scripts/**/*.ts", "bench/token-diet/**/*.ts"]
 }

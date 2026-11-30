@@ -36,6 +36,16 @@ export function totals(requests: readonly BilledRequest[]): Totals {
 	return { requests: requests.length, read, write, input, hitRate: read / (read + write + input), cost };
 }
 
+/** Whole-task TD1 accounting, including scripted model output on every request. */
+export function taskBill(requests: readonly BilledRequest[]) {
+	const t = totals(requests);
+	return {
+		requests: t.requests,
+		tokens: t.input + t.read + t.write + requests.reduce((n, r) => n + r.usage.output_tokens, 0),
+		cost: Number(t.cost.toFixed(2)),
+	};
+}
+
 /** Tokens of the tool declarations and the system prompt: the part of the prefix before the conversation. */
 export function frameTokens(request: BilledRequest): number {
 	return request.blocks.findLast((block) => block.messageIndex < 0)?.cumulative ?? 0;

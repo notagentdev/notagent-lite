@@ -32,6 +32,8 @@ import { resolveShellBackend, type ShellRunner, type ShellSettings } from "./ind
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
 const STRUCTURED_MAX_BYTES = 1024 * 1024;
+const PREVIEW_BYTES = 6 * 1024;
+const PREVIEW_LINES = 96;
 const UPDATE_INTERVAL_MS = 100;
 
 const parameters = Type.Object({
@@ -233,6 +235,7 @@ function truncationNotice(snapshot: OutputSnapshot): string {
 		file?.kind === "saved"
 			? `Full output: ${file.path}`
 			: `Could not save the full output${file ? `: ${file.error}` : ""}`;
+	if (snapshot.headAndTail) return `[Condensed shell output. ${location}]`;
 	const start = truncation.totalLines - truncation.outputLines + 1;
 	const limit = truncation.truncatedBy === "bytes" ? ` (${formatSize(truncation.maxBytes)} limit)` : "";
 	const shown = truncation.lastLinePartial
@@ -301,6 +304,9 @@ function metadata(name: ToolName, cwd: string, options: ShellToolOptions, backen
 	const background = tasks
 		? `\n\nWith \`run_in_background\` the command starts as a task and returns its ID immediately. A short \`description\` is required. Background commands default to ${DEFAULT_SHELL_TIMEOUT}s and allow up to ${MAX_BACKGROUND_TIMEOUT}s, or no deadline with \`disable_timeout\`. Use this for builds, tests, watchers and servers. The result arrives on its own. Keep working or end your turn instead of polling task_output. Use task_stop only to cancel.`
 		: "";
+	const preview = options.shellPreview
+		? `head and tail, capped at ${PREVIEW_LINES} lines or ${PREVIEW_BYTES / 1024}KB for foreground commands. Long output is condensed.`
+		: `tail, capped at ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB.`;
 	const role =
 		name === "powershell" && options.secondaryPowerShell
 			? "Bash is the primary shell. Use PowerShell only for tasks bash cannot do on Windows, such as accessing the registry, managing services, or using Windows-only cmdlets and .NET APIs."
@@ -308,7 +314,7 @@ function metadata(name: ToolName, cwd: string, options: ShellToolOptions, backen
 	return {
 		name,
 		label: name,
-		description: `Execute a command in ${shellName}${version} with working directory ${cwd}. The shell is non-interactive and profile-free, and stdin is closed. ${deadline} Returns the combined stdout and stderr tail, capped at ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB. If truncated, full output is saved to a temporary file.${role ? ` ${role}` : ""}${advice}${background}`,
+		description: `Execute a command in ${shellName}${version} with working directory ${cwd}. The shell is non-interactive and profile-free, and stdin is closed. ${deadline} Returns the combined stdout and stderr ${preview} If truncated, full output is saved to a temporary file.${role ? ` ${role}` : ""}${advice}${background}`,
 		promptSnippet:
 			name === "bash" ? "Execute bash commands (ls, grep, find, etc.)" : (role ?? "Execute PowerShell commands"),
 		promptGuidelines: options.exposeSessionEnvironment === false ? undefined : [...SHELL_GUIDELINES],
@@ -347,6 +353,9 @@ function define(
 			const timeoutMs = timeoutInMilliseconds(timeout);
 			const spawn = spawnContext(command, cwd, options, ctx);
 			const output = new OutputAccumulator({
+				...(options.shellPreview && !background
+					? { compactPreview: true, maxLines: PREVIEW_LINES, maxBytes: PREVIEW_BYTES }
+					: {}),
 				tempFilePrefix: `notagent-lite-${name}`,
 				structuredMaxBytes: background ? undefined : STRUCTURED_MAX_BYTES,
 			});
@@ -413,7 +422,7 @@ function define(
 			} catch (error) {
 				await output.finish();
 				emit();
-				const snapshot = output.snapshot();
+				const snapshot = output.finalSnapshot();
 				if (error instanceof Error && error.message === "aborted") {
 					throw shellFailure(snapshot, snapshot.content, "Command aborted", { cause: error.cause, aborted: true });
 				}
@@ -426,7 +435,7 @@ function define(
 			}
 			await output.finish();
 			emit();
-			const snapshot = output.snapshot();
+			const snapshot = output.finalSnapshot();
 			const { exitCode, outputIncomplete, descendantsMayBeRunning, terminationError } = execution;
 			let text = snapshot.content || "(no output)";
 			if (outputIncomplete) {

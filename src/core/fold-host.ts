@@ -7,6 +7,7 @@ import type { Generation } from "./generation.ts";
 export function foldHost(generation: Generation): ContextFoldHost {
 	return {
 		analysis: () => generation.foldAnalysis(),
+		prunedOutput: (id) => (generation.allowPrunedRecovery ? generation.requestView().pruned.get(id) : undefined),
 		contextTokens: () => measureContext(generation),
 		sessionId: generation.session.getSessionId(),
 		appendAtomically(decide) {

@@ -228,3 +228,25 @@ it("declares the three denial aliases, lists them in help and preserves literal 
 	expect(parseArgs(["--", "--no-trust"])).toMatchObject({ messages: ["--no-trust"], diagnostics: [] });
 	expect(parseArgs(["--", "--no-trust"]).trust).toBeUndefined();
 });
+
+it("parses an exact experimental feature selection and lists every valid name for an unknown one", () => {
+	const defaults = {
+		compactPrompt: false,
+		unchangedReads: false,
+		leanMutations: false,
+		shellPreview: false,
+		searchPreview: false,
+		repeatBreaker: false,
+		pruneOutputs: false,
+	};
+	expect(parseArgs([]).experimental).toBeUndefined();
+	expect(parseArgs(["--experimental="]).experimental).toEqual(defaults);
+	expect(parseArgs(["--experimental", "shellPreview, leanMutations"])).toMatchObject({
+		experimental: { ...defaults, shellPreview: true, leanMutations: true },
+		diagnostics: [],
+	});
+	const invalid = parseArgs(["--experimental=compactPrompt,readPage"]);
+	expect(invalid.experimental).toBeUndefined();
+	for (const name of ["readPage", ...Object.keys(defaults)]) expect(invalid.diagnostics[0]).toContain(name);
+	expect(parseArgs(["--experimental"]).diagnostics).toHaveLength(1);
+});

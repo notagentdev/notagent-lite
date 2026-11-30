@@ -3,6 +3,8 @@ import type { Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ScrollViewScrollbar, TerminalCapabilities, WheelScrollLines } from "@notagent-lite/tui";
 import type { ExtensionMode, ExtensionUIContext, LoadExtensionsResult } from "../extensions/index.ts";
 
+import type { ExperimentalFeature, ExperimentalSettings } from "./experimental.ts";
+
 export interface CompactionModelOverride {
 	reserveTokens?: number;
 	keepRecentTokens?: number;
@@ -132,6 +134,7 @@ export interface Settings {
 	compaction?: CompactionSettings;
 	/** Enable the context_fold tool and fold projection (global). */
 	contextFolding?: boolean;
+	experimental?: Partial<ExperimentalSettings>;
 	branchSummary?: BranchSummarySettings;
 	retry?: RetrySettings;
 	hideThinkingBlock?: boolean;
@@ -323,6 +326,9 @@ export type SessionShareDestination = "auto" | "gist" | "radius";
 export interface SettingsManager {
 	/** A copy of the effective settings: global and project settings merged, with overrides. */
 	getSettings(): Settings;
+
+	getExperimentalSettings(): ExperimentalSettings;
+	setExperimentalFeature(name: ExperimentalFeature, enabled: boolean): void;
 
 	getCodemodeSettings(): Required<CodemodeSettings>;
 

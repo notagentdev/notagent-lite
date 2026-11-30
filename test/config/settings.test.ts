@@ -313,3 +313,66 @@ it.each([-1, 2.5, Number.MAX_SAFE_INTEGER + 1, "12", null])("rejects an invalid 
 	expect(manager.drainErrors()[0]?.error.message).toContain("Invalid terminal setting");
 	expect(manager.getTerminalResizeReflowMaxRows()).toBeUndefined();
 });
+
+it("defaults every experiment to off and persists each toggle in the layer that supplies it", async () => {
+	const defaults = {
+		compactPrompt: false,
+		unchangedReads: false,
+		leanMutations: false,
+		shellPreview: false,
+		searchPreview: false,
+		repeatBreaker: false,
+		pruneOutputs: false,
+	};
+	expect(SettingsManager.inMemory().getExperimentalSettings()).toEqual(defaults);
+	await writeFile(project, '{"experimental":{"unchangedReads":true}}');
+	const manager = await SettingsManager.create(cwd, agent, { projectTrusted: true });
+	manager.setExperimentalFeature("compactPrompt", true);
+	manager.setExperimentalFeature("unchangedReads", false);
+	await manager.flush();
+	expect(JSON.parse(await readFile(global, "utf8"))).toEqual({ experimental: { compactPrompt: true } });
+	expect(JSON.parse(await readFile(project, "utf8"))).toEqual({ experimental: { unchangedReads: false } });
+	await manager.reload();
+	expect(manager.getExperimentalSettings()).toEqual({ ...defaults, compactPrompt: true });
+});
+
+it("warns about unknown experimental members and preserves them across global saves", async () => {
+	const future = { mode: "auto" };
+	await writeFile(global, JSON.stringify({ theme: "dark", experimental: { readPage: future, shellPreview: true } }));
+	const manager = await SettingsManager.create(cwd, agent);
+	expect(manager.drainErrors()).toEqual([
+		expect.objectContaining({
+			scope: "global",
+			path: global,
+			error: expect.objectContaining({ message: expect.stringContaining("Ignoring unknown experimental.readPage") }),
+		}),
+	]);
+	expect(manager.getThemeSetting()).toBe("dark");
+	expect(manager.getExperimentalSettings()).toMatchObject({ shellPreview: true });
+	expect(manager.getExperimentalSettings()).not.toHaveProperty("readPage");
+	manager.setTheme("light");
+	manager.setExperimentalFeature("shellPreview", false);
+	await manager.flush();
+	expect(manager.drainErrors()).toEqual([]);
+	expect(JSON.parse(await readFile(global, "utf8"))).toEqual({
+		theme: "light",
+		experimental: { readPage: future, shellPreview: false },
+	});
+});
+
+it.each(['{"shellPreview":"true"}', "[]", "null"])(
+	"reports invalid experimental settings %s through the settings file diagnostics",
+	async (value) => {
+		await writeFile(global, `{"experimental":${value}}`);
+		const settings = await SettingsManager.create(cwd, agent);
+		expect(settings.drainErrors()).toEqual([
+			expect.objectContaining({
+				scope: "global",
+				path: global,
+				error: expect.objectContaining({
+					message: expect.stringContaining("experimental"),
+				}),
+			}),
+		]);
+	},
+);

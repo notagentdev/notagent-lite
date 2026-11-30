@@ -2,6 +2,7 @@ import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import Type from "typebox";
 import { writeFileAtomic } from "../fs/index.ts";
+import { CACHEABLE_TEXT_LENGTH } from "../prompt-cache/index.ts";
 import { type FileToolDefinition, wrapFileTool } from "./fs/definition.ts";
 import { defaultMutationCoordinator, mutationTarget } from "./fs/mutation.ts";
 import { checkAbort, literalPath, resolveToolPath } from "./fs/paths.ts";
@@ -64,7 +65,11 @@ export function createWriteToolDefinition(
 					signal,
 				);
 			}
-			return { content: [{ type: "text", text: `Successfully wrote to ${path}` }], details: undefined };
+			const text =
+				options?.leanResult && content.length >= CACHEABLE_TEXT_LENGTH
+					? `Wrote ${path}`
+					: `Successfully wrote to ${path}`;
+			return { content: [{ type: "text", text }], details: undefined };
 		},
 	};
 }

@@ -46,7 +46,7 @@ export function createLsToolDefinition(
 	return {
 		name: "ls",
 		label: "ls",
-		description: `List directory contents. Returns entries sorted alphabetically, with '/' suffix for directories. Includes dotfiles. Output is truncated to ${DEFAULT_LIMIT} entries or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first).`,
+		description: `List directory contents. Returns entries sorted alphabetically, with '/' suffix for directories. Includes dotfiles. Output is truncated to ${DEFAULT_LIMIT} entries or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first).${options?.searchPreview ? " Large default previews show head and tail with a file containing the original result." : ""}`,
 		promptSnippet: lsToolSystemPromptContribution.snippet,
 		parameters: lsSchema,
 		async execute(toolCallId, { path, limit }, signal, onUpdate, ctx) {
@@ -60,7 +60,7 @@ export function createLsToolDefinition(
 			const listing = ops ? undefined : await localListing(root, countLimit, signal);
 			const remote = ops ? (await ops.readdir(root)).slice().sort(compareName) : [];
 			const entries = listing?.entries ?? remote;
-			const output = searchOutput();
+			const output = searchOutput(options?.searchPreview && limit === undefined);
 			let count = 0;
 			for (const entry of entries) {
 				checkAbort(signal);

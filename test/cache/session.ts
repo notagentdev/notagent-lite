@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach } from "vitest";
-import { SettingsManager } from "../../src/config/index.ts";
+import { type Settings, SettingsManager } from "../../src/config/index.ts";
 import { createSessionRuntime } from "../../src/core/index.ts";
 import {
 	type ExtensionMode,
@@ -34,6 +34,7 @@ export interface SimulatedSessionOptions {
 	script: Script;
 	cwd?: string;
 	folding: boolean;
+	experimental?: Settings["experimental"];
 	/** Files the scripted model reads, written into the session's working directory. */
 	files: Record<string, string>;
 	extensions?: InlineExtension[];
@@ -80,7 +81,11 @@ export async function simulatedSession(options: SimulatedSessionOptions) {
 	const models = await ModelRuntime.create({ modelsPath });
 	const model = models.getModel("anthropic", MODEL_ID);
 	if (model === undefined) throw new Error(`pi-ai has no anthropic/${MODEL_ID}`);
-	const settings = SettingsManager.inMemory({ compaction: { enabled: false }, contextFolding: options.folding });
+	const settings = SettingsManager.inMemory({
+		compaction: { enabled: false },
+		contextFolding: options.folding,
+		experimental: options.experimental,
+	});
 	const shell: SessionShell = options.shell ?? {
 		dialect: "bash",
 		executable: process.execPath,

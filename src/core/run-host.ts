@@ -10,11 +10,13 @@ import type { CreateSessionRuntimeOptions } from "./create.ts";
 import { applyReminder, measureContext } from "./fold-host.ts";
 import type { Generation } from "./generation.ts";
 import { awaitPolicy } from "./policy.ts";
+import { ReadHistory } from "./read-history.ts";
 import { convertToLlm, isContextMessage, projectRequestSystem, streamRequest } from "./request.ts";
 import { toolHooks } from "./tool-execution.ts";
 
 export class SessionRunHost implements RunHost {
 	private readonly generation: Generation;
+	readonly repeatBreaker: Generation["repeatBreaker"];
 	readonly toolExecution: RunHost["toolExecution"];
 	readonly clock = { now: () => Date.now(), monotonicNow: () => performance.now() };
 	private readonly options: CreateSessionRuntimeOptions;
@@ -50,6 +52,7 @@ export class SessionRunHost implements RunHost {
 		this.initial = initial;
 		this.onResponseCommitted = onResponseCommitted;
 		this.toolExecution = options.toolExecution;
+		this.repeatBreaker = generation.repeatBreaker;
 	}
 
 	beginAttempt(failed?: AssistantMessage): void {
@@ -153,6 +156,12 @@ export class SessionRunHost implements RunHost {
 			for (const message of messages) committed.push(await generation.commit(message, { signal, announce: true }));
 			if (override) override = [...override, ...committed];
 		}
+		// A wire-payload hook can remove the evidence a read backreference depends on.
+		generation.opaquePayload = Boolean(
+			selection?.options?.onPayload ||
+				this.options.streamOptions?.onPayload ||
+				generation.extensions.hasHandlers("before_provider_request"),
+		);
 		const context = await this.requestContext(signal, override);
 		const reason = this.failed ? "retry" : this.requestIndex === 0 ? "user" : "continuation";
 		const failed = this.failed;
@@ -178,6 +187,8 @@ export class SessionRunHost implements RunHost {
 					generation.extensions.hasHandlers("context_with_system");
 				if (await this.ownMaintenance(applyReminder(generation, model, signal)))
 					sending = await this.requestContext(signal, override);
+				generation.allowPrunedRecovery =
+					generation.experimental.pruneOutputs && !generation.opaquePayload && !customContext;
 				const inPlace = keepsSystemMessagesInPlace(model);
 				const measure = (context: Context) =>
 					customContext ? estimateRequestTokens(context, inPlace) : measureContext(generation, model, true);
@@ -236,15 +247,11 @@ export class SessionRunHost implements RunHost {
 		const system = override ? getCurrentSystemMessage(journal) : undefined;
 		const messages = (override ? [...(system ? [system] : []), ...override] : journal).filter(isContextMessage);
 		const transformed = await awaitPolicy(() => generation.extensions.emitContext(messages), signal);
-		return {
-			messages: convertToLlm(
-				projectRequestSystem(
-					transformed,
-					generation.catalog.hiddenNames,
-					generation.runSystemOptions?.forceSystemPrompt,
-				),
-			),
-		};
+		const converted = convertToLlm(
+			projectRequestSystem(transformed, generation.catalog.hiddenNames, generation.runSystemOptions?.forceSystemPrompt),
+		);
+		const reads = generation.experimental.unchangedReads && !generation.opaquePayload ? new ReadHistory() : undefined;
+		return { messages: reads ? converted.map((m) => reads.project(m)) : converted };
 	}
 
 	stream = (model: Parameters<RunHost["stream"]>[0], context: Context, options: StreamOptions) =>

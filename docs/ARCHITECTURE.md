@@ -29,6 +29,7 @@ written against. The run loop itself is our own.
 src/
   process/      owned child processes: spawn, tree termination, bounded drain
   fs/           filesystem primitives: atomic file replacement
+  prompt-cache/ minimum retained text for cache-preserving prompt and tool-result shortening
   branding/     notagent's mark where the provider layer draws its own: the page shown after a sign-in
   agent/        run loop and input queue. Pure: no file, terminal or process I/O.
   session/      journal (append-only JSONL tree), index, projection (the model's context), migration
@@ -64,7 +65,7 @@ core
 extensions
 fold   compaction   resources   models   packages   mcp   codemode   goal
 agent   session   tools   hooks   config
-process   fs   branding
+process   fs   branding   prompt-cache
 ```
 
 Every module exposes its API through `src/<module>/index.ts`; other modules import only from there.

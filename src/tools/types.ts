@@ -89,6 +89,7 @@ export interface BashSpawnContext {
 export type BashSpawnHook = (context: BashSpawnContext) => BashSpawnContext;
 
 export interface BashToolOptions {
+	shellPreview?: boolean;
 	/** Resolved agent directory whose bin child is prepended to PATH. */
 	agentDir?: string;
 	/** Custom operations for command execution. Default: local shell */
@@ -199,6 +200,7 @@ export interface WriteOperations {
 }
 
 export interface WriteToolOptions {
+	leanResult?: boolean;
 	mutations?: MutationCoordinator;
 	/** Custom operations for file writing. Default: local filesystem */
 	operations?: WriteOperations;
@@ -239,6 +241,7 @@ export interface EditOperations {
 }
 
 export interface EditToolOptions {
+	leanResult?: boolean;
 	mutations?: MutationCoordinator;
 	/** Custom operations for file editing. Default: local filesystem */
 	operations?: EditOperations;
@@ -281,6 +284,7 @@ export interface GrepOperations {
 }
 
 export interface GrepToolOptions {
+	searchPreview?: boolean;
 	/** Session-selected executable path or "none". Omission uses the built-in JavaScript engine. */
 	searchBackend?: SearchBackend;
 	/** Custom filesystem metadata operations for grep. */
@@ -313,6 +317,7 @@ export interface FindOperations {
 }
 
 export interface FindToolOptions {
+	searchPreview?: boolean;
 	/** Custom operations for find. Default: local filesystem plus fd */
 	operations?: FindOperations;
 }
@@ -343,6 +348,7 @@ export interface LsOperations {
 }
 
 export interface LsToolOptions {
+	searchPreview?: boolean;
 	/** Custom operations for directory listing. Default: local filesystem */
 	operations?: LsOperations;
 }
@@ -358,7 +364,10 @@ export type PowerShellToolDetails = BashToolDetails;
 export type PowerShellToolInput = BashToolInput;
 
 export interface PowerShellToolOptions
-	extends Pick<BashToolOptions, "operations" | "exposeSessionEnvironment" | "spawnHook" | "agentDir"> {}
+	extends Pick<
+		BashToolOptions,
+		"operations" | "exposeSessionEnvironment" | "spawnHook" | "agentDir" | "shellPreview"
+	> {}
 
 export interface TruncationResult {
 	/** The truncated content */

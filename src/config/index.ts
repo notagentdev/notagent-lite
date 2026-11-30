@@ -1,5 +1,13 @@
 export { type AtomicWriteOptions, writeFileAtomic } from "../fs/index.ts";
 export { FileCredentialStore, readPrivateFile } from "./credentials.ts";
+export {
+	type ExperimentalFeature,
+	type ExperimentalSettings,
+	experimentalFeatures,
+	experimentalNames,
+	isExperimentalFeature,
+	resolveExperimental,
+} from "./experimental.ts";
 export { formatJson, isRecord, parseJsonObject, readOptionalFile, withFileLock } from "./files.ts";
 export {
 	APP_NAME,

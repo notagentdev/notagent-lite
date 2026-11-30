@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import { access, readFile, stat } from "node:fs/promises";
 import Type from "typebox";
 import { writeFileAtomic } from "../fs/index.ts";
+import { CACHEABLE_TEXT_LENGTH } from "../prompt-cache/index.ts";
 import { type FileToolDefinition, wrapFileTool } from "./fs/definition.ts";
 import { editDiff } from "./fs/diff.ts";
 import { matchEdits } from "./fs/edit-match.ts";
@@ -145,10 +146,13 @@ export function createEditToolDefinition(
 				checkAbort(signal);
 				if (ops) await ops.writeFile(destination, content);
 				else await writeFileAtomic(destination, content, { preserveMode: true, signal });
-				return {
-					content: [{ type: "text" as const, text: `Successfully replaced ${edits.length} block(s) in ${path}.` }],
-					details,
-				};
+				const lean =
+					options?.leanResult &&
+					edits.some(({ oldText, newText }) => Math.max(oldText.length, newText.length) >= CACHEABLE_TEXT_LENGTH);
+				const text = lean
+					? `Edited ${edits.length} block${edits.length === 1 ? "" : "s"} in ${path}`
+					: `Successfully replaced ${edits.length} block(s) in ${path}.`;
+				return { content: [{ type: "text" as const, text }], details };
 			};
 			return ops ? mutations.remote(ops, absolute, edit, signal) : mutations.local(absolute, edit, signal);
 		},

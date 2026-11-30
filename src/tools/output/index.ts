@@ -1,4 +1,5 @@
 import { StringDecoder } from "node:string_decoder";
+import { compactShellText } from "./shell-preview.ts";
 import { type OutputFileResult, OutputSpool } from "./spool.ts";
 import { StructuredOutput } from "./structured.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, type TruncationResult, truncateTail, utf8Tail } from "./truncate.ts";
@@ -12,9 +13,11 @@ export interface OutputAccumulatorOptions {
 	tempFilePrefix?: string;
 	tempDirectory?: string;
 	structuredMaxBytes?: number;
+	compactPreview?: boolean;
 }
 
 export interface OutputSnapshot {
+	headAndTail?: boolean;
 	content: string;
 	truncation: TruncationResult;
 	fullOutputFile?: OutputFileResult;
@@ -27,6 +30,7 @@ export class OutputAccumulator {
 	private readonly maxLines: number;
 	private readonly retainedBytes: number;
 	private readonly structured: StructuredOutput | undefined;
+	private readonly preview?: StructuredOutput;
 	private readonly prefix: string;
 	private readonly directory: string | undefined;
 	private readonly decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
@@ -48,6 +52,7 @@ export class OutputAccumulator {
 		this.maxLines = options.maxLines ?? DEFAULT_MAX_LINES;
 		this.structured =
 			options.structuredMaxBytes === undefined ? undefined : new StructuredOutput(options.structuredMaxBytes);
+		if (options.compactPreview) this.preview = new StructuredOutput(this.maxBytes);
 		this.retainedBytes = this.maxBytes + 4;
 		this.prefix = options.tempFilePrefix ?? "notagent-lite-output";
 		this.directory = options.tempDirectory;
@@ -110,6 +115,7 @@ export class OutputAccumulator {
 		if (this.finished) throw new Error("Cannot append after finishing output");
 		if (data.length === 0) return this.writes;
 		this.rawBytes += data.length;
+		this.preview?.append(data, stream);
 		this.structured?.append(data, stream);
 		this.record(this.decoders[stream].write(data));
 		if (this.spool) return this.spill([data], data.length);
@@ -152,6 +158,26 @@ export class OutputAccumulator {
 		truncation.totalBytes = this.totalBytes;
 		truncation.totalLines = this.totalLines;
 		return { content: truncation.content, truncation, fullOutputFile: this.spool?.result };
+	}
+
+	finalSnapshot(): OutputSnapshot {
+		const snapshot = this.snapshot();
+		if (!this.preview || !this.needsSpool) return snapshot;
+		const text = compactShellText(this.preview.result().content, this.maxLines);
+		return {
+			...snapshot,
+			content: text,
+			headAndTail: true,
+			truncation: {
+				...snapshot.truncation,
+				truncated: true,
+				truncatedBy: this.rawBytes > this.maxBytes ? "bytes" : "lines",
+				content: text,
+				outputLines: text.split("\n").length,
+				outputBytes: Buffer.byteLength(text),
+				lastLinePartial: false,
+			},
+		};
 	}
 
 	readFullOutput(): { content: string; truncated: boolean } {

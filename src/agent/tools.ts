@@ -6,6 +6,7 @@ import type {
 } from "@earendil-works/pi-agent-core";
 import { type AssistantMessage, type ToolResultMessage, validateToolArguments } from "@earendil-works/pi-ai";
 import type { AbortGrace } from "./abort-grace.ts";
+import { HANDOFF_REFUSAL, type RepeatBreaker, withReminder } from "./repeat-breaker.ts";
 import type { ExecutableTool, RunHost, ToolExecutionResult } from "./types.ts";
 
 type ToolResult = ToolExecutionResult;
@@ -13,6 +14,7 @@ type Emit = (event: AgentEvent) => void;
 type CommitResult = (message: ToolResultMessage) => Promise<void>;
 
 interface Batch {
+	breaker?: RepeatBreaker;
 	host: RunHost;
 	signal: AbortSignal;
 	grace: AbortGrace;
@@ -76,12 +78,13 @@ function finishCall(batch: Batch, toolCall: AgentToolCall, result?: ToolResult, 
 	return { message, terminate };
 }
 
-async function prepareCall(batch: Batch, { toolCall, tool }: Call): Promise<PreparedCall> {
+async function prepareCall(batch: Batch, { toolCall, tool }: Call, handoff: boolean): Promise<PreparedCall> {
 	const { id: toolCallId, name: toolName, arguments: rawArgs } = toolCall;
 	const { emit, signal, assistantMessage, host } = batch;
 	emit({ type: "tool_execution_start", toolCallId, toolName, args: rawArgs });
 
 	if (signal.aborted) return finishCall(batch, toolCall);
+	if (handoff) return finishCall(batch, toolCall, failure(HANDOFF_REFUSAL));
 	if (assistantMessage.stopReason === "length") {
 		return finishCall(
 			batch,
@@ -162,9 +165,12 @@ export async function runTools(batch: Batch, commit: CommitResult) {
 		calls.push({ toolCall, tool });
 	}
 
+	const handoff = batch.breaker?.takeHandoff(calls.length > 0) ?? false;
+	const reminders = handoff ? undefined : batch.breaker?.observe(calls.map((c) => c.toolCall));
 	let terminate = calls.length > 0;
 	const record = async (call: FinalCall) => {
-		await commit(call.message);
+		const reminder = reminders?.get(call.message.toolCallId);
+		await commit(reminder ? withReminder(call.message, reminder) : call.message);
 		terminate &&= call.terminate;
 	};
 
@@ -174,12 +180,12 @@ export async function runTools(batch: Batch, commit: CommitResult) {
 		calls.some(({ tool }) => tool?.executionMode === "sequential")
 	) {
 		for (const call of calls) {
-			const prepared = await prepareCall(batch, call);
+			const prepared = await prepareCall(batch, call, handoff);
 			await record(typeof prepared === "function" ? await prepared() : prepared);
 		}
 	} else {
 		const prepared: PreparedCall[] = [];
-		for (const call of calls) prepared.push(await prepareCall(batch, call));
+		for (const call of calls) prepared.push(await prepareCall(batch, call, handoff));
 		// Even an unexpected port failure cannot leave a peer executing after agent_end.
 		const settled = await Promise.allSettled(prepared.map((entry) => (typeof entry === "function" ? entry() : entry)));
 		for (const outcome of settled) {

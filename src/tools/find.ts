@@ -53,7 +53,7 @@ export function createFindToolDefinition(
 	return {
 		name: "find",
 		label: "find",
-		description: `Search for files by glob pattern. Returns matching file paths relative to the search directory. Respects .gitignore. Local results follow depth-first filesystem enumeration order. Backslashes and line breaks in paths are escaped in text. Output is truncated to ${DEFAULT_LIMIT} results or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first).`,
+		description: `Search for files by glob pattern. Returns matching file paths relative to the search directory. Respects .gitignore. Local results follow depth-first filesystem enumeration order. Backslashes and line breaks in paths are escaped in text. Output is truncated to ${DEFAULT_LIMIT} results or ${DEFAULT_MAX_BYTES / 1024}KB (whichever is hit first).${options?.searchPreview ? " Large default previews show head and tail with a file containing the original result." : ""}`,
 		promptSnippet: findToolSystemPromptContribution.snippet,
 		parameters: findSchema,
 		outputSchema: findOutputSchema,
@@ -72,7 +72,7 @@ export function createFindToolDefinition(
 					})
 				: findLocal(root, pattern, signal);
 			checkAbort(signal);
-			const output = searchOutput();
+			const output = searchOutput(options?.searchPreview && limit === undefined);
 			const paths: string[] = [];
 			let countReached = false;
 			for await (const row of rows) {
@@ -90,7 +90,7 @@ export function createFindToolDefinition(
 			const limitNotice = ops
 				? `${countLimit} results limit reached`
 				: `${countLimit} results limit reached. Use limit=${countLimit * 2} for more, or refine pattern`;
-			const result = output.finish<FindToolDetails>(
+			const result = await output.finish<FindToolDetails>(
 				"No files found matching pattern",
 				countReached ? [limitNotice] : [],
 				countReached ? { resultLimitReached: countLimit } : {},

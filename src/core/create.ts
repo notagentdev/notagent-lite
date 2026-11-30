@@ -1,6 +1,6 @@
 import type { AgentMessage, ThinkingLevel, ToolExecutionMode } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
-import type { SettingsManagerContract } from "../config/index.ts";
+import type { ExperimentalSettings, SettingsManagerContract } from "../config/index.ts";
 import type {
 	ExtensionMode,
 	ExtensionRunner,
@@ -50,6 +50,8 @@ export interface RequestSelection {
 
 export interface CreateSessionRuntimeOptions extends SessionDependencies {
 	session: SessionManager;
+	/** Process-only feature selection, overriding the saved settings. */
+	experimental?: Readonly<ExperimentalSettings>;
 	/** Build disposable resources and a fresh extension runner for a proposed session generation.
 	 * Use an independent model runtime if either generation registers extension providers. */
 	buildGeneration?: (

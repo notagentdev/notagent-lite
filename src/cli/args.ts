@@ -1,6 +1,14 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 
+import {
+	type ExperimentalSettings,
+	experimentalNames,
+	isExperimentalFeature,
+	resolveExperimental,
+} from "../config/index.ts";
+
 export interface Args {
+	experimental?: ExperimentalSettings;
 	provider?: string;
 	model?: string;
 	models?: string[];
@@ -112,6 +120,24 @@ function textOption(key: "sessionId" | "name" | "useTheme", names: string, value
 }
 
 const options: Option[] = [
+	{
+		names: "--experimental",
+		value: "<name,name,...>",
+		description: "Enable exactly these experimental features for this process (empty list disables all)",
+		apply: (args, value) => {
+			const enabled = resolveExperimental();
+			for (const name of splitList(value)) {
+				if (!isExperimentalFeature(name)) {
+					args.diagnostics.push(
+						`Unknown experimental feature "${name}". Valid names: ${experimentalNames.join(", ")}.`,
+					);
+					return;
+				}
+				enabled[name] = true;
+			}
+			args.experimental = enabled;
+		},
+	},
 	{
 		names: "--provider",
 		value: "<name>",
@@ -332,7 +358,10 @@ export function parseArgs(argv: readonly string[], flags?: ReadonlyMap<string, {
 				if (inline !== undefined) result.diagnostics.push(`${name} does not take a value.`);
 				else option.apply(result, "");
 			} else if (inline !== undefined) {
-				if (inline.length === 0 && !["--system-prompt", "--append-system-prompt", "--list-models"].includes(name))
+				if (
+					inline.length === 0 &&
+					!["--experimental", "--system-prompt", "--append-system-prompt", "--list-models"].includes(name)
+				)
 					result.diagnostics.push(`${name} requires ${option.value}.`);
 				else option.apply(result, inline);
 			} else if (

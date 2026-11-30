@@ -112,6 +112,13 @@ export class ToolCatalog {
 		this.initialActive = this.requestedTools;
 	}
 
+	get canRestoreOutputs(): boolean {
+		return (
+			this.entries.get("context_fold")?.registration === this.fold &&
+			!!this.resolve("context_fold") &&
+			["read", "bash", "powershell"].some((name) => !!this.resolve(name))
+		);
+	}
 	get requestedTools(): string[] {
 		return [...this.requested];
 	}

@@ -1,6 +1,7 @@
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { type Static, Type } from "typebox";
 import type { ToolDefinition } from "../extensions/index.ts";
+import { writeOutputFile } from "../tools/index.ts";
 import type { FoldAnalysis } from "./folds.ts";
 import { findActiveFold, type PlannedFold, type PlannedUnfold, type PlanResult, planFold, planUnfold } from "./plan.ts";
 import { saveFoldTranscript } from "./restore.ts";
@@ -43,6 +44,13 @@ const contextFoldParameters = Type.Object({
 	query: Type.Optional(Type.String({ description: "search: text to look for inside folds, case-insensitive." })),
 });
 
+const recoverableParameters = Type.Object({
+	...contextFoldParameters.properties,
+	fold_id: Type.Optional(
+		Type.String({ description: "restore_to_file: fold or pruned result id. unfold: active fold id." }),
+	),
+});
+
 type ContextFoldParameters = Static<typeof contextFoldParameters>;
 
 /** The custom entry a fold or unfold appends. */
@@ -50,6 +58,7 @@ export type FoldEntryAppend = PlannedFold | PlannedUnfold;
 
 /** What the session runtime provides to the `context_fold` tool. */
 export interface ContextFoldHost {
+	prunedOutput?(id: string): string | undefined;
 	/** The fold analysis of the committed active branch, brought up to date (see {@link FoldAnalysis.update}). */
 	analysis(): FoldAnalysis;
 	/** Estimated tokens of the live context. */
@@ -149,6 +158,11 @@ async function unfold(host: ContextFoldHost, foldId: string): Promise<string> {
 }
 
 async function restoreToFile(host: ContextFoldHost, foldId: string): Promise<string> {
+	const output = host.prunedOutput?.(foldId);
+	if (output !== undefined) {
+		const path = await writeOutputFile("notagent-lite-result", ".txt", output);
+		return `Saved result ${foldId} to ${path}. Use read or grep on this path.`;
+	}
 	const analysis = host.analysis();
 	const fold = accepted(findActiveFold(analysis, foldId));
 	const path = await saveFoldTranscript(host.sessionId, analysis.branch, fold);
@@ -184,14 +198,14 @@ async function run(host: ContextFoldHost, action: FoldAction): Promise<string> {
  * The `context_fold` tool. Without a host (any session other than the main one) every call fails. Errors
  * reach the model as tool execution errors; a rejected call appends nothing.
  */
-export function createContextFoldToolDefinition(host: ContextFoldHost | undefined) {
+export function createContextFoldToolDefinition(host: ContextFoldHost | undefined, pruneOutputs = false) {
 	return {
 		name: "context_fold",
 		label: "context fold",
 		description: DESCRIPTION,
 		promptSnippet: PROMPT_SNIPPET,
 		promptGuidelines: [PROMPT_GUIDELINE],
-		parameters: contextFoldParameters,
+		parameters: pruneOutputs ? recoverableParameters : contextFoldParameters,
 		exposure: "model-only",
 		async execute(toolCallId: string, params: ContextFoldParameters): Promise<AgentToolResult<undefined>> {
 			if (host === undefined) throw new Error("context_fold is only available in the main session");

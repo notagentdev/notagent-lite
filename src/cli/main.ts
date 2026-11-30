@@ -419,6 +419,7 @@ async function start({
 		const runtimeOptions: CreateSessionRuntimeOptions = {
 			...dependencies,
 			...selection,
+			experimental: parsed.experimental,
 			session,
 			agentDir,
 			mode: mode === "interactive" ? "tui" : mode,

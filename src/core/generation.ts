@@ -7,8 +7,8 @@ import {
 	type SystemMessage,
 	type Tool,
 } from "@earendil-works/pi-ai";
-import { InputQueue } from "../agent/index.ts";
-import type { SettingsManagerContract } from "../config/index.ts";
+import { InputQueue, RepeatBreaker } from "../agent/index.ts";
+import type { ExperimentalSettings, SettingsManagerContract } from "../config/index.ts";
 import { createExtensionRuntime, ExtensionRunner } from "../extensions/index.ts";
 import { createContextFoldToolDefinition } from "../fold/index.ts";
 import { HookDispatcher, type HookEvent, type HookInvocation } from "../hooks/index.ts";
@@ -33,6 +33,7 @@ import type { RuntimeEvent, SessionEvents } from "./events.ts";
 import { foldHost } from "./fold-host.ts";
 import { SessionFoldIndex } from "./fold-index.ts";
 import { awaitPolicy } from "./policy.ts";
+import { prunableEntries } from "./pruned-outputs.ts";
 import { forcedSystemHead, projectSystemMessage } from "./request.ts";
 import { RequestProjection } from "./request-projection.ts";
 import { fallbackThreadTitle, requestSessionTitle } from "./session-title.ts";
@@ -85,7 +86,9 @@ export class Generation {
 	beforeNextRequest?: CustomMessage[];
 	readonly hooks?: HookDispatcher;
 	private readonly foldIndex: SessionFoldIndex;
-	private readonly requestProjection = new RequestProjection();
+	private readonly requestProjection: RequestProjection;
+	private rawProjection?: RequestProjection;
+	opaquePayload = false;
 	readonly forcedUsage = new Map<string, number>();
 	private matchingTools?: { journaled: JournaledSystem["tools"]; configured: readonly Tool[] };
 	private replacedPatch?: {
@@ -108,6 +111,10 @@ export class Generation {
 	registeredProviders = false;
 	extensionResourcePaths: ResourceExtensionPaths = {};
 	pendingBash: AgentMessage[] = [];
+	allowPrunedRecovery = false;
+	readonly experimentalFeatureCount: number;
+	readonly repeatBreaker?: RepeatBreaker;
+	readonly experimental: Readonly<ExperimentalSettings>;
 	private readonly options: CreateSessionRuntimeOptions;
 	private requestOptionProvider?: string;
 	private idlePolicyLifetime = new AbortController();
@@ -123,6 +130,10 @@ export class Generation {
 		this.foldIndex = new SessionFoldIndex(session);
 		this.dependencies = dependencies;
 		this.settings = dependencies.settings;
+		this.experimental = Object.freeze({ ...(options.experimental ?? this.settings.getExperimentalSettings()) });
+		if (this.experimental.repeatBreaker) this.repeatBreaker = new RepeatBreaker();
+		this.experimentalFeatureCount = Object.values(this.experimental).filter(Boolean).length;
+		this.requestProjection = new RequestProjection(this.experimental.unchangedReads);
 		this.resources = dependencies.resources;
 		this.events = events;
 		this.options = options;
@@ -161,14 +172,25 @@ export class Generation {
 				},
 			);
 		}
+		const { toolOptions } = options;
+		const { shellPreview, searchPreview, leanMutations } = this.experimental;
 		this.inventory = new ToolCatalog(this.extensions, session.getCwd(), dependencies.shell, {
 			active: options.activeTools,
 			defaultTools: (defaults) => this.settings.getDefaultTools(defaults),
 			tools: options.customTools,
-			builtInOptions: options.toolOptions,
+			builtInOptions: {
+				...toolOptions,
+				find: { searchPreview, ...toolOptions?.find },
+				ls: { searchPreview, ...toolOptions?.ls },
+				grep: { searchPreview, ...toolOptions?.grep },
+				edit: { leanResult: leanMutations, ...toolOptions?.edit },
+				write: { leanResult: leanMutations, ...toolOptions?.write },
+				bash: { shellPreview, ...toolOptions?.bash },
+				powershell: { shellPreview, ...toolOptions?.powershell },
+			},
 			shellPolicy: { tasks: this.shellTasks },
 			wrapTool: (tool) => this.toolWork.wrap(tool),
-			fold: createContextFoldToolDefinition(foldHost(this)),
+			fold: createContextFoldToolDefinition(foldHost(this), this.experimental.pruneOutputs),
 			folding: this.folding,
 		});
 		this.promptOptions = this.buildSystemOptions();
@@ -216,7 +238,22 @@ export class Generation {
 	}
 
 	requestView() {
-		return this.requestProjection.update(this.project(), this.catalog.hiddenNames);
+		if (this.opaquePayload) {
+			this.rawProjection ??= new RequestProjection();
+			return this.rawProjection.update(this.project(), this.catalog.hiddenNames);
+		}
+		const prune =
+			this.folding &&
+			this.experimental.pruneOutputs &&
+			this.catalog.canRestoreOutputs &&
+			!this.extensions.hasHandlers("before_provider_request") &&
+			!this.extensions.hasHandlers("context") &&
+			!this.extensions.hasHandlers("context_with_system");
+		return this.requestProjection.update(
+			this.project(),
+			this.catalog.hiddenNames,
+			prune ? () => prunableEntries(this.foldAnalysis()) : undefined,
+		);
 	}
 
 	forcedHead(): SystemMessage | undefined {
@@ -525,6 +562,7 @@ export class Generation {
 	private buildSystemOptions(): BuildSystemPromptOptions {
 		return {
 			cwd: this.cwd,
+			compactPrompt: this.experimental.compactPrompt,
 			customPrompt: this.resources.getSystemPrompt(),
 			appendSystemPrompt: this.resources.getAppendSystemPrompt().join("\n\n"),
 			contextFiles: this.resources.getContextFiles(),
@@ -690,6 +728,7 @@ export class Generation {
 						details: entry.details,
 						timestamp: Date.parse(entry.timestamp),
 					});
+		if (committed.role === "user") this.repeatBreaker?.reset();
 		this.messageIds.set(committed, id);
 		return committed;
 	}

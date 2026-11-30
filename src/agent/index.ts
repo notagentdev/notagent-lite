@@ -1,5 +1,6 @@
 export { runLoop } from "./loop.ts";
 export { InputQueue } from "./queue.ts";
+export { RepeatBreaker } from "./repeat-breaker.ts";
 export type {
 	AfterToolContext,
 	ExecutableTool,

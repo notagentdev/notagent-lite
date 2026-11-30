@@ -1,6 +1,6 @@
 import { readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { createBashTool, createBashToolDefinition, createLocalBashOperations } from "../../src/tools/bash.ts";
 import { resolveShellBackend } from "../../src/tools/shell/index.ts";
 import { posixOnly } from "../platform.ts";
@@ -135,4 +135,35 @@ test("prepends the injected agent bin directory to the shell environment", async
 	});
 	await tool.execute("1", { command: "unused" });
 	expect(first).toBe(join(agentDir, "bin"));
+});
+
+test("keeps the head and tail with a save error when the shell preview cannot spool", async () => {
+	const tool = await createBashToolDefinition(cwd, {
+		shellPreview: true,
+		operations: {
+			async exec(command, directory, { onData }) {
+				await onData(Buffer.from(Array.from({ length: 3000 }, (_, i) => `row ${i + 1}`).join("\n")));
+				return { exitCode: 0 };
+			},
+		},
+	});
+	const unusable = join(cwd, "package.json", "temp");
+	for (const name of ["TMPDIR", "TMP", "TEMP"]) vi.stubEnv(name, unusable);
+	try {
+		const result = await tool.execute("log", { command: "list" });
+		expect(result.details?.fullOutputPath).toBeUndefined();
+		expect(result.details?.fullOutputError).toBeTruthy();
+		expect(result.content).toEqual([
+			{
+				type: "text",
+				text: expect.stringMatching(/^row 1\n[\s\S]*omitted[\s\S]*\nrow 3000$/),
+			},
+			{
+				type: "text",
+				text: expect.stringContaining(`Could not save the full output: ${result.details?.fullOutputError}`),
+			},
+		]);
+	} finally {
+		vi.unstubAllEnvs();
+	}
 });

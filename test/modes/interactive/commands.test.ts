@@ -91,10 +91,9 @@ it("names, resumes, navigates, forks and starts a new session through the editor
 	await ui.see("Alternative answer");
 	await vi.waitFor(() => expect(runtime.isIdle).toBe(true));
 	ui.terminal.enter("/resume");
-	await ui.see("Primary");
-	ui.terminal.key("P");
-	ui.terminal.key("r");
-	ui.terminal.key("i");
+	await ui.see("Resume session");
+	ui.terminal.key("\x0e");
+	await ui.see("› Primary");
 	ui.terminal.key("\r");
 	await vi.waitFor(() => expect(runtime.sessionId).toBe(original));
 	await ui.see("Later primary answer");
@@ -464,5 +463,43 @@ it("says the refused prompt is back in the editor when no model is selected", as
 	ui.terminal.enter("unsent prompt");
 	await ui.see("Error: No model selected (text back in editor)");
 	await ui.see(/\n❯ unsent prompt\s*\n/);
+	await ui.quit();
+});
+
+it("saves experimental choices immediately and updates the footer only for a new session", async () => {
+	const { runtime, settings } = await fixture();
+	const ui = await run(runtime);
+	ui.terminal.enter("/experimental");
+	await ui.see("Experimental features");
+	await ui.see(/compactPrompt\s+off/);
+	await ui.see("A model that ignores batching guidance");
+	ui.terminal.key("\r");
+	await ui.see(/compactPrompt\s+on/);
+	await ui.see("Use /new");
+	await settings.flush();
+	expect(settings.getGlobalSettings().experimental).toEqual({ compactPrompt: true });
+	ui.terminal.key("\x1b[B");
+	ui.terminal.key("\r");
+	ui.terminal.key("\x1b");
+	await vi.waitFor(() => expect(ui.screen()).not.toContain("Experimental features"));
+	ui.terminal.enter("/reload");
+	await ui.see("Configuration and resources reloaded.");
+	expect(runtime.experimentalFeatureCount).toBe(0);
+	expect(ui.screen()).not.toContain("exp 2");
+	ui.terminal.enter("/new");
+	await ui.see("exp 2");
+	ui.terminal.enter("/experimental");
+	await ui.see(/compactPrompt\s+on/);
+	ui.terminal.key("\r");
+	ui.terminal.key("\x1b[B");
+	ui.terminal.key("\r");
+	ui.terminal.key("\x1b");
+	await vi.waitFor(() => expect(ui.screen()).not.toContain("Experimental features"));
+	expect(runtime.experimentalFeatureCount).toBe(2);
+	ui.terminal.enter("/new");
+	await vi.waitFor(() => {
+		expect(runtime.experimentalFeatureCount).toBe(0);
+		expect(ui.screen()).not.toContain("exp 2");
+	});
 	await ui.quit();
 });

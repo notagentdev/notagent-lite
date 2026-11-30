@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import type { Component } from "@notagent-lite/tui";
+import { experimentalFeatures, experimentalNames, isExperimentalFeature } from "../../config/index.ts";
 import { CompactionUnavailableError, type SessionRuntime } from "../../core/index.ts";
 import type { ExtensionUIContext } from "../../extensions/index.ts";
 import type { HookDeclaration } from "../../hooks/index.ts";
@@ -377,6 +378,42 @@ export function createCommands(host: CommandHost) {
 		);
 	};
 
+	const experimental = async () => {
+		const manager = runtime.settingsManager;
+		const saved = manager.getExperimentalSettings();
+		await choose<never>(
+			(done) =>
+				new SettingsSelector(host.context(), {
+					title: "Experimental features",
+					settings: experimentalNames.map((name) => ({
+						kind: "enum",
+						id: name,
+						label: name,
+						description: `${experimentalFeatures[name].description}\nRisk: ${experimentalFeatures[name].risk}`,
+						value: saved[name] ? "on" : "off",
+						values: ["off", "on"],
+					})),
+					changeNotice: runtime.experimentalOverride
+						? "Changes apply to new sessions. /new keeps this process’s --experimental override."
+						: "Changes apply to new sessions. Use /new to start one.",
+					onChange(name, value) {
+						if (isExperimentalFeature(name)) manager.setExperimentalFeature(name, value === "on");
+						host.sync();
+					},
+					onClose: () => {
+						// A following /new can load a fresh file-backed settings manager.
+						void manager.flush().then(
+							() => done(),
+							(error) => {
+								notices.error(error);
+								done();
+							},
+						);
+					},
+				}),
+		);
+	};
+
 	const theme = async (args: string) => {
 		const original = ui.theme;
 		const choice =
@@ -423,6 +460,7 @@ export function createCommands(host: CommandHost) {
 			name: { description: "Name the session", run: name },
 			session: { description: "Show session statistics", run: session },
 			settings: { description: "Open settings", run: settings },
+			experimental: { description: "Choose experimental features for new sessions", run: experimental },
 			theme: { description: "Select a theme", run: theme },
 			login: { description: "Add provider credentials", run: auth.login },
 			logout: { description: "Remove stored provider credentials", run: auth.logout },

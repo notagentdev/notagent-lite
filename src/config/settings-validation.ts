@@ -1,3 +1,4 @@
+import { isExperimentalFeature } from "./experimental.ts";
 import { isRecord } from "./files.ts";
 import type { Settings } from "./types.ts";
 
@@ -62,6 +63,8 @@ const fields = {
 	followUpMode: queueMode,
 	theme: string,
 	contextFolding: boolean,
+	experimental: (value) =>
+		isRecord(value) && Object.entries(value).every(([name, v]) => !isExperimentalFeature(name) || boolean(v)),
 	compaction: shape({ enabled: boolean, ...compactionTokens, modelOverrides: record(shape(compactionTokens)) }),
 	branchSummary: shape({ reserveTokens: number, skipPrompt: boolean }),
 	retry: shape({

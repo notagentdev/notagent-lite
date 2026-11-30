@@ -38,6 +38,7 @@ export interface FooterState {
 	readonly providerCount: number;
 	/** Running background shells. */
 	readonly backgroundShells: number;
+	readonly experimentalFeatureCount?: number;
 	/** Working directory and branch, when `showWorkspaceInFooter` is on. */
 	readonly workspace?: { readonly cwd: string; readonly homeDir?: string; readonly branch?: string };
 	readonly sessionName?: string;
@@ -158,6 +159,7 @@ export class Footer implements Component {
 		if (percent !== undefined && percent > 90) parts.push(theme.fg("error", context));
 		else if (percent !== undefined && percent > 70) parts.push(theme.fg("warning", context));
 		else parts.push(theme.fg("muted", context));
+		if (state.experimentalFeatureCount) parts.push(theme.fg("muted", `exp ${state.experimentalFeatureCount}`));
 		return parts;
 	}
 

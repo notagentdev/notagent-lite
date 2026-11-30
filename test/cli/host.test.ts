@@ -439,3 +439,74 @@ it.each(["print", "json", "rpc"] as const)(
 	},
 	10_000,
 );
+
+it.each(["searchPreview", ""])(
+	"resumes a print session with its original --experimental=%s tool declarations",
+	async (selection) => {
+		const { baseArgs, agentDir, run } = await fixture([
+			fauxAssistantMessage("First"),
+			({ messages }) => {
+				const declarations = messages.filter(
+					(m) => m.role === "system" && (m.toolsAdded?.length || m.toolsRemoved?.length),
+				);
+				expect(declarations).toHaveLength(1);
+				const tools = getCurrentTools(messages);
+				expect(tools.find(({ name }) => name === "grep")?.description.includes("Large default previews")).toBe(
+					selection === "searchPreview",
+				);
+				const fold = tools.find(({ name }) => name === "context_fold");
+				expect(fold).toBeDefined();
+				expect(JSON.stringify(fold?.parameters)).not.toContain("pruned result id");
+				return fauxAssistantMessage("Resumed");
+			},
+		]);
+		const file = join(agentDir, "settings.json");
+		const saved = '{"experimental":{"pruneOutputs":true}}\n';
+		await mkdir(agentDir);
+		await writeFile(file, saved);
+		const args = [...baseArgs, "--offline", "--print", "--tools", "grep,context_fold"];
+		const first = run([...args, `--experimental=${selection}`, "Inspect"]);
+		expect(await first.done, first.stderr.text()).toBe(0);
+		const second = run([...args, "-c", "Continue"]);
+		expect(await second.done, second.stderr.text()).toBe(0);
+		expect(second.stdout.text()).toContain("Resumed");
+		expect(await readFile(file, "utf8")).toBe(saved);
+	},
+);
+
+it("prints the repeat breaker's text-only reply and allows tools again on a later prompt", async () => {
+	const repeated = Array.from({ length: 13 }, () => fauxAssistantMessage(fauxToolCall("read", { path: "missing" })));
+	const summary = "I tried reading missing. Please provide the correct path.";
+	const { baseArgs, run } = await fixture([
+		...repeated,
+		(context, options) => {
+			expect(options?.toolChoice).toBe("none");
+			expect(context.messages.at(-1)).toMatchObject({ role: "toolResult", isError: true });
+			return fauxAssistantMessage(summary);
+		},
+		(context, options) => {
+			expect(context.messages.at(-1)?.role).toBe("user");
+			expect(options?.toolChoice).not.toBe("none");
+			return fauxAssistantMessage("Ready");
+		},
+	]);
+	const args = [...baseArgs, "--offline", "--print"];
+	const result = run([...args, "--experimental=repeatBreaker", "Inspect"]);
+	expect(await result.done, result.stderr.text()).toBe(0);
+	expect(result.stdout.text().trim()).toBe(summary);
+	const next = run([...args, "-c", "Again"]);
+	expect(await next.done, next.stderr.text()).toBe(0);
+});
+
+it.each([fauxAssistantMessage(fauxToolCall("write", { path: "unexpected", content: "x" })), fauxAssistantMessage("")])(
+	"reports a failed handoff in print mode when the provider ignores the text-only request (%#)",
+	async (response) => {
+		const repeated = Array.from({ length: 13 }, () => fauxAssistantMessage(fauxToolCall("read", { path: "missing" })));
+		const { baseArgs, cwd, run, faux } = await fixture([...repeated, response]);
+		const result = run([...baseArgs, "--offline", "--print", "--experimental=repeatBreaker", "Inspect"]);
+		expect(await result.done).toBe(1);
+		expect(result.stderr.text()).toContain("did not provide a text-only reply");
+		expect(faux.state.callCount).toBe(14);
+		await expect(readFile(join(cwd, "unexpected"))).rejects.toMatchObject({ code: "ENOENT" });
+	},
+);

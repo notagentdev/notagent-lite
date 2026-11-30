@@ -593,6 +593,7 @@ export class InteractiveApp {
 			thinkingLevel: this.runtime.thinkingLevel,
 			providerCount: this.providerCount,
 			backgroundShells: this.runtime.backgroundShells,
+			experimentalFeatureCount: this.runtime.experimentalFeatureCount,
 			workspace: this.options.workspaceInFooter
 				? { cwd: this.session.getCwd(), homeDir: homedir(), branch: this.branch }
 				: undefined,

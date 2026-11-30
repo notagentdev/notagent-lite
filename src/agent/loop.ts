@@ -40,9 +40,11 @@ async function receiveAssistant(
 		message: { ...(signal.aborted ? markAborted(message) : message), thinkingLevel: request.thinkingLevel },
 	});
 
+	const textOnly = host.repeatBreaker?.needsTextReply;
 	const receive = async () => {
 		const stream = await host.stream(request.model, request.context, {
 			...request.options,
+			...(textOnly && { toolChoice: "none" }),
 			signal,
 			reasoning: request.thinkingLevel === "off" ? undefined : request.thinkingLevel,
 		});
@@ -78,7 +80,20 @@ async function receiveAssistant(
 	expired.addEventListener("abort", close, { once: true });
 	try {
 		const message = await grace.wait(receive);
-		if (message) return finalize(message);
+		if (message) {
+			if (
+				textOnly &&
+				message.stopReason !== "error" &&
+				message.stopReason !== "aborted" &&
+				(message.content.some((block) => block.type === "toolCall") ||
+					!message.content.some((block) => block.type === "text" && block.text.trim()))
+			) {
+				return finalize(
+					markFailed(message, "The model did not provide a text-only reply after twelve repeated tool calls."),
+				);
+			}
+			return finalize(message);
+		}
 		if (signal.aborted) return partial ? finalize(structuredClone(partial)) : undefined;
 		throw new Error("Provider stream closed without a final message");
 	} catch (error) {
@@ -188,12 +203,16 @@ export async function runLoop(host: RunHost, signal: AbortSignal): Promise<RunOu
 			const terminate =
 				abortedResponse || message.stopReason === "error" || message.stopReason === "aborted"
 					? false
-					: await runTools({ host, signal, grace, assistantMessage: message, emit }, async (result) => {
-							const committed = await host.commit(result);
-							if (!matchesCall(result, committed)) throw new Error("Tool result commit changed the tool call identity");
-							toolResults.push(committed);
-							announce(committed);
-						});
+					: await runTools(
+							{ host, signal, grace, assistantMessage: message, emit, breaker: host.repeatBreaker },
+							async (result) => {
+								const committed = await host.commit(result);
+								if (!matchesCall(result, committed))
+									throw new Error("Tool result commit changed the tool call identity");
+								toolResults.push(committed);
+								announce(committed);
+							},
+						);
 			const toolsNeedRequest = toolResults.length > 0 && !terminate;
 			const decision = signal.aborted
 				? undefined
@@ -203,7 +222,7 @@ export async function runLoop(host: RunHost, signal: AbortSignal): Promise<RunOu
 			if (message.stopReason === "error") return { status: "error", message, messages };
 			if (decision === "end") return complete();
 
-			pending = reserve(toolsNeedRequest);
+			pending = host.repeatBreaker?.needsTextReply ? undefined : reserve(toolsNeedRequest);
 			if (signal.aborted && pending) {
 				host.releaseInput(pending);
 				return abort();

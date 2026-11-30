@@ -19,6 +19,8 @@ import type {
 	ToolResultMessage,
 } from "@earendil-works/pi-ai";
 
+import type { RepeatBreaker } from "./repeat-breaker.ts";
+
 export type Awaitable<T> = T | PromiseLike<T>;
 
 export type InputKind = "steer" | "followUp";
@@ -83,6 +85,7 @@ type MessageEndEvent = Extract<AgentEvent, { type: "message_end" }>;
 export type RunEvent = Exclude<AgentEvent, MessageEndEvent> | (MessageEndEvent & { readonly uncommitted?: true });
 
 export interface RunHost {
+	repeatBreaker?: RepeatBreaker;
 	/** Plan the request from committed state. Awaited cancellation-aware ports should honor the signal. */
 	prepareTurn?(signal: AbortSignal): Awaitable<AgentMessage | undefined>;
 	prepareRequest(signal: AbortSignal): Awaitable<PreparedRequest>;

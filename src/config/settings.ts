@@ -6,6 +6,7 @@ import type { Model } from "@earendil-works/pi-ai";
 import { DEFAULT_MAX_AGENT_RETRY_DELAY_MS } from "@earendil-works/pi-ai/utils/retry";
 import type { ScrollViewScrollbar, TerminalCapabilities, WheelScrollLines } from "@notagent-lite/tui";
 import { writeFileAtomic } from "../fs/index.ts";
+import { type ExperimentalFeature, isExperimentalFeature, resolveExperimental } from "./experimental.ts";
 import { formatJson, isRecord, parseJsonObject, readOptionalFile, withFileLock } from "./files.ts";
 import { expandHome, getAgentDir, getAgentPaths, getProjectPaths } from "./paths.ts";
 import { validateSettings } from "./settings-validation.ts";
@@ -221,7 +222,7 @@ export class SettingsManager implements SettingsManagerContract {
 		for (const scope of ["global", "project"] as const) {
 			if (scope === "project" && !manager.projectTrusted) continue;
 			try {
-				manager.snapshots[scope] = parseSettings(readStorage(storage, scope));
+				manager.snapshots[scope] = manager.parseLayer(scope, readStorage(storage, scope));
 			} catch (error) {
 				manager.recordError("load", scope, error);
 			}
@@ -310,17 +311,38 @@ export class SettingsManager implements SettingsManagerContract {
 		});
 	}
 
+	private parseLayer(scope: SettingsScope, content: string | undefined): StoredSettings {
+		const snapshot = parseSettings(content);
+		const path = this.backends[scope].path;
+		for (const name of Object.keys(snapshot.experimental ?? {})) {
+			if (isExperimentalFeature(name)) continue;
+			const error = new Error(`Ignoring unknown experimental.${name} in ${scope} settings${path ? ` (${path})` : ""}`);
+			this.errors.push({ scope, path, error });
+		}
+		return snapshot;
+	}
+
 	private async load(scope: SettingsScope, revision: number): Promise<void> {
 		if (scope === "project" && (!this.projectTrusted || revision !== this.trustRevision)) return;
-		const snapshot = parseSettings(await this.backends[scope].read());
+		const content = await this.backends[scope].read();
 		if (scope === "global" || revision === this.trustRevision) {
-			this.snapshots[scope] = snapshot;
+			this.snapshots[scope] = this.parseLayer(scope, content);
 			this.refreshSettings();
 		}
 	}
 
 	getSettings(): Settings {
 		return structuredClone(this.settings);
+	}
+
+	getExperimentalSettings() {
+		return resolveExperimental(this.settings.experimental);
+	}
+
+	setExperimentalFeature(name: ExperimentalFeature, enabled: boolean): void {
+		const scope =
+			this.projectTrusted && Object.hasOwn(this.snapshots.project.experimental ?? {}, name) ? "project" : "global";
+		this.update(scope, { experimental: { [name]: enabled } });
 	}
 
 	getCodemodeSettings(): Required<NonNullable<Settings["codemode"]>> {

@@ -8,6 +8,7 @@ export {
 	type FoldEvent,
 	type FoldInput,
 	foldableSteps,
+	type IndexRange,
 	keptByFold,
 	type Step,
 } from "./folds.ts";

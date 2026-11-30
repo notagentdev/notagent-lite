@@ -1,4 +1,5 @@
 import { getSystemMessageText } from "@earendil-works/pi-ai";
+import { CACHEABLE_TEXT_LENGTH } from "../prompt-cache/index.ts";
 import { formatSkillsForPrompt } from "./skills.ts";
 import type { BuildSystemPromptOptions, NormalizedBuildSystemPromptOptions, SystemPromptSections } from "./types.ts";
 import { escapeXml } from "./xml.ts";
@@ -27,7 +28,7 @@ export function normalizeBuildSystemPromptOptions(
 	};
 }
 
-function buildRules(tools: string[], guidelines: Record<string, string[]>, extra: string[]): string {
+function buildRules(tools: string[], guidelines: Record<string, string[]>, extra: string[], compact?: boolean): string {
 	const rules: string[] = [];
 	const bash = tools.includes("bash");
 	const powershell = tools.includes("powershell");
@@ -40,7 +41,12 @@ function buildRules(tools: string[], guidelines: Record<string, string[]>, extra
 	for (const tool of tools) {
 		if (Object.hasOwn(guidelines, tool)) rules.push(...(guidelines[tool] ?? []));
 	}
-	rules.push(...extra, "Be concise in your responses", "Show file paths clearly when working with files");
+	rules.push(
+		...extra,
+		...(compact
+			? ["Be concise. Show paths clearly. Batch independent calls. Await needed results."]
+			: ["Be concise in your responses", "Show file paths clearly when working with files"]),
+	);
 	return [...new Set(rules.map((rule) => rule.trim()).filter(Boolean))].map((rule) => `- ${rule}`).join("\n");
 }
 
@@ -85,6 +91,22 @@ export function buildSystemPromptSections(input: SystemPromptOptions): SystemPro
 			throw new Error(`Invalid system prompt section name: ${name}`);
 		}
 		if (content) sections[name] = content;
+	}
+
+	// Only change the built-in text when unchanged sections already qualify for caching.
+	// Tool declarations have their own breakpoint and keep their original wording.
+	if (options.compactPrompt && !options.customPrompt) {
+		const fixedLength = Object.entries(sections).reduce(
+			(n, [name, content]) => (name === "rules" || name === "preamble" ? n : n + content.length),
+			0,
+		);
+		if (fixedLength >= CACHEABLE_TEXT_LENGTH) {
+			sections.preamble = "You are a notagent-lite coding assistant. Help inspect files, run commands and modify code.";
+			if (!options.sections.rules && sections.rules) {
+				const rules = buildRules(tools, options.toolGuidelines, options.promptGuidelines, true);
+				if (rules.length <= sections.rules.length) sections.rules = rules;
+			}
+		}
 	}
 
 	return Object.fromEntries(

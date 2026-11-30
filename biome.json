@@ -43,6 +43,6 @@
 		"lineWidth": 120
 	},
 	"files": {
-		"includes": ["src/**/*.ts", "test/**/*.ts", "scripts/**/*.ts", "*.json", "*.ts"]
+		"includes": ["src/**/*.ts", "test/**/*.ts", "scripts/**/*.ts", "bench/token-diet/**/*.ts", "*.json", "*.ts"]
 	}
 }

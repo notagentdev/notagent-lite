@@ -1,5 +1,5 @@
 import { type Component, type SettingItem, SettingsList } from "@notagent-lite/tui";
-import { blankRow } from "../text/layout.ts";
+import { blankRow, textRows } from "../text/layout.ts";
 import { getSettingsListTheme } from "../theme/component-themes.ts";
 import { type DialogContext, framedRows, titleRows } from "./dialog-kit.ts";
 
@@ -34,6 +34,7 @@ export interface SettingsSelectorOptions {
 	readonly title?: string;
 	readonly settings: readonly SettingDefinition[];
 	readonly maxVisible?: number;
+	readonly changeNotice?: string;
 	/** A setting changed: booleans as booleans, enum and submenu values as strings. */
 	readonly onChange: (id: string, value: boolean | string) => void;
 	readonly onClose: () => void;
@@ -50,6 +51,7 @@ export class SettingsSelector implements Component {
 	private readonly ctx: DialogContext;
 	private readonly title: string;
 	private readonly list: SettingsList;
+	private notice?: string;
 
 	constructor(ctx: DialogContext, options: SettingsSelectorOptions) {
 		this.ctx = ctx;
@@ -59,7 +61,10 @@ export class SettingsSelector implements Component {
 			options.settings.map(toSettingItem),
 			options.maxVisible ?? DEFAULT_MAX_VISIBLE,
 			getSettingsListTheme(ctx.theme),
-			(id, value) => options.onChange(id, kinds.get(id) === "boolean" ? value === "true" : value),
+			(id, value) => {
+				options.onChange(id, kinds.get(id) === "boolean" ? value === "true" : value);
+				this.notice = options.changeNotice;
+			},
 			options.onClose,
 			{ enableSearch: true },
 		);
@@ -79,6 +84,7 @@ export class SettingsSelector implements Component {
 			...titleRows(this.ctx, this.title, width),
 			blankRow(width),
 			...this.list.render(width),
+			...(this.notice ? textRows(this.ctx.theme.fg("muted", this.notice), 1, width) : []),
 		]);
 	}
 

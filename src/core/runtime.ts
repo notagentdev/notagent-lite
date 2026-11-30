@@ -14,6 +14,7 @@ import { isTaskNotification, PromptInput, type PromptPreflight } from "./input.t
 import { awaitPolicy, ExtensionPolicyTimeout } from "./policy.ts";
 import { runPromptLoop } from "./prompt-run.ts";
 import { discoverResources } from "./resources.ts";
+import { sessionExperiments } from "./session-experiments.ts";
 import { SessionOperations } from "./session-ops.ts";
 import { RuntimeState } from "./state.ts";
 import { contextUsage, sessionStats } from "./stats.ts";
@@ -97,11 +98,20 @@ export class SessionRuntime {
 				(event) => this.events.emit(event),
 				signal,
 			);
+			const initialEntries = session.getEntryCount();
+			const startSource = this.options.startSource ?? (initialEntries ? "resume" : "new");
+			const experimental = await sessionExperiments(
+				session,
+				workspace.settings,
+				startSource === "resume",
+				this.options.experimental,
+			);
 			this.generation = new Generation(
 				session,
 				workspace,
 				{
 					...this.options,
+					experimental,
 					mode: this.mode,
 					toolOptions: workspace.toolOptions,
 					activeTools: this.initialActiveTools ?? this.options.activeTools,
@@ -112,7 +122,13 @@ export class SessionRuntime {
 			this.bind(this.generation);
 			this.generation.acceptActions = true;
 			this.generation.acceptJournalActions = true;
-			await this.sessionStarted(this.generation, signal, "startup");
+			await this.sessionStarted(
+				this.generation,
+				signal,
+				"startup",
+				undefined,
+				session.getEntryCount() - initialEntries,
+			);
 		}).catch((error: unknown) => {
 			this.generation.acceptActions = false;
 			this.generation.acceptJournalActions = false;
@@ -127,6 +143,7 @@ export class SessionRuntime {
 		signal: AbortSignal,
 		reason: SessionStartEvent["reason"],
 		previousSessionFile?: string,
+		featureEntries = 0,
 	) {
 		const recovery = generation.session.getTailRecovery();
 		if (recovery && reason !== "reload") this.events.emit({ type: "session_recovered", recovery });
@@ -155,7 +172,7 @@ export class SessionRuntime {
 			event: "SessionStart",
 			source:
 				reason === "startup"
-					? (this.options.startSource ?? (generation.session.getEntryCount() ? "resume" : "new"))
+					? (this.options.startSource ?? (generation.session.getEntryCount() > featureEntries ? "resume" : "new"))
 					: reason,
 		});
 	}
@@ -200,6 +217,13 @@ export class SessionRuntime {
 	get modelRuntime() {
 		return this.generation.models;
 	}
+	get experimentalOverride() {
+		return this.options.experimental;
+	}
+	get experimentalFeatureCount() {
+		return this.generation.experimentalFeatureCount;
+	}
+
 	get settingsManager() {
 		return this.generation.settings;
 	}
@@ -791,11 +815,16 @@ export class SessionRuntime {
 				signal,
 				dependencies.resources !== old.resources,
 			);
+			const experimental =
+				reason === "reload"
+					? old.experimental
+					: await sessionExperiments(session, configured.settings, reason === "resume", options.experimental);
 			next = new Generation(
 				session,
 				configured,
 				{
 					...options,
+					experimental,
 					mode: this.mode,
 					folding:
 						old.requestedFolding === old.settings.getContextFolding()

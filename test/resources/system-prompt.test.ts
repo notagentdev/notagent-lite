@@ -142,3 +142,24 @@ test("Normalized options are safe to edit and section diffs report changed and r
 	).toEqual({ cwd: "new", date: "add", addendum: null });
 	expect(diffSystemPromptSections({ cwd: "same" }, { cwd: "same" })).toBeUndefined();
 });
+
+test("Compact prompts preserve custom instructions, extension rules and exact overrides", () => {
+	const options = {
+		cwd: "/repo",
+		appendSystemPrompt: " custom \n bytes ",
+		contextFiles: [{ path: "/repo/AGENTS.md", content: " Directives\nverbatim." }],
+		promptGuidelines: ["Preserve this extension rule."],
+	};
+	options.contextFiles.push({ path: "/repo/architecture", content: "Project instruction. ".repeat(900) });
+	const before = buildSystemPromptSections(options);
+	const diet = { ...options, compactPrompt: true };
+	const after = buildSystemPromptSections(diet);
+	expect(after.rules).toContain("Batch independent calls");
+	expect(after.project_context).toBe(before.project_context);
+	expect(after.addendum).toBe(before.addendum);
+	expect(after.rules).toContain("Preserve this extension rule.");
+	expect(buildSystemPrompt({ ...diet, customPrompt: "Custom" })).toBe(
+		buildSystemPrompt({ ...options, customPrompt: "Custom" }),
+	);
+	expect(buildSystemPrompt({ ...diet, forceSystemPrompt: "\nExact.\n" })).toBe("\nExact.\n");
+});
