@@ -8,7 +8,7 @@ pile. Features that not every user needs, such as sub-agents, stay in extensions
 
 ## Status
 
-Version 0.1.0. Built and tested on macOS with Node 26. Windows was tested by hand on Windows 11 with
+Version 0.1.1. Built and tested on macOS with Node 26. Windows was tested by hand on Windows 11 with
 Git Bash and Windows PowerShell 5.1. The package is not yet published on npm.
 
 ## Install
@@ -24,7 +24,7 @@ npm link            # puts the notagent-lite command on your PATH
 ```
 
 To install on another machine without cloning, run `npm pack` in the checkout and then
-`npm install -g notagent-lite-0.1.0.tgz` on the target machine.
+`npm install -g notagent-lite-0.1.1.tgz` on the target machine.
 
 ## Quick start
 
@@ -76,6 +76,13 @@ notagent-lite --provider cline-pass --model cline-pass/deepseek-v4.1-flash-1017
   `/resume`, `/tree` and `/fork` navigate it.
 - **Run modes.** Interactive, print (`-p`), JSON event stream (`--mode json`) and JSON Lines RPC
   (`--mode rpc`).
+- **Experimental features.** `/experimental` switches seven opt-in measures that try to save tokens:
+  `compactPrompt`, `unchangedReads`, `leanMutations`, `shellPreview`, `searchPreview`, `repeatBreaker`
+  and `pruneOutputs`. All are off by default; with all off, requests are the same as without the
+  feature. A change applies to new sessions (`/new`), and the footer shows `exp N` while N features are
+  on. `--experimental name,name` turns on exactly those features for one run without changing settings.
+  See [experimental features](docs/spec/experimental.md) and the
+  [measurements](docs/token-diet/measures.md).
 - **Project trust.** Project settings, hooks, extensions, skills and context files load only in trusted
   projects. `--approve` (`-a`) trusts the project for one run.
 
@@ -127,7 +134,9 @@ npm test --workspace @notagent-lite/tui   # the renderer fork's own suite
 src/             the agent (docs/ARCHITECTURE.md describes the modules and their layering)
 packages/tui/    fork of @earendil-works/pi-tui 1.6.0, changes in PATCHES.md
 test/            vitest suites, one directory per module
-docs/spec/       specifications: chat look, context folding, hooks, goals, background tasks
+docs/spec/       specifications: chat look, context folding, hooks, goals, background tasks,
+                 experimental features
+bench/token-diet/  the token benchmark behind the experimental features
 docs/audit/      the audit of pi that the design rules come from
 ```
 
