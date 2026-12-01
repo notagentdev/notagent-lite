@@ -220,7 +220,6 @@ export type AppKeybinding =
 	| "app.session.rename"
 	| "app.session.delete"
 	| "app.session.deleteNoninvasive"
-	| "app.models.save"
 	| "app.models.enableAll"
 	| "app.models.clearAll"
 	| "app.models.toggleProvider"

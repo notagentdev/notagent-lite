@@ -1,6 +1,6 @@
 {
 	"name": "notagent-lite",
-	"version": "0.1.1",
+	"version": "0.1.2",
 	"description": "A minimal terminal coding agent, compatible with pi extensions",
 	"license": "MIT",
 	"repository": {
@@ -42,6 +42,7 @@
 	],
 	"scripts": {
 		"prepack": "npm run build",
+		"prepare": "node --input-type=module -e \"import { existsSync } from 'node:fs'; import { execFileSync } from 'node:child_process'; if (existsSync('.git') && existsSync('.githooks')) execFileSync('git', ['config', 'core.hooksPath', '.githooks']);\"",
 		"dev": "node src/cli.ts",
 		"build": "npm run build --workspace @notagent-lite/tui && tsc -p tsconfig.build.json && node --input-type=module -e \"import { chmodSync } from 'node:fs'; chmodSync('dist/cli.js', 0o755);\"",
 		"typecheck": "tsc --noEmit",

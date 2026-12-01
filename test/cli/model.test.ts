@@ -58,3 +58,26 @@ it("carries reasoning to an explicitly selected startup model when the model cat
 		await models.close();
 	}
 });
+
+it("starts a new session with the saved default model", async () => {
+	const faux = fauxProvider({ provider: "cli-default", models: [{ id: "first" }, { id: "last-used" }] });
+	const models = await ModelRuntime.create({ providerFactories: { [faux.provider.id]: () => faux.provider } });
+	const session = SessionManager.inMemory(process.cwd());
+	try {
+		const selection = await selectModel(
+			parseArgs([]),
+			models,
+			SettingsManager.inMemory({ defaultProvider: faux.provider.id, defaultModel: "last-used" }),
+			session,
+			"interactive",
+			new AbortController().signal,
+			(message) => {
+				throw new Error(message);
+			},
+		);
+		expect(selection.model).toMatchObject({ provider: faux.provider.id, id: "last-used" });
+	} finally {
+		await session.close();
+		await models.close();
+	}
+});

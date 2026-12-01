@@ -33,6 +33,7 @@ it("opens the model, thinking, settings and theme selectors and applies their ch
 	ui.terminal.key("\x1b[B");
 	ui.terminal.key("\r");
 	await vi.waitFor(() => expect(runtime.model?.id).toBe("zeta"));
+	expect([settings.getDefaultProvider(), settings.getDefaultModel()]).toEqual(["runtime-test", "zeta"]);
 	ui.terminal.enter("/thinking");
 	await ui.see("Thinking level");
 	ui.terminal.key("\x1b[B");
@@ -350,6 +351,17 @@ it("shows rebound shortcuts by purpose and keeps dialog shortcuts under the dial
 	expect(screen).toMatch(/Sessions\n[^\n]*Ctrl\+J\s+Open session tree/);
 	expect(screen).toMatch(/Session tree \(\/tree\)[\s\S]*Ctrl\+B\s+Edit tree label/);
 	expect(screen).not.toMatch(/\b(?:app|tui)\./);
+	await ui.quit();
+});
+
+it("saves the model chosen by name or by the cycle keys as the global default", async () => {
+	const { runtime, settings } = await fixture([], { models: [{ id: "alpha" }, { id: "beta" }, { id: "gamma" }] });
+	const ui = await run(runtime);
+	ui.terminal.enter("/model runtime-test/gamma");
+	await vi.waitFor(() => expect(settings.getDefaultModel()).toBe("gamma"));
+	ui.terminal.key("\x10");
+	await vi.waitFor(() => expect(runtime.model?.id).toBe("alpha"));
+	expect([settings.getDefaultProvider(), settings.getDefaultModel()]).toEqual(["runtime-test", "alpha"]);
 	await ui.quit();
 });
 

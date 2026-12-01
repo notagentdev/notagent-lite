@@ -28,7 +28,7 @@ describe("defaults", () => {
 		expect(keys.getKeys("app.message.followUp")).toEqual(["alt+enter"]);
 		expect(keys.getKeys("app.session.new")).toEqual([]);
 		expect(keys.getKeys("tui.select.cancel")).toEqual(["escape", "ctrl+c"]);
-		expect(Object.keys(appKeybindingDefinitions(LINUX))).toHaveLength(44);
+		expect(Object.keys(appKeybindingDefinitions(LINUX))).toHaveLength(43);
 	});
 
 	it("uses the Windows defaults on Windows and under WSL", () => {

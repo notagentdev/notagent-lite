@@ -57,10 +57,11 @@ interface Command {
 
 export function createCommands(host: CommandHost) {
 	const { runtime, choose, ui, notices } = host;
-	const setModel = async (selected: ModelOption, persist = false) => {
+	// The last model the user picks becomes the global default, so the next start opens with it.
+	const setModel = async (selected: ModelOption) => {
 		const model = runtime.modelRuntime.getModel(selected.provider, selected.id);
 		if (!model) throw new Error(`Unknown model ${selected.provider}/${selected.id}`);
-		await runtime.setModel(model, { persist });
+		await runtime.setModel(model, { persist: true });
 	};
 	const model = async (query: string) => {
 		const available = await runtime.modelRuntime.getAvailable(undefined, { signal: host.signal });
@@ -77,9 +78,6 @@ export function createCommands(host: CommandHost) {
 					initialQuery: query,
 					onSelect: done,
 					onCancel: () => done(),
-					onSaveDefault: (selected) => {
-						void setModel(selected, true).then(host.sync, (error) => notices.error(error));
-					},
 				}),
 		);
 		if (choice) await setModel(choice);

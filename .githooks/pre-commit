@@ -1,0 +1,3 @@
+#!/bin/sh
+# Every commit raises the patch version; see scripts/bump-version.ts.
+exec node scripts/bump-version.ts

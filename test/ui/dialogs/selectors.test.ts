@@ -72,17 +72,16 @@ describe("model selector", () => {
 		expect(rowsWith(selector.render(80), "[")).toEqual([" →   tiny [local]"]);
 	});
 
-	it("saves a default and cancels through callbacks", () => {
+	it("selects and cancels through callbacks", () => {
 		const calls: string[] = [];
 		const selector = new ModelSelector(dialogContext(), {
 			models: MODELS,
-			onSelect: () => undefined,
+			onSelect: (model) => calls.push(`select ${model.id}`),
 			onCancel: () => calls.push("cancel"),
-			onSaveDefault: (model) => calls.push(`default ${model.id}`),
 		});
-		selector.handleInput(KEY.ctrlS);
+		selector.handleInput(KEY.enter);
 		selector.handleInput(KEY.escape);
-		expect(calls).toEqual(["default claude-sonnet-4-5", "cancel"]);
+		expect(calls).toEqual(["select claude-sonnet-4-5", "cancel"]);
 	});
 
 	it("renders only the window of a 10 000-model list", () => {

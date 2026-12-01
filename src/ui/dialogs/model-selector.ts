@@ -26,8 +26,6 @@ export interface ModelSelectorOptions {
 	readonly maxVisible?: number;
 	readonly onSelect: (model: ModelOption) => void;
 	readonly onCancel: () => void;
-	/** Saves the highlighted model as the default (the models-save key); absent hides the action. */
-	readonly onSaveDefault?: (model: ModelOption) => void;
 }
 
 type Scope = "all" | "scoped";
@@ -83,8 +81,6 @@ export class ModelSelector implements Component, Focusable {
 			if (selected) this.options.onSelect(selected.model);
 		} else if (keys.matches(data, "tui.select.cancel")) {
 			this.options.onCancel();
-		} else if (keys.matches(data, "app.models.save") && this.options.onSaveDefault) {
-			if (selected) this.options.onSaveDefault(selected.model);
 		} else if (!this.list.handleNavigation(this.ctx, data) && this.search.handleInput(data)) {
 			this.applyFilter(false);
 		}
@@ -97,7 +93,6 @@ export class ModelSelector implements Component, Focusable {
 			keyHint(this.ctx, "tui.select.confirm", "select"),
 			keyHint(this.ctx, "tui.select.cancel", "cancel"),
 			...(this.hasScope() ? [keyHint(this.ctx, "tui.input.tab", "scope")] : []),
-			...(this.options.onSaveDefault ? [keyHint(this.ctx, "app.models.save", "set default")] : []),
 		];
 		const scopeLine = this.hasScope()
 			? textRows(

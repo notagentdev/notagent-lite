@@ -8,7 +8,8 @@ pile. Features that not every user needs, such as sub-agents, stay in extensions
 
 ## Status
 
-Version 0.1.1. Built and tested on macOS with Node 26. Windows was tested by hand on Windows 11 with
+The version is in `package.json`; every commit raises its patch number by one. Built and tested on
+macOS with Node 26. Windows was tested by hand on Windows 11 with
 Git Bash and Windows PowerShell 5.1. The package is not yet published on npm.
 
 ## Install
@@ -24,7 +25,7 @@ npm link            # puts the notagent-lite command on your PATH
 ```
 
 To install on another machine without cloning, run `npm pack` in the checkout and then
-`npm install -g notagent-lite-0.1.1.tgz` on the target machine.
+`npm install -g notagent-lite-<version>.tgz` on the target machine.
 
 ## Quick start
 
@@ -34,6 +35,10 @@ notagent-lite -p "question"      # one answer, printed to stdout
 notagent-lite -c                 # continue the last session in this directory
 notagent-lite --list-models      # models of the providers you are signed in to
 ```
+
+`/model` and `ctrl+p` switch the model. The last model you choose is saved as the default in
+`~/.notagent-lite/agent/settings.json`, and the next new session starts with it. A resumed session keeps
+the model it used. `--model` chooses a model for one run without saving it.
 
 Sign in with `/login` in the interactive mode or with `notagent-lite auth`. API keys from the
 environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and the other variables pi-ai reads) also work.
@@ -129,6 +134,11 @@ npx tsc --noEmit                 # types
 npx biome check .                # lint and format
 npm test --workspace @notagent-lite/tui   # the renderer fork's own suite
 ```
+
+`npm install` points Git at the hooks in `.githooks`. The `pre-commit` hook raises the patch version in
+`package.json` and `package-lock.json` by one and adds both files to the commit. A commit that already
+changes the version keeps it, so a minor or major release is set by hand. The hook skips the bump when
+the two files have unstaged changes. `git commit --no-verify` skips it too.
 
 ```
 src/             the agent (docs/ARCHITECTURE.md describes the modules and their layering)

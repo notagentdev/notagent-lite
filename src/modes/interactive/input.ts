@@ -188,8 +188,8 @@ export function createInput(host: InputHost) {
 				return runtime.cycleThinkingLevel();
 			}),
 		"app.model.select": () => command("model"),
-		"app.model.cycleForward": () => launch(() => runtime.cycleModel("forward")),
-		"app.model.cycleBackward": () => launch(() => runtime.cycleModel("backward")),
+		"app.model.cycleForward": () => launch(() => runtime.cycleModel("forward", { persist: true })),
+		"app.model.cycleBackward": () => launch(() => runtime.cycleModel("backward", { persist: true })),
 		"app.session.new": () => command("new"),
 		"app.session.fork": () => command("fork"),
 		"app.session.tree": () => command("tree"),

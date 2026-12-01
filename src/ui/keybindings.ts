@@ -74,7 +74,6 @@ export function appKeybindingDefinitions(platform: KeybindingPlatform): Record<A
 			defaultKeys: "ctrl+backspace",
 			description: "Delete session when query is empty",
 		},
-		"app.models.save": { defaultKeys: "ctrl+s", description: "Save selected model as default" },
 		"app.models.enableAll": { defaultKeys: "ctrl+a", description: "Enable all models" },
 		"app.models.clearAll": { defaultKeys: "ctrl+x", description: "Clear all models" },
 		"app.models.toggleProvider": { defaultKeys: "ctrl+p", description: "Toggle all models for provider" },
@@ -259,7 +258,7 @@ const HOTKEY_GROUPS: readonly (readonly [title: string, actions: readonly string
 	["Display", ["app.tools.expand", "app.thinking.toggle", "app.message.copy"]],
 	["Fullscreen display", fullscreenKeys],
 	["Selection dialogs", selectionKeys],
-	["Select model (/model)", ["tui.input.tab", "app.models.save"]],
+	["Select model (/model)", ["tui.input.tab"]],
 	[
 		"Resume session (/resume)",
 		["tui.input.tab", "app.session.toggleSort", "app.session.toggleNamedFilter", "app.session.togglePath"],
