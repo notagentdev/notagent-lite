@@ -14,6 +14,8 @@ export type BashToolInput = {
 	run_in_background?: boolean;
 	description?: string;
 	disable_timeout?: boolean;
+	/** Return only `ok` on success and save the output to a file (the quietShell experiment). */
+	quiet?: boolean;
 };
 
 /**
@@ -90,6 +92,8 @@ export type BashSpawnHook = (context: BashSpawnContext) => BashSpawnContext;
 
 export interface BashToolOptions {
 	shellPreview?: boolean;
+	/** Offer the `quiet` parameter (the quietShell experiment). */
+	quietShell?: boolean;
 	/** Resolved agent directory whose bin child is prepended to PATH. */
 	agentDir?: string;
 	/** Custom operations for command execution. Default: local shell */
@@ -366,7 +370,7 @@ export type PowerShellToolInput = BashToolInput;
 export interface PowerShellToolOptions
 	extends Pick<
 		BashToolOptions,
-		"operations" | "exposeSessionEnvironment" | "spawnHook" | "agentDir" | "shellPreview"
+		"operations" | "exposeSessionEnvironment" | "spawnHook" | "agentDir" | "shellPreview" | "quietShell"
 	> {}
 
 export interface TruncationResult {

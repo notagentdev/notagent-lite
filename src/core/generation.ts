@@ -173,7 +173,7 @@ export class Generation {
 			);
 		}
 		const { toolOptions } = options;
-		const { shellPreview, searchPreview, leanMutations } = this.experimental;
+		const { shellPreview, searchPreview, leanMutations, quietShell } = this.experimental;
 		this.inventory = new ToolCatalog(this.extensions, session.getCwd(), dependencies.shell, {
 			active: options.activeTools,
 			defaultTools: (defaults) => this.settings.getDefaultTools(defaults),
@@ -185,8 +185,8 @@ export class Generation {
 				grep: { searchPreview, ...toolOptions?.grep },
 				edit: { leanResult: leanMutations, ...toolOptions?.edit },
 				write: { leanResult: leanMutations, ...toolOptions?.write },
-				bash: { shellPreview, ...toolOptions?.bash },
-				powershell: { shellPreview, ...toolOptions?.powershell },
+				bash: { shellPreview, quietShell, ...toolOptions?.bash },
+				powershell: { shellPreview, quietShell, ...toolOptions?.powershell },
 			},
 			shellPolicy: { tasks: this.shellTasks },
 			wrapTool: (tool) => this.toolWork.wrap(tool),

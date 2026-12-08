@@ -46,7 +46,7 @@ export function renderItem(item: TranscriptItem, state: EntryState, ctx: RenderC
 					{ kind: "compaction", startedAt: item.startedAt, reason: item.reason },
 					ctx.frame.now,
 					ctx.width,
-					{ interruptKey: ctx.keys.interrupt },
+					{ interruptKey: ctx.keys.interrupt, terminalBackground: ctx.env.terminalBackground },
 				),
 			];
 	}

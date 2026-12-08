@@ -6,7 +6,7 @@ import type {
 } from "@earendil-works/pi-agent-core";
 import { type AssistantMessage, type ToolResultMessage, validateToolArguments } from "@earendil-works/pi-ai";
 import type { AbortGrace } from "./abort-grace.ts";
-import { HANDOFF_REFUSAL, type RepeatBreaker, withReminder } from "./repeat-breaker.ts";
+import { type RepeatBreaker, withReminder } from "./repeat-breaker.ts";
 import type { ExecutableTool, RunHost, ToolExecutionResult } from "./types.ts";
 
 type ToolResult = ToolExecutionResult;
@@ -78,13 +78,13 @@ function finishCall(batch: Batch, toolCall: AgentToolCall, result?: ToolResult, 
 	return { message, terminate };
 }
 
-async function prepareCall(batch: Batch, { toolCall, tool }: Call, handoff: boolean): Promise<PreparedCall> {
+async function prepareCall(batch: Batch, { toolCall, tool }: Call, handoff: string | undefined): Promise<PreparedCall> {
 	const { id: toolCallId, name: toolName, arguments: rawArgs } = toolCall;
 	const { emit, signal, assistantMessage, host } = batch;
 	emit({ type: "tool_execution_start", toolCallId, toolName, args: rawArgs });
 
 	if (signal.aborted) return finishCall(batch, toolCall);
-	if (handoff) return finishCall(batch, toolCall, failure(HANDOFF_REFUSAL));
+	if (handoff) return finishCall(batch, toolCall, failure(handoff));
 	if (assistantMessage.stopReason === "length") {
 		return finishCall(
 			batch,
@@ -165,7 +165,7 @@ export async function runTools(batch: Batch, commit: CommitResult) {
 		calls.push({ toolCall, tool });
 	}
 
-	const handoff = batch.breaker?.takeHandoff(calls.length > 0) ?? false;
+	const handoff = batch.breaker?.takeHandoff(calls.length > 0);
 	const reminders = handoff ? undefined : batch.breaker?.observe(calls.map((c) => c.toolCall));
 	let terminate = calls.length > 0;
 	const record = async (call: FinalCall) => {

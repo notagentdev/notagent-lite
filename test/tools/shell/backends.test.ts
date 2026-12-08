@@ -1,10 +1,10 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { expect, test } from "vitest";
 import { configuredSessionShell } from "../../../src/cli/startup.ts";
-import { captureOwned } from "../../../src/process/index.ts";
+import { captureOwned, WINDOWS_BASH_COMMAND_VAR } from "../../../src/process/index.ts";
 import {
 	createCodingTools,
 	getBuiltInToolNames,
@@ -259,6 +259,50 @@ posixOnly("substitutes /bin/bash for the injected WSL launcher").test(
 		expect(result).toMatchObject({ stdout: stdin, stderr: "", outcome: { kind: "exited", code: 12 } });
 		const closed = await captureOwned(backend.run("if read -r line; then exit 1; fi\nprintf closed", { cwd }), 200);
 		expect(closed).toMatchObject({ stdout: "closed", outcome: { kind: "exited", code: 0 } });
+	},
+);
+
+posixOnly("substitutes /bin/bash for Git Bash").test(
+	"passes a Windows Git Bash command in the environment, whole, and keeps it from child processes",
+	async () => {
+		const launches: { args: readonly string[]; env?: NodeJS.ProcessEnv }[] = [];
+		const io: ShellDiscovery = {
+			cwd,
+			arch: process.arch,
+			env: { SystemRoot: "D:\\Windows", PATH: process.env.PATH },
+			access: async () => {},
+			spawn(file, args, options) {
+				expect(file).toBe(standardGitBash);
+				launches.push({ args, env: options.env });
+				return spawn("/bin/bash", args, options);
+			},
+		};
+		const backend = await resolveShellBackend({ shellPath: standardGitBash }, "win32", io);
+		const env = { PATH: process.env.PATH };
+		// Over the 8,186 characters Git Bash keeps of a quoted argument.
+		const long = `printf 'START\\n'; # ${"a".repeat(8300)}\nprintf 'DONE\\n'`;
+		expect(await captureOwned(backend.run(long, { cwd, env }), 200)).toMatchObject({
+			stdout: "START\nDONE\n",
+			outcome: { kind: "exited", code: 0 },
+		});
+		expect(launches.at(-1)?.args).toEqual(["-c", expect.stringContaining("eval --")]);
+		expect(launches.at(-1)?.env?.[WINDOWS_BASH_COMMAND_VAR]).toBe(long);
+		// Git Bash splits an unquoted argument at newlines, so `true\nfalse` exited 0.
+		expect(await captureOwned(backend.run("true\nfalse", { cwd, env }), 200)).toMatchObject({
+			outcome: { kind: "exited", code: 1 },
+		});
+		const inherited = await captureOwned(
+			backend.run(`printf '%s|' "$LINENO"; bash -c 'printf "%s" "\${${WINDOWS_BASH_COMMAND_VAR}-unset}"'`, {
+				cwd,
+				env,
+			}),
+			200,
+		);
+		const lineNumber = spawnSync("/bin/bash", ["-c", 'printf "%s" "$LINENO"'], { encoding: "utf8" }).stdout;
+		expect(inherited).toMatchObject({ stdout: `${lineNumber}|unset`, outcome: { kind: "exited", code: 0 } });
+		expect(await captureOwned(backend.run("-x() { printf dash; }; -x", { cwd, env }), 200)).toMatchObject({
+			stdout: "dash",
+		});
 	},
 );
 

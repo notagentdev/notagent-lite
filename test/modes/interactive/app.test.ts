@@ -281,6 +281,37 @@ it("renders tools, changes their expansion, and runs shell commands in fullscree
 	await ui.quit();
 });
 
+it("asks the terminal for its background and fades the working shimmer toward it", async () => {
+	const answer = deferred();
+	const { runtime } = await fixture([
+		async () => {
+			await answer.promise;
+			return fauxAssistantMessage("Done");
+		},
+	]);
+	const ui = await run(runtime);
+	expect(ui.terminal.output.join("")).toContain("\x1b]11;?\x07");
+	// A pure red background, then the DA1 reply that ends the query.
+	ui.terminal.key("\x1b]11;rgb:ffff/0000/0000\x07");
+	ui.terminal.key("\x1b[?62c");
+	ui.terminal.enter("work");
+	await ui.see("Working...");
+	// The band pulls the grey text toward red; the fallback (black) would lower red with the other channels.
+	await vi.waitFor(() => {
+		ui.app.tui.renderNow();
+		const raw =
+			ui.app.tui instanceof TuiAltScreen ? ui.app.tui.getScreenLines() : ui.app.tui.render(ui.terminal.columns);
+		const row = raw.find((line) => line.includes("Work") || line.includes("orking")) ?? "";
+		const reddish = [...row.matchAll(/\x1b\[38;2;(\d+);(\d+);(\d+)m/g)].some(
+			([, r, g, b]) => Number(r) - Number(g) > 60 && Number(r) - Number(b) > 60,
+		);
+		expect(reddish).toBe(true);
+	});
+	answer.resolve();
+	await ui.see("Done");
+	await ui.quit();
+});
+
 it("steers and follows up while a request is active, and restores queued input when interrupted", async () => {
 	const first = deferred();
 	const blocking = deferred();

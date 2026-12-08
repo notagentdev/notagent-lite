@@ -280,7 +280,8 @@ it("uses Git Bash for user commands and RPC, and PowerShell for hooks and second
 					{ ...options, cwd, env: process.env },
 				);
 			}
-			const script = args[1] ?? "";
+			// Git Bash on Windows gets the command in NOTAGENT_LITE_BASH_COMMAND; the discovery probe stays in argv.
+			const script = options.env?.NOTAGENT_LITE_BASH_COMMAND ?? args[1] ?? "";
 			if (file === bash && !script.includes("BASH_VERSION")) calls.push({ file, script });
 			const output =
 				file === pwsh ? "notagent-lite-Core:7.6" : script.includes("BASH_VERSION") ? "notagent-lite-shell:5.2" : script;

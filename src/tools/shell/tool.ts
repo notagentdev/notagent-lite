@@ -56,6 +56,18 @@ const backgroundParameters = Type.Object({
 	),
 });
 
+const quiet = {
+	quiet: Type.Optional(
+		Type.Boolean({
+			description:
+				"Return only ok on success and save the output to a file. Use it when you do not need the output. A failure returns the output as usual.",
+		}),
+	),
+};
+const quietParameters = Type.Object({ ...parameters.properties, ...quiet });
+const quietSessionParameters = Type.Object({ ...sessionParameters.properties, ...quiet });
+const quietBackgroundParameters = Type.Object({ ...backgroundParameters.properties, ...quiet });
+
 const outputSchema = Type.Object({
 	output: Type.String({ description: "Combined stdout and stderr, possibly truncated" }),
 	truncated: Type.Boolean(),
@@ -82,7 +94,11 @@ const backgroundOutputSchema = Type.Union([
 ]);
 
 type Details = BashToolDetails | undefined;
-type ShellParameters = typeof parameters | typeof backgroundParameters;
+type ShellParameters =
+	| typeof parameters
+	| typeof backgroundParameters
+	| typeof quietParameters
+	| typeof quietBackgroundParameters;
 type Definition = ToolDefinition<ShellParameters, Details>;
 type Execute = Definition["execute"];
 
@@ -116,6 +132,8 @@ export type ShellOperationsOptions = ShellSettings & { backend?: ShellRunner; ag
 export const SHELL_GUIDELINES = [
 	"You can inspect PI_* environment variables for current model and session details.",
 ] as const;
+const QUIET_GUIDELINE =
+	"Set `quiet: true` on every shell command whose output you do not need, such as installs, builds, moves, mkdir and git add or commit. Leave it off when you need to read the output, such as cat, grep, git diff or a test failure you must inspect.";
 
 function timeoutInMilliseconds(seconds: number | undefined): number | undefined {
 	if (seconds === undefined) return undefined;
@@ -314,14 +332,38 @@ function metadata(name: ToolName, cwd: string, options: ShellToolOptions, backen
 	return {
 		name,
 		label: name,
-		description: `Execute a command in ${shellName}${version} with working directory ${cwd}. The shell is non-interactive and profile-free, and stdin is closed. ${deadline} Returns the combined stdout and stderr ${preview} If truncated, full output is saved to a temporary file.${role ? ` ${role}` : ""}${advice}${background}`,
+		description: `Execute a command in ${shellName}${version} with working directory ${cwd}. The shell is non-interactive and profile-free, and stdin is closed. ${deadline} Returns the combined stdout and stderr ${preview} If truncated, full output is saved to a temporary file.${role ? ` ${role}` : ""}${advice}${background}${options.quietShell ? " With `quiet` a successful foreground command returns only ok and its output is saved to a temporary file." : ""}`,
 		promptSnippet:
 			name === "bash" ? "Execute bash commands (ls, grep, find, etc.)" : (role ?? "Execute PowerShell commands"),
-		promptGuidelines: options.exposeSessionEnvironment === false ? undefined : [...SHELL_GUIDELINES],
-		parameters: tasks ? backgroundParameters : options.session ? sessionParameters : parameters,
+		promptGuidelines: guidelines(options),
+		parameters: shellParameters(options),
 		outputSchema: tasks ? backgroundOutputSchema : outputSchema,
 		constrainedSampling: { type: "json_schema", strict: "prefer" } as const,
 	};
+}
+
+function guidelines(options: ShellToolOptions): string[] | undefined {
+	const list = [
+		...(options.exposeSessionEnvironment === false ? [] : SHELL_GUIDELINES),
+		...(options.quietShell ? [QUIET_GUIDELINE] : []),
+	];
+	return list.length ? list : undefined;
+}
+
+function shellParameters(options: ShellToolOptions): ShellParameters {
+	const tasks = options.session?.tasks;
+	if (options.quietShell)
+		return tasks ? quietBackgroundParameters : options.session ? quietSessionParameters : quietParameters;
+	return tasks ? backgroundParameters : options.session ? sessionParameters : parameters;
+}
+
+/** A quiet success keeps the model input to one line; the saved file holds the output if it is needed after all. */
+function quietText(snapshot: OutputSnapshot): string | undefined {
+	if (!snapshot.truncation.totalBytes) return "ok";
+	const file = snapshot.fullOutputFile;
+	if (file?.kind !== "saved") return undefined;
+	const lines = snapshot.truncation.totalLines;
+	return `ok (${lines} ${lines === 1 ? "line" : "lines"} of output saved to ${file.path})`;
 }
 
 function withStatus(text: string, status: string): string {
@@ -359,6 +401,8 @@ function define(
 				tempFilePrefix: `notagent-lite-${name}`,
 				structuredMaxBytes: background ? undefined : STRUCTURED_MAX_BYTES,
 			});
+			const quietRun = options.quietShell === true && input.quiet === true && !background;
+			if (quietRun) await output.saveFullOutput();
 			const started = performance.now();
 			let lastUpdate = -Infinity;
 			let dirty = false;
@@ -453,10 +497,11 @@ function define(
 			if (exitCode === null) {
 				throw shellFailure(snapshot, text, "Command terminated without an exit code");
 			}
-			const { content, details } = shellOutput(
-				snapshot,
-				exitCode === 0 ? text : withStatus(text, `Command exited with code ${exitCode}`),
-			);
+			const quietResult =
+				quietRun && exitCode === 0 && !outputIncomplete && !terminationError ? quietText(snapshot) : undefined;
+			const { content, details } = quietResult
+				? { content: [{ type: "text" as const, text: quietResult }], details: undefined }
+				: shellOutput(snapshot, exitCode === 0 ? text : withStatus(text, `Command exited with code ${exitCode}`));
 
 			const full = output.readFullOutput();
 			const file = snapshot.fullOutputFile;

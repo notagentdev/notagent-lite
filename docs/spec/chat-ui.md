@@ -695,6 +695,19 @@ Failed read (pinned by e2e `tool_display.rs`: `Read does-not-exist.txt`, `1 read
 A result that arrives after its block was settled and written to scrollback gets a new one-entry
 settled block of its own.
 
+A `read` of a loaded skill's file (the path resolved like the read tool: a leading `@` dropped, `~`
+expanded, relative to the session cwd) is not an explore entry. It closes the open block and gets a
+tool block of its own: `● Skill (<name>)` with the name in `accent`, then `fg(muted, "loaded N tokens")`
+(estimated from the loaded text, formatted like the footer counts) once the result arrived, or the error.
+Expanded, the loaded text replaces the token line. A `read` is drawn only once its arguments are
+complete, so a streaming path never starts as an explore entry and moves.
+
+```
+
+● Skill (lazy-coder)
+  loaded 1.6k tokens
+```
+
 ### 4.10 Bash mode (`!command`, `!!command`)
 
 `na/modes/interactive/components/bash_execution.rs:196-395`. Started from the editor with a

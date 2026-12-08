@@ -199,15 +199,15 @@ export function formatSkillsForPrompt(
 ): string {
 	const visible = skills.filter((skill) => !skill.disableModelInvocation);
 	if (visible.length === 0) return "";
-	const hints = {
-		read: "Use the read tool to load a skill's file when the task matches its description.",
-		bash: "Use bash to load a skill's file when the task matches its description.",
-		powershell: "Use PowerShell to load a skill's file when the task matches its description.",
-		indirect: "Load a skill's file when the task matches its description.",
-	};
+	const tool = { read: " with the read tool", bash: " with bash", powershell: " with PowerShell", indirect: "" }[
+		reader
+	];
 	return [
 		"\n\nThe following skills provide specialized instructions for specific tasks.",
-		hints[reader],
+		`- Trigger: if the user names a skill, or the task clearly matches a skill's description in the list, load its file${tool} before doing the work it covers. When several apply, choose the minimal set that covers the request.`,
+		"- Do not load a skill that is merely related to the task, and do not load skills to browse them.",
+		"- If a skill's instructions are already present in this conversation, apply them without reloading.",
+		"- Missing or blocked: if a named skill is not in the list or cannot be loaded, say so briefly and continue with the best fallback.",
 		"Resolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.",
 		"",
 		"<available_skills>",

@@ -5,11 +5,11 @@ organized around the findings in `docs/audit/`. It uses the following upstream c
 
 | Taken over | From | How |
 | --- | --- | --- |
-| Provider layer | pi | npm dependency `@earendil-works/pi-ai` 1.6.0, unchanged. It draws the page a browser shows after a sign-in itself and has no option for it; the program resolves that one module to `src/branding/sign-in-page.ts` through Node's module hook, registered in `src/cli.ts` before the provider layer loads |
+| Provider layer | pi | npm dependency `@earendil-works/pi-ai` 1.8.0, unchanged. It draws the page a browser shows after a sign-in itself and has no option for it; the program resolves that one module to `src/branding/sign-in-page.ts` through Node's module hook, registered in `src/cli.ts` before the provider layer loads |
 | Differential rendering | pi | `packages/tui`, a fork of `@earendil-works/pi-tui` 1.6.0 with the fixes in its `PATCHES.md` |
 | Plugin interface | pi | `src/extensions/types.ts` exposes the supported pi subset and notagent-lite contracts described in `COMPATIBILITY.md` |
 | Context folding, hook system, chat look | notagent | ported from the specifications in `docs/spec/` |
-| MCP client, code mode, tool search | pi | npm dependencies `@earendil-works/pi-mcp` and `@earendil-works/pi-codemode` 1.6.0, unchanged; pi's three built-in extensions are ported to our extension host as replaceable built-in extensions (`src/mcp`, `src/codemode`), with the rules of decision D9 |
+| MCP client, code mode, tool search | pi | npm dependencies `@earendil-works/pi-mcp` and `@earendil-works/pi-codemode` 1.8.0, unchanged; pi's three built-in extensions are ported to our extension host as replaceable built-in extensions (`src/mcp`, `src/codemode`), with the rules of decision D9 |
 | Session goals | Codex | Replaceable built-in extension in `src/goal` with journal-backed state, model tools and idle continuation |
 
 Message, tool and event types (`AgentMessage`, `AgentTool`, `AgentEvent`, `ThinkingLevel`, …) are imported
@@ -20,8 +20,9 @@ written against. The run loop itself is our own.
 
 - Binary `notagent-lite`. Global directory `~/.notagent-lite/agent` (override: `NOTAGENT_LITE_AGENT_DIR`). Project directory `.notagent-lite/`.
 - `CONFIG_DIR_NAME` is `.notagent-lite`. Environment variables use the prefix `NOTAGENT_LITE_`.
-- For compatibility, extensions, skills and prompt templates are also discovered in pi's directories
-  (`~/.pi/agent/…`, `.pi/…`); notagent-lite never writes there.
+- For compatibility, skills and prompt templates are also discovered in pi's directories
+  (`~/.pi/agent/…`, `.pi/…`); notagent-lite never writes there. Extensions load only from notagent-lite's own
+  directories, `-e` and packages, so an extension installed for pi does not run in notagent-lite.
 
 ## Modules
 

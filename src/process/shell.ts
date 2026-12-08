@@ -61,6 +61,26 @@ function envValue(env: NodeJS.ProcessEnv, name: string) {
 	return Object.entries(env).find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1];
 }
 
+/**
+ * Carries the command to a Windows bash. Git Bash, MSYS2 and Cygwin parse their command line with the Cygwin
+ * runtime, which cuts a quoted argument after 8,186 characters and splits an unquoted one at newlines, so
+ * `bash -c <command>` can run only part of a command and still exit 0. An environment variable arrives whole.
+ */
+export const WINDOWS_BASH_COMMAND_VAR = "NOTAGENT_LITE_BASH_COMMAND";
+
+/**
+ * The `-c` script that runs the command from {@link WINDOWS_BASH_COMMAND_VAR}. It fails when the variable is
+ * missing and unsets it before the command runs, so children do not inherit it. The `unset` shares the
+ * command's first line, so `$LINENO` matches `bash -c`; `--` keeps a command that starts with `-` from being
+ * read as an option of `eval`.
+ */
+const WINDOWS_BASH_RUNNER = `: "\${${WINDOWS_BASH_COMMAND_VAR}?notagent-lite: the command was not passed in ${WINDOWS_BASH_COMMAND_VAR}}"; eval -- "unset ${WINDOWS_BASH_COMMAND_VAR}; $${WINDOWS_BASH_COMMAND_VAR}"`;
+
+/** A launcher under WindowsApps (the `bash.exe` alias and its package folders) starts WSL, which gets no Windows environment. */
+function isWindowsAppsLauncher(executable: string): boolean {
+	return win32.normalize(executable).toLowerCase().split("\\").includes("windowsapps");
+}
+
 function isLegacyWsl(executable: string, env: NodeJS.ProcessEnv): boolean {
 	const root = envValue(env, "SystemRoot") || "C:\\Windows";
 	const path = win32.normalize(executable).toLowerCase();
@@ -75,6 +95,7 @@ function createBackend(
 	host: ProcessHost,
 ): ShellBackend {
 	const wsl = host.platform === "win32" && isLegacyWsl(executable, host.env);
+	const commandInEnv = host.platform === "win32" && !wsl && !isWindowsAppsLauncher(executable);
 	return {
 		dialect,
 		executable,
@@ -83,6 +104,10 @@ function createBackend(
 			const script = prefix ? `${prefix}\n${command}` : command;
 			if (dialect !== "bash") return runPowerShell(executable, script, options, host);
 			const env = shellEnv(options.env ?? host.env, host.platform === "win32");
+			if (commandInEnv) {
+				const withCommand = { ...env, [WINDOWS_BASH_COMMAND_VAR]: script };
+				return spawnOwned(executable, ["-c", WINDOWS_BASH_RUNNER], { ...options, env: withCommand }, host);
+			}
 			if (!wsl) return spawnOwned(executable, ["-c", script], { ...options, env }, host);
 
 			// The legacy WSL launcher takes the script over stdin, so route optional caller input within it.

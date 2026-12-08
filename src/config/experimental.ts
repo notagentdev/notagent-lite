@@ -20,12 +20,18 @@ export const experimentalFeatures = {
 		risk: "A match in the omitted middle can take another request to find.",
 	},
 	repeatBreaker: {
-		description: "Prompts the model to reconsider repeated identical calls and blocks the next batch after twelve.",
+		description:
+			"Detects repeated calls and repeated call sequences (doom loops), reminds the model to change course, and blocks the next batch after twelve repetitions.",
 		risk: "Legitimate polling can stop before the result changes.",
 	},
 	pruneOutputs: {
 		description: "Replaces older large tool results after a fold or compaction with instructions for recovery.",
 		risk: "Restoring and reading exact output can cost two extra requests.",
+	},
+	quietShell: {
+		description:
+			"Lets the model mark a shell command quiet. On success it gets only ok and the output is saved to a file.",
+		risk: "A model that marks a command quiet and then needs its output takes an extra request to read the file.",
 	},
 } as const;
 

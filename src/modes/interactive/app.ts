@@ -8,7 +8,9 @@ import {
 	isFocusable,
 	matchesKey,
 	ProcessTerminal,
+	type RgbColor,
 	ScrollView,
+	type TerminalColors,
 	TruncatedText,
 	TuiAltScreen,
 	TuiMainScreen,
@@ -121,6 +123,8 @@ export class InteractiveApp {
 	private shortcuts: ReturnType<SessionRuntime["extensionRunner"]["getShortcuts"]> = new Map();
 	private programStatus = "";
 	private focused = true;
+	/** The terminal's background (OSC 11), which the working indicator's shimmer fades toward; undefined until it answers. */
+	private terminalBackground: RgbColor | undefined;
 	private readonly cleanupErrors: unknown[] = [];
 	private settingsWatcher?: { settings: SettingsManagerContract; unsubscribe?: () => void };
 	private readonly displayedSaveErrors = new WeakSet<Error>();
@@ -200,6 +204,7 @@ export class InteractiveApp {
 				this.scheduler.setBlinkAllowed(this.focused && !this.dialogs.active);
 				this.windowTitle.start();
 				this.scheduler.start();
+				this.queryTerminalBackground();
 				this.changed();
 			},
 			onStop: () => {
@@ -245,6 +250,9 @@ export class InteractiveApp {
 				get imageWidthCells() {
 					return host.runtime.settingsManager.getImageWidthCells();
 				},
+				get terminalBackground() {
+					return host.terminalBackground;
+				},
 			},
 			onInvalidate: () => this.tui.requestRender(),
 		};
@@ -275,6 +283,9 @@ export class InteractiveApp {
 		this.status = new StatusRegion(this.theme, this.scheduler, {
 			get interruptKey() {
 				return host.keys.keyText("app.interrupt");
+			},
+			get terminalBackground() {
+				return host.terminalBackground;
 			},
 		});
 		this.working = new WorkingStatus(this.status, this.scheduler);
@@ -494,6 +505,8 @@ export class InteractiveApp {
 		this.mountLayout();
 		this.tui.setSuspendSignalHandler(this.input.suspend);
 		this.tui.onTerminalColorSchemeChange((appearance) => {
+			this.terminalBackground = undefined;
+			this.queryTerminalBackground();
 			this.themes.setAppearance(appearance);
 			const theme = this.themes.selected(this.runtime.settingsManager);
 			if (theme && !this.dialogs.active) this.applyTheme(theme);
@@ -506,6 +519,16 @@ export class InteractiveApp {
 			this.scheduler.setBlinkAllowed(focused && !this.dialogs.active);
 		});
 		this.tui.addInputListener(() => (!this.acceptingInput && !this.dialogs.active ? { consume: true } : undefined));
+	}
+
+	/** Asks the terminal for its background. A terminal that never answers leaves the fallback fade (black or white). */
+	private queryTerminalBackground(): void {
+		const apply = ({ background }: TerminalColors) => {
+			if (!background || this.lifetime.signal.aborted) return;
+			this.terminalBackground = background;
+			this.changed();
+		};
+		void this.tui.queryTerminalColors({ timeoutMs: 1000, onLateReply: apply }).then(apply);
 	}
 
 	get presentationStats() {

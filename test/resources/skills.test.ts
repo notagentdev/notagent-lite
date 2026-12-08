@@ -135,7 +135,8 @@ test("The skills XML escapes metadata and advertises visible skills in input ord
 	await file("skills/c/SKILL.md", "---\nname: last\ndescription: Last\n---\nRead this");
 	const { skills } = await loadSkillsFromDir({ dir: path("skills"), source: "project" });
 	const block = formatSkillsForPrompt(skills, "powershell");
-	expect(block).toContain("Use PowerShell to load");
+	expect(block).toContain("load its file with PowerShell before doing the work it covers");
+	expect(block).toContain("do not load skills to browse them");
 	expect(block).toContain("<description>A &amp; B &lt; C &gt; D &quot;quoted&quot;</description>");
 	expect(block.indexOf("<name>first</name>")).toBeLessThan(block.indexOf("<name>last</name>"));
 	expect(block).not.toContain("hidden");

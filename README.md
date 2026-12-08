@@ -71,19 +71,20 @@ notagent-lite --provider cline-pass --model cline-pass/deepseek-v4.1-flash-1017
 - **Hooks.** Shell commands in `~/.notagent-lite/agent/hooks.json` (and `.notagent-lite/hooks.json` in
   trusted projects) run at lifecycle events. `PreToolUse` and `UserPromptSubmit` can refuse. See
   [hooks](docs/spec/hooks.md).
-- **Extensions, skills and prompt templates** in pi's formats. Extensions load from
-  `~/.notagent-lite/agent/extensions`, the pi directories (`~/.pi/agent/extensions`, `.pi/extensions`),
-  `-e <path>` and pi packages (`notagent-lite install npm:<package>`). What is supported is listed in
-  [COMPATIBILITY.md](COMPATIBILITY.md).
+- **Extensions, skills and prompt templates** in pi's formats. Extensions load only from
+  `~/.notagent-lite/agent/extensions`, `.notagent-lite/extensions` in trusted projects, `-e <path>` and
+  pi packages (`notagent-lite install npm:<package>`), not from pi's own directories. What is supported is
+  listed in [COMPATIBILITY.md](COMPATIBILITY.md).
 - **MCP, code mode and tool search** as built-in extensions. Configure servers in
   `~/.notagent-lite/agent/mcp.json`; manage them with `/mcp` or `notagent-lite mcp`.
 - **Sessions.** An append-only JSONL tree in pi's format under `~/.notagent-lite/agent/sessions/`.
   `/resume`, `/tree` and `/fork` navigate it.
 - **Run modes.** Interactive, print (`-p`), JSON event stream (`--mode json`) and JSON Lines RPC
   (`--mode rpc`).
-- **Experimental features.** `/experimental` switches seven opt-in measures that try to save tokens:
-  `compactPrompt`, `unchangedReads`, `leanMutations`, `shellPreview`, `searchPreview`, `repeatBreaker`
-  and `pruneOutputs`. All are off by default; with all off, requests are the same as without the
+- **Experimental features.** `/experimental` switches eight opt-in measures that try to save tokens:
+  `compactPrompt`, `unchangedReads`, `leanMutations`, `shellPreview`, `searchPreview`, `repeatBreaker`,
+  `pruneOutputs` and `quietShell` (the model marks shell commands whose output it does not need, and a
+  successful one returns only `ok`). All are off by default; with all off, requests are the same as without the
   feature. A change applies to new sessions (`/new`), and the footer shows `exp N` while N features are
   on. `--experimental name,name` turns on exactly those features for one run without changing settings.
   See [experimental features](docs/spec/experimental.md) and the

@@ -1,8 +1,10 @@
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, AssistantMessageEvent, Usage } from "@earendil-works/pi-ai";
 import type { RuntimeEvent, SessionRuntime } from "../../core/index.ts";
-import type { SessionEntry } from "../../session/index.ts";
+import { estimateTokens, type SessionEntry } from "../../session/index.ts";
 import { previewEdit, TASK_NOTIFICATION_TYPE, writePreviewLines } from "../../tools/index.ts";
 import type {
 	AssistantItem,
@@ -40,6 +42,11 @@ function exploreName(name: string): name is ExploreEntry["toolName"] {
 	return name === "read" || name === "grep" || name === "find" || name === "ls";
 }
 
+/** A path compared the way the file system does: case-insensitive on Windows. */
+function samePathKey(path: string): string {
+	return process.platform === "win32" ? path.toLowerCase() : path;
+}
+
 function toolArgs(value: unknown): Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value) ? { ...value } : {};
 }
@@ -48,6 +55,8 @@ export class TranscriptFeed {
 	private readonly view: Transcript;
 	private readonly runtime: SessionRuntime;
 	private readonly tools = new Map<string, ToolItem>();
+	/** Reads whose path is still streaming; they are drawn once it is complete. */
+	private readonly heldReads = new Set<string>();
 	private readonly groups = new Map<string, { group: LiveExplore; index: number }>();
 	private readonly dirtyGroups = new Set<LiveExplore>();
 	private openGroup?: LiveExplore;
@@ -104,6 +113,7 @@ export class TranscriptFeed {
 		this.resetPreviews();
 		this.tools.clear();
 		this.groups.clear();
+		this.heldReads.clear();
 		this.dirtyGroups.clear();
 		this.openGroup = undefined;
 		this.assistant = undefined;
@@ -189,6 +199,7 @@ export class TranscriptFeed {
 				this.resetPreviews();
 				this.tools.clear();
 				this.groups.clear();
+				this.heldReads.clear();
 				if (this.assistant) {
 					this.upsert({ ...this.assistant, streaming: false });
 					this.assistant = undefined;
@@ -312,6 +323,7 @@ export class TranscriptFeed {
 				this.resetPreviews();
 				this.tools.clear();
 				this.groups.clear();
+				this.heldReads.clear();
 				const text = messageText(message.content);
 				const skill = /^<skill name="([^"]+)" location="[^"]*">\s*([\s\S]*?)<\/skill>\s*([\s\S]*)$/.exec(text);
 				if (skill?.[1] && skill[2] !== undefined)
@@ -498,11 +510,49 @@ export class TranscriptFeed {
 		}
 	}
 
-	private putTool(item: ToolItem): void {
-		const existing = this.tools.has(item.toolCallId);
+	/** The loaded skill whose file `args.path` names, as the read tool resolves it. */
+	private skillAt(args: Readonly<Record<string, unknown>>): string | undefined {
+		const raw = typeof args.path === "string" ? args.path : typeof args.file_path === "string" ? args.file_path : "";
+		const input = raw.startsWith("@") ? raw.slice(1) : raw;
+		if (input === "") return undefined;
+		const home = input === "~" || input.startsWith("~/") || input.startsWith("~\\");
+		const key = samePathKey(
+			resolve(this.runtime.sessionManager.getCwd(), home ? join(homedir(), input.slice(1)) : input),
+		);
+		return this.runtime.resourceLoader.getSkills().skills.find(({ filePath }) => samePathKey(resolve(filePath)) === key)
+			?.name;
+	}
+
+	private putTool(next: ToolItem): void {
+		const plain = !next.renderers?.renderCall && !next.renderers?.renderResult;
+		// A read is drawn once its path is complete, so a skill's file can get its own row instead of an explore entry.
+		if (next.toolName === "read" && plain && !next.argsComplete && next.status === "queued") {
+			if (!this.groups.has(next.toolCallId)) {
+				this.tools.set(next.toolCallId, next);
+				this.heldReads.add(next.toolCallId);
+				return;
+			}
+		}
+		const existing = this.tools.has(next.toolCallId) && !this.heldReads.delete(next.toolCallId);
+		const name =
+			next.toolName === "read" && plain && !this.groups.has(next.toolCallId) ? this.skillAt(next.args) : undefined;
+		const result = next.result;
+		const item: ToolItem =
+			name === undefined
+				? next
+				: {
+						...next,
+						skill: {
+							name,
+							tokens:
+								result && !next.partial && !result.isError
+									? estimateTokens({ role: "user", content: [...result.content], timestamp: 0 })
+									: undefined,
+						},
+					};
 		this.tools.set(item.toolCallId, item);
 		const { toolCallId, toolName, args, status, renderers } = item;
-		if (!exploreName(toolName) || renderers?.renderCall || renderers?.renderResult) {
+		if (!exploreName(toolName) || !plain || item.skill) {
 			if (!existing) this.closeGroup();
 			this.upsert(item);
 			return;

@@ -3,7 +3,7 @@ import { glob, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ignore from "ignore";
-import { CONFIG_DIR_NAME, expandHome, getPiAgentDir } from "../config/index.ts";
+import { CONFIG_DIR_NAME, expandHome } from "../config/index.ts";
 import { errorMessage, isRecord } from "./helpers.ts";
 import type { SourceInfo } from "./types.ts";
 
@@ -17,13 +17,10 @@ export interface ExtensionLocation {
 export interface ExtensionDiscoveryOptions {
 	cwd: string;
 	agentDir: string;
-	piAgentDir?: string;
 	cliPaths?: readonly string[];
 	settingsPaths?: readonly (string | ExtensionLocation)[];
 	projectDirectories?: readonly string[];
 	globalDirectories?: readonly string[];
-	piProjectDirectories?: readonly string[];
-	piGlobalDirectories?: readonly string[];
 	noExtensions?: boolean;
 }
 
@@ -193,7 +190,6 @@ export function createExtensionDiscoveryPass() {
 export function createExtensionDiscovery(options: ExtensionDiscoveryOptions, fs = createExtensionDiscoveryPass()) {
 	const cwd = resolve(options.cwd);
 	const agentDir = locationPath(options.agentDir, cwd);
-	const piAgentDir = options.piAgentDir ? locationPath(options.piAgentDir, cwd) : getPiAgentDir();
 	const candidates: Candidate[] = [];
 	function add(location: ExtensionLocation, scope: SourceInfo["scope"], source: string) {
 		const builtin = /^(?:-)?builtin:/.test(location.path);
@@ -232,12 +228,10 @@ export function createExtensionDiscovery(options: ExtensionDiscoveryOptions, fs 
 			add(location, "project", "settings");
 		}
 		addDirectories(options.projectDirectories ?? [join(cwd, CONFIG_DIR_NAME, "extensions")], "project");
-		addDirectories(options.piProjectDirectories ?? [join(cwd, ".pi", "extensions")], "project");
 		for (const location of topLevel.filter(({ sourceInfo }) => sourceInfo?.scope !== "project")) {
 			add(location, "user", "settings");
 		}
 		addDirectories(options.globalDirectories ?? [join(agentDir, "extensions")], "user");
-		addDirectories(options.piGlobalDirectories ?? [join(piAgentDir, "extensions")], "user");
 		for (const location of configured.filter(({ sourceInfo }) => sourceInfo?.origin === "package")) {
 			add(location, location.sourceInfo?.scope === "project" ? "project" : "user", "settings");
 		}

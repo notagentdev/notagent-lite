@@ -54,15 +54,25 @@ test("The default prompt orders sections and preserves the tool and guideline or
 	expect(sections.project_context).toContain(
 		'<project_instructions path="/root/AGENTS.md">\nAncestor\n</project_instructions>\n\n<project_instructions path="/repo/AGENTS.md">\nLeaf',
 	);
-	expect(sections.skills).toContain("Use the read tool");
+	expect(sections.skills).toContain("load its file with the read tool before");
 	expect(sections.date).toBe("<date>\n2026-04-05\n</date>");
 	expect(sections.docs).toBeUndefined();
 });
 
 test.each([
-	{ selected: ["bash"], hidden: [], hint: "Use bash to load", rule: "Use bash for file operations" },
-	{ selected: ["powershell"], hidden: [], hint: "Use PowerShell to load", rule: "Use PowerShell for file operations" },
-	{ selected: ["read", "bash"], hidden: ["read", "bash"], hint: "Load a skill's file", rule: undefined },
+	{ selected: ["bash"], hidden: [], hint: "load its file with bash before", rule: "Use bash for file operations" },
+	{
+		selected: ["powershell"],
+		hidden: [],
+		hint: "load its file with PowerShell before",
+		rule: "Use PowerShell for file operations",
+	},
+	{
+		selected: ["read", "bash"],
+		hidden: ["read", "bash"],
+		hint: "load its file before doing the work",
+		rule: undefined,
+	},
 	{ selected: ["grep"], hidden: [], hint: undefined, rule: undefined },
 	{ selected: [], hidden: [], hint: undefined, rule: undefined },
 ])(

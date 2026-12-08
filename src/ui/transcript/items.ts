@@ -74,6 +74,8 @@ export interface ToolItem extends ItemBase {
 	/** Renderers of the tool's definition (extension tools); absent for built-in tools. */
 	readonly renderers?: ToolRenderers;
 	readonly writePreview?: readonly string[];
+	/** The skill a `read` of its file loads, with the estimated tokens of the loaded text once it arrived. */
+	readonly skill?: { readonly name: string; readonly tokens?: number };
 	/** Diff preview of an `edit` call, computed by the host from the file before the result arrives. */
 	readonly editPreview?:
 		| { readonly kind: "diff"; readonly diff: string }

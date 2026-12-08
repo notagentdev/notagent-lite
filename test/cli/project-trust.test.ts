@@ -559,7 +559,6 @@ const conventional: readonly { name: string; parts: readonly string[]; directory
 	},
 	{ name: "project hooks", parts: [".notagent-lite", "hooks.json"], directory: false, contents: "[]" },
 	{ name: "notagent-lite extensions", parts: [".notagent-lite", "extensions"], directory: true },
-	{ name: "pi extensions", parts: [".pi", "extensions"], directory: true },
 	{ name: "notagent-lite skills", parts: [".notagent-lite", "skills"], directory: true },
 	{ name: "pi skills", parts: [".pi", "skills"], directory: true },
 	{ name: "notagent-lite prompt templates", parts: [".notagent-lite", "prompts"], directory: true },

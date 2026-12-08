@@ -10,7 +10,7 @@ example needs to handle an unavailable `custom<T>()` result before reading its f
 
 ## Providers
 
-notagent-lite adds ClinePass (`cline-pass`) to the pi 1.6.0 provider catalog. It uses the
+notagent-lite adds ClinePass (`cline-pass`) to the provider catalog of pi-ai 1.8.0. It uses the
 OpenAI chat-completions API and authenticates with `CLINE_API_KEY` or a key saved through `/login`.
 
 ## Session transcripts
@@ -257,10 +257,10 @@ Llama.cpp management, telemetry, self-update, and bug reporting are absent.
 
 - notagent-lite’s global configuration and defaults are under `~/.notagent-lite/agent`, or
   `NOTAGENT_LITE_AGENT_DIR` when set. Project configuration is under `.notagent-lite/`.
-- notagent-lite also reads extensions, skills and prompt templates from
-  `~/.pi/agent/{extensions,skills,prompts}` and
-  `.pi/{extensions,skills,prompts}`. Project discovery is subject to trust.
-  These are read-only compatibility locations.
+- notagent-lite also reads skills and prompt templates from `~/.pi/agent/{skills,prompts}` and
+  `.pi/{skills,prompts}`. Project discovery is subject to trust. These are read-only compatibility locations.
+- Extensions are not read from pi's directories. An extension written for pi runs once it is copied to
+  `~/.notagent-lite/agent/extensions` or `.notagent-lite/extensions`, passed with `-e`, or installed as a package.
 - The CLI gates project settings, hooks, extensions, skills, prompts, themes, system-prompt files and
   packages. The resource loader discovers `.agents/skills` in the working directory and its ancestors
   for trusted projects. The user's `~/.agents/skills` is a user resource. Automatic context discovery
@@ -312,7 +312,7 @@ explicit selection. Explicit tool-set changes or a new generation can change the
 Malformed code mode arguments are kept in the journal with their validation result. Provider
 requests replay a schema-shaped argument object with the same call ID so an invalid call does
 not prevent the next request. Code mode runs on the unchanged `@earendil-works/pi-codemode`
-1.6.0 package. The worker limit uses `NOTAGENT_LITE_CODEMODE_MAX_WORKERS`, with
+1.8.0 package. The worker limit uses `NOTAGENT_LITE_CODEMODE_MAX_WORKERS`, with
 `PI_CODEMODE_MAX_WORKERS` accepted for compatibility.
 
 ## Session goals
@@ -378,7 +378,7 @@ Code mode and tool search can discover newly connected indirect tools. The syste
 lists configured server descriptions. Remote initialization instructions stay out of the
 system prompt and are available through `describeNamespace()` and tool search ranking.
 
-The client uses pi-mcp 1.6.0. It supports stdio, Streamable HTTP and resource operations.
+The client uses pi-mcp 1.8.0. It supports stdio, Streamable HTTP and resource operations.
 The host owns stdio process trees, applies a 128-tool cap per server and limits tool
 descriptions to 1,024 characters. OAuth sign-in is available as a user action in the
 terminal. Explicit `cimd` uses pi’s documents for compatibility. Automatic registration

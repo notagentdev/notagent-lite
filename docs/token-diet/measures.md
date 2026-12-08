@@ -4,7 +4,7 @@ The three cache-guarded switches matched or improved on `main` for both total to
 
 ## Isolated measurements
 
-All seven experiments default to off. Toggle features in `/experimental` and start a session with `/new`, or set individual booleans in settings, for example `{"experimental":{"shellPreview":true}}`. For an isolated process, pass `--experimental shellPreview` or a comma-separated list. Use `--experimental=` to disable every feature for that process. A new session records the effective selection, including a CLI override, for later resume. [Command and feature reference](../spec/experimental.md)
+All eight experiments default to off. Toggle features in `/experimental` and start a session with `/new`, or set individual booleans in settings, for example `{"experimental":{"shellPreview":true}}`. For an isolated process, pass `--experimental shellPreview` or a comma-separated list. Use `--experimental=` to disable every feature for that process. A new session records the effective selection, including a CLI override, for later resume. [Command and feature reference](../spec/experimental.md)
 
 Each on run enables only the named switch. Both runs use the real session runtime, tools and Anthropic adapter against the local simulator. Tokens sum uncached input, cache writes, cache reads and output across every request. Input cost weights the first three categories at 1, 1.25 and 0.1. Temporary path lengths can shift the estimates slightly. [Scenarios](../../test/cache/phase3.test.ts) · [Billing model](../../test/cache/anthropic-simulator.ts)
 

@@ -283,6 +283,7 @@ export {
 	type ShellRunner,
 	type ShellRunOptions,
 	type ShellSettings,
+	WINDOWS_BASH_COMMAND_VAR,
 } from "./shell.ts";
 export { shellLiteral } from "./shell-literal.ts";
 export {

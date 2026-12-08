@@ -2,7 +2,7 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, getSystemMessageText, type Message } from "@earendil-works/pi-ai";
 import { expect, it } from "vitest";
-import { RepeatBreaker } from "../../src/agent/repeat-breaker.ts";
+import { RepeatBreaker, trailingCycle } from "../../src/agent/repeat-breaker.ts";
 import { resolveExperimental } from "../../src/config/index.ts";
 import { ReadHistory } from "../../src/core/read-history.ts";
 import { fixture, required, text } from "../core/fixture.ts";
@@ -201,6 +201,53 @@ it("counts equal adjacent batch members once and resets on a different call or u
 	b.observe([first]);
 	b.reset();
 	expect(b.observe([first]).size).toBe(0);
+});
+it("finds the shortest cycle that ends the call history", () => {
+	expect(trailingCycle(["a", "b", "a", "b", "a", "b"])).toEqual({ length: 2, repetitions: 3 });
+	expect(trailingCycle(["x", "a", "a", "a"])).toEqual({ length: 1, repetitions: 3 });
+	expect(trailingCycle([..."abcabcabc"])).toEqual({ length: 3, repetitions: 3 });
+	// One call into the fourth round, the rotated cycle [b, c, a] has already run three times.
+	expect(trailingCycle([..."abcabcabca"])).toEqual({ length: 3, repetitions: 3 });
+	expect(trailingCycle([..."abcabcab"])).toEqual({ length: 1, repetitions: 1 });
+	expect(trailingCycle([..."abcdefghiabcdefghiabcdefghi"])).toEqual({ length: 1, repetitions: 1 });
+});
+it("reminds once per repetition of a repeated call sequence and hands off after twelve", () => {
+	const b = new RepeatBreaker();
+	const reminders: { call: number; text: string }[] = [];
+	for (let call = 1; call <= 24; call++) {
+		const found = b.observe([read(call % 2 ? "a" : "b", `c${call}`)]);
+		for (const text of found.values()) reminders.push({ call, text });
+	}
+	expect(reminders.map(({ call }) => call)).toEqual([6, 8, 10, 12, 14, 16, 18, 20, 22, 24]);
+	expect(reminders[0]?.text).toContain("The same sequence of 2 tool calls has been repeated several times");
+	expect(reminders[2]?.text).toContain("The same sequence of 2 tool calls has now run 5 times in a row");
+	expect(reminders[5]?.text).toContain("Write your final response");
+	expect(b.takeHandoff(true)).toContain("the same sequence of 2 tool calls ran 12 times in a row");
+	expect(b.needsTextReply).toBe(true);
+});
+it("reminds again when a repeated call returns after a different one", () => {
+	const b = new RepeatBreaker();
+	const counts = ["a", "a", "a", "b", "a", "a", "a"].map((path, index) => b.observe([read(path, `r${index}`)]).size);
+	expect(counts).toEqual([0, 0, 1, 0, 0, 0, 1]);
+});
+it("hands a repeated three-call loop over to a text reply", async () => {
+	const round = (n: number) => [
+		fauxAssistantMessage(read("a", `a${n}`)),
+		fauxAssistantMessage(read("b", `b${n}`)),
+		fauxAssistantMessage(read("c", `c${n}`)),
+	];
+	const { runtime, payloads } = await fixture(
+		[
+			...Array.from({ length: 12 }, (_, n) => round(n)).flat(),
+			fauxAssistantMessage(read("d")),
+			fauxAssistantMessage("Stuck between a, b and c."),
+		],
+		{ payload: true, settings: { experimental: { repeatBreaker: true } } },
+	);
+	await runtime.prompt("Cycle through the files");
+	expect(lastResult(payloads[9])).toContain("The same sequence of 3 tool calls has been repeated several times");
+	expect(lastResult(payloads.at(-1))).toContain("the same sequence of 3 tool calls ran 12 times in a row");
+	expect(runtime.messages.at(-1)).toMatchObject({ content: [{ type: "text", text: "Stuck between a, b and c." }] });
 });
 it("starts a fresh streak after an admitted user prompt", async () => {
 	const { runtime, payloads } = await fixture(

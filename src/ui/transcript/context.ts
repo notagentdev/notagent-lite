@@ -1,3 +1,4 @@
+import type { RgbColor } from "@notagent-lite/tui";
 import type { Theme } from "../../config/index.ts";
 import type { FrameTime } from "../status/scheduler.ts";
 import type { RowFitStats } from "../text/layout.ts";
@@ -40,6 +41,8 @@ export interface ChatEnvironment {
 	readonly imageWidthCells: number;
 	/** Default `bash` timeout in seconds shown in `[E / T]`; absent when commands have no default timeout. */
 	readonly defaultBashTimeoutSeconds?: number;
+	/** The terminal's reported background, which a shimmering indicator fades toward; absent until it answers. */
+	readonly terminalBackground?: RgbColor;
 }
 
 /** Everything one render of a transcript element depends on. */

@@ -23,7 +23,6 @@ export async function getProjectTrustPaths(cwd: string, agentDir = getAgentDir()
 		notagentLite.prompts,
 		notagentLite.themes,
 		...Object.values(SYSTEM_PROMPT_FILES).map((name) => join(notagentLite.dir, name)),
-		pi.extensions,
 		pi.skills,
 		pi.prompts,
 		...agentSkills,

@@ -323,6 +323,7 @@ it("defaults every experiment to off and persists each toggle in the layer that 
 		searchPreview: false,
 		repeatBreaker: false,
 		pruneOutputs: false,
+		quietShell: false,
 	};
 	expect(SettingsManager.inMemory().getExperimentalSettings()).toEqual(defaults);
 	await writeFile(project, '{"experimental":{"unchangedReads":true}}');

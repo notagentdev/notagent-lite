@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { createBashTool, createBashToolDefinition, createLocalBashOperations } from "../../src/tools/bash.ts";
 import { resolveShellBackend } from "../../src/tools/shell/index.ts";
+import type { BashOperations } from "../../src/tools/types.ts";
 import { posixOnly } from "../platform.ts";
 
 const cwd = process.cwd();
@@ -166,4 +167,58 @@ test("keeps the head and tail with a save error when the shell preview cannot sp
 	} finally {
 		vi.unstubAllEnvs();
 	}
+});
+
+function scripted(output: string, exitCode: number): BashOperations {
+	return {
+		async exec(command, directory, { onData }) {
+			if (output) await onData(Buffer.from(output));
+			return { exitCode };
+		},
+	};
+}
+
+test("offers quiet only with the quietShell experiment and tells the model when to use it", async () => {
+	const off = await createBashToolDefinition(cwd, { operations: scripted("", 0) });
+	const on = await createBashToolDefinition(cwd, { quietShell: true, operations: scripted("", 0) });
+	expect(Object.keys(off.parameters.properties)).not.toContain("quiet");
+	expect(off.promptGuidelines?.join(" ")).not.toContain("quiet");
+	expect(Object.keys(on.parameters.properties)).toContain("quiet");
+	expect(on.promptGuidelines?.join(" ")).toContain("Set `quiet: true`");
+	expect(on.description).toContain("With `quiet` a successful foreground command returns only ok");
+	const ignored = await off.execute("ignored", { command: "list", quiet: true });
+	expect(ignored.content).toEqual([{ type: "text", text: "(no output)" }]);
+});
+
+test("returns ok for a quiet success and keeps the output in a file", async () => {
+	const output = "added 3 packages\naudited 120 packages\n";
+	const tool = await createBashToolDefinition(cwd, { quietShell: true, operations: scripted(output, 0) });
+	const result = await tool.execute("install", { command: "npm install", quiet: true });
+	const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+	const path = /saved to (.+)\)$/.exec(text)?.[1];
+	if (!path) throw new Error(`Missing saved path in ${text}`);
+	try {
+		expect(result.content).toEqual([{ type: "text", text: `ok (2 lines of output saved to ${path})` }]);
+		expect(result.isError).toBeUndefined();
+		expect(result.structuredContent).toMatchObject({ output, exit_code: 0 });
+		expect(await readFile(path, "utf8")).toBe(output);
+	} finally {
+		await unlink(path);
+	}
+	const silent = await createBashToolDefinition(cwd, { quietShell: true, operations: scripted("", 0) });
+	expect((await silent.execute("mkdir", { command: "mkdir out", quiet: true })).content).toEqual([
+		{ type: "text", text: "ok" },
+	]);
+});
+
+test("returns the full output of a quiet command that fails", async () => {
+	const tool = await createBashToolDefinition(cwd, {
+		quietShell: true,
+		operations: scripted("npm ERR! missing script: build\n", 1),
+	});
+	const result = await tool.execute("build", { command: "npm run build", quiet: true });
+	expect(result.isError).toBe(true);
+	expect(result.content).toEqual([
+		{ type: "text", text: "npm ERR! missing script: build\n\n\nCommand exited with code 1" },
+	]);
 });

@@ -52,7 +52,6 @@ it("discovers exact precedence, prefers manifests and index.ts, and reuses the p
 	await temporary(async (base) => {
 		const project = join(base, "project");
 		const agentDir = join(base, "agent");
-		const piAgentDir = join(base, "pi-agent");
 		const cli = await save(project, "cli/index.ts", empty);
 		const configured = await save(base, "settings/z.ts", empty);
 		const trustedConfigured = await save(base, "settings/trusted.ts", empty);
@@ -66,9 +65,7 @@ it("discovers exact precedence, prefers manifests and index.ts, and reuses the p
 		await save(project, ".notagent-lite/extensions/package/index.ts", empty);
 		const manifest = await save(project, ".notagent-lite/extensions/package/src/main.ts", empty);
 		const global = await save(agentDir, "extensions/global.ts", empty);
-		const piProject = await save(project, ".pi/extensions/project.ts", empty);
-		const piGlobal = await save(piAgentDir, "extensions/index.ts", empty);
-		await save(piAgentDir, "extensions/index.js", empty);
+		await save(project, ".pi/extensions/project.ts", empty);
 		await symlink(
 			dirname(cli),
 			join(agentDir, "extensions", "duplicate"),
@@ -77,7 +74,6 @@ it("discovers exact precedence, prefers manifests and index.ts, and reuses the p
 		const discovery = createExtensionDiscovery({
 			cwd: project,
 			agentDir,
-			piAgentDir,
 			cliPaths: ["cli"],
 			settingsPaths: [
 				{ path: "z.ts", baseDir: dirname(configured) },
@@ -86,7 +82,7 @@ it("discovers exact precedence, prefers manifests and index.ts, and reuses the p
 		});
 		const pre = await discovery.discover(false);
 		expect(pre.errors).toEqual([]);
-		expect(pre.entries.map(({ path }) => path)).toEqual([cli, configured, global, piGlobal]);
+		expect(pre.entries.map(({ path }) => path)).toEqual([cli, configured, global]);
 		await save(agentDir, "extensions/added.ts", empty);
 		const post = await discovery.discover(true);
 		expect(post.errors).toEqual([]);
@@ -94,17 +90,14 @@ it("discovers exact precedence, prefers manifests and index.ts, and reuses the p
 			cli,
 			projectEntry,
 			manifest,
-			piProject,
 			configured,
 			trustedConfigured,
 			global,
-			piGlobal,
 		]);
 		expect(post.entries[0]?.resolvedPath).toBe(await realpath(cli));
 		const explicitOnly = createExtensionDiscovery({
 			cwd: project,
 			agentDir,
-			piAgentDir,
 			cliPaths: [cli],
 			noExtensions: true,
 		});
@@ -569,7 +562,6 @@ it("retains bootstrap factories and errors while giving project registrations th
 		const options = {
 			cwd: project,
 			agentDir,
-			piAgentDir: join(directory, "pi-agent"),
 			codingAgentEntry,
 			scope,
 			inlineExtensions: [failing],
@@ -881,7 +873,6 @@ it("A configured project extension wins a collision with its auto-discovered pee
 		const loaded = await discoverAndLoadExtensions({
 			cwd: base,
 			agentDir: join(base, "agent"),
-			piAgentDir: join(base, "pi"),
 			codingAgentEntry,
 			trusted: true,
 			settingsPaths: [

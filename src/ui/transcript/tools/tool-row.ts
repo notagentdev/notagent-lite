@@ -8,6 +8,7 @@ import { renderCodemodeTool } from "./codemode-tool.ts";
 import { renderEditTool } from "./edit-tool.ts";
 import { renderGenericTool } from "./generic-tool.ts";
 import { resultText, stringArg, wrapRows } from "./parts.ts";
+import { renderSkillTool } from "./skill-tool.ts";
 import { toolBlock } from "./tool-shell.ts";
 import { renderWriteTool } from "./write-tool.ts";
 
@@ -20,6 +21,7 @@ export function renderToolRow(item: ToolItem, state: EntryState, ctx: RenderCont
 	if (renderers?.renderCall || renderers?.renderResult || renderers?.renderShell === "self") {
 		return renderGenericTool(item, state, ctx);
 	}
+	if (item.skill) return renderSkillTool(item, state, ctx);
 	switch (item.toolName) {
 		case "bash":
 		case "powershell":
