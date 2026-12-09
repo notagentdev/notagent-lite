@@ -6,12 +6,12 @@ import { resourceFixtures } from "./fixtures.ts";
 const { path, file } = resourceFixtures();
 const skill = (name: string, description: string) => `---\nname: ${name}\ndescription: ${description}\n---\nDo work`;
 
-test("Project, global, pi compatibility, and extra resources resolve in order with first-winner diagnostics", async () => {
+test("Project resources come before user resources, then extra resources, with first-winner diagnostics", async () => {
 	const scopes = ["repo/.notagent-lite", "agent", "repo/.pi", "home/.pi/agent", "repo/extras"];
 	for (const [index, location] of scopes.entries()) {
 		await file(`${location}/skills/dupe/SKILL.md`, skill("dupe", `From scope ${index}`));
 		await file(`${location}/prompts/dupe.md`, `From scope ${index}`);
-		await file(`${location}/skills/unique/SKILL.md`, skill(`unique-${index}`, "Unique"));
+		await file(`${location}/skills/unique-${index}/SKILL.md`, skill(`unique-${index}`, "Unique"));
 		await file(`${location}/prompts/unique-${index}.md`, "Unique");
 	}
 	const loader = new ResourceLoader({
@@ -26,16 +26,16 @@ test("Project, global, pi compatibility, and extra resources resolve in order wi
 	expect(loader.getSkills().skills.map(({ name, sourceInfo }) => [name, sourceInfo.source, sourceInfo.scope])).toEqual([
 		["dupe", "local", "project"],
 		["unique-0", "local", "project"],
-		["unique-1", "local", "user"],
 		["unique-2", "pi", "project"],
+		["unique-1", "local", "user"],
 		["unique-3", "pi", "user"],
 		["unique-4", "local", "temporary"],
 	]);
 	expect(loader.getPrompts().prompts.map(({ name }) => name)).toEqual([
 		"dupe",
 		"unique-0",
-		"unique-1",
 		"unique-2",
+		"unique-1",
 		"unique-3",
 		"unique-4",
 	]);
@@ -45,7 +45,7 @@ test("Project, global, pi compatibility, and extra resources resolve in order wi
 		resourceType: "skill",
 		name: "dupe",
 		winnerPath: path("repo", ".notagent-lite", "skills", "dupe", "SKILL.md"),
-		loserPath: path("agent", "skills", "dupe", "SKILL.md"),
+		loserPath: path("repo", ".pi", "skills", "dupe", "SKILL.md"),
 	});
 	expect(collisions[4]).toMatchObject({
 		resourceType: "prompt",

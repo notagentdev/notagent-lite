@@ -15,7 +15,7 @@ test("Skills use frontmatter names, fall back to the parent, and retain usable e
 	const description = "x".repeat(1025);
 	const invalid = await file(
 		"skills/a/SKILL.md",
-		`---\nname: -Bad--${"a".repeat(60)}\ndescription: ${description}\n---\nBody`,
+		`---\nname: -Bad--${"a".repeat(60)}\ndescription: ${description}\ncompatibility: ${"c".repeat(501)}\n---\nBody`,
 	);
 	const missing = await file("skills/missing/SKILL.md", "---\nname: missing\ndescription: ' '\n---\nBody");
 	const malformed = await file("skills/broken/SKILL.md", "---\ndescription: [\n---\n");
@@ -27,6 +27,8 @@ test("Skills use frontmatter names, fall back to the parent, and retain usable e
 	expect(skills[0]?.description).toBe(description);
 	expect(diagnostics.filter(({ path }) => path === invalid).map(({ message }) => message)).toEqual([
 		expect.stringContaining("description exceeds 1024"),
+		"compatibility exceeds 500 characters (501)",
+		`name "-Bad--${"a".repeat(60)}" does not match parent directory "a"`,
 		expect.stringContaining("name exceeds 64"),
 		expect.stringContaining("invalid characters"),
 		expect.stringContaining("start or end"),
@@ -34,6 +36,24 @@ test("Skills use frontmatter names, fall back to the parent, and retain usable e
 	]);
 	expect(diagnostics).toContainEqual({ path: missing, message: "description is required", type: "warning" });
 	expect(diagnostics).toContainEqual(expect.objectContaining({ path: malformed, type: "warning" }));
+});
+
+test("A skill's frontmatter with unquoted colons in a value loads with a warning, as other clients accept it", async () => {
+	const colon = await file(
+		"skills/colon/SKILL.md",
+		"---\nname: colon\ndescription: Use when: the user asks about PDFs\nlicense: MIT\n---\nKeep: this body line",
+	);
+	const broken = await file("skills/broken/SKILL.md", "---\nname: broken\ndescription: [\n---\n");
+	const { skills, diagnostics } = await loadSkillsFromDir({ dir: path("skills"), source: "user" });
+	expect(skills).toMatchObject([{ name: "colon", description: "Use when: the user asks about PDFs" }]);
+	expect(diagnostics).toEqual([
+		expect.objectContaining({ path: broken, type: "warning" }),
+		{
+			path: colon,
+			type: "warning",
+			message: "frontmatter is not valid YAML; values containing ': ' were read as quoted strings",
+		},
+	]);
 });
 
 test("A skill root stops descent and nested discovery respects ignore files and skips dependency directories", async () => {
@@ -56,7 +76,7 @@ test("A skill root stops descent and nested discovery respects ignore files and 
 });
 
 test("A symlink alias loads once and a directory symlink cycle produces a diagnostic", async () => {
-	await file("skills/real/SKILL.md", "---\nname: skill\ndescription: Test\n---\nBody");
+	await file("skills/real/SKILL.md", "---\nname: real\ndescription: Test\n---\nBody");
 	await symlink(path("skills", "real"), path("skills", "alias"), "junction");
 	await symlink(path("skills"), path("skills", "loop"), "junction");
 	const { skills, diagnostics } = await loadSkills({
@@ -65,7 +85,7 @@ test("A symlink alias loads once and a directory symlink cycle produces a diagno
 		includeDefaults: false,
 		skillPaths: ["skills"],
 	});
-	expect(skills.map(({ name }) => name)).toEqual(["skill"]);
+	expect(skills.map(({ name }) => name)).toEqual(["real"]);
 	expect(diagnostics).toEqual([
 		expect.objectContaining({ path: path("skills", "loop"), message: "Skill directory symlink cycle" }),
 	]);

@@ -263,9 +263,20 @@ Llama.cpp management, telemetry, self-update, and bug reporting are absent.
   `~/.notagent-lite/agent/extensions` or `.notagent-lite/extensions`, passed with `-e`, or installed as a package.
 - The CLI gates project settings, hooks, extensions, skills, prompts, themes, system-prompt files and
   packages. The resource loader discovers `.agents/skills` in the working directory and its ancestors
-  for trusted projects. The user's `~/.agents/skills` is a user resource. Automatic context discovery
+  for trusted projects. The user's `~/.agents/skills` is a user resource. When two skills or prompt
+  templates share a name, the first one found wins and a collision diagnostic names both. The order is
+  `.notagent-lite/`, `.pi/` and `.agents/skills` of the project (nearest ancestor first), then
+  `~/.notagent-lite/agent`, `~/.pi/agent` and `~/.agents/skills`, then configured and extra paths. So a
+  project skill always wins over a user skill, as the Agent Skills client guide asks. Automatic context discovery
   includes working directory and ancestor files for trusted projects and the user-level file in any
   project. `--no-context-files` disables automatic context discovery.
+- Skills follow the [Agent Skills specification](https://agentskills.io/specification). Validation is
+  lenient, as in the spec's client guide: a skill without a description is skipped; a name that breaks
+  the naming rules or does not match its directory, a description over 1,024 characters and a
+  `compatibility` over 500 characters give warnings, and the skill still loads. Frontmatter that YAML
+  rejects only because a plain value contains `: ` is read with that value quoted, with a warning. Like
+  pi, notagent-lite also accepts a described `.md` file outside a `SKILL.md` directory as a skill: at the
+  top of a skills directory, and in `.agents/skills` only inside a subdirectory.
 - The CLI checks invocation flags first. For projects with gated resources, user and CLI extensions
   receive `project_trust` before any saved decision or global `defaultProjectTrust` policy. Projects
   without gated resources use the closest saved decision or stay undecided. `/trust` saves a choice

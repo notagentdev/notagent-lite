@@ -71,7 +71,8 @@ notagent-lite --provider cline-pass --model cline-pass/deepseek-v4.1-flash-1017
 - **Hooks.** Shell commands in `~/.notagent-lite/agent/hooks.json` (and `.notagent-lite/hooks.json` in
   trusted projects) run at lifecycle events. `PreToolUse` and `UserPromptSubmit` can refuse. See
   [hooks](docs/spec/hooks.md).
-- **Extensions, skills and prompt templates** in pi's formats. Extensions load only from
+- **Extensions, skills and prompt templates** in pi's formats. Skills follow the
+  [Agent Skills](https://agentskills.io/specification) format. Extensions load only from
   `~/.notagent-lite/agent/extensions`, `.notagent-lite/extensions` in trusted projects, `-e <path>` and
   pi packages (`notagent-lite install npm:<package>`), not from pi's own directories. What is supported is
   listed in [COMPATIBILITY.md](COMPATIBILITY.md).

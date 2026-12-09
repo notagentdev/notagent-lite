@@ -1,6 +1,6 @@
 {
 	"name": "notagent-lite",
-	"version": "0.1.3",
+	"version": "0.1.4",
 	"description": "A minimal terminal coding agent, compatible with pi extensions",
 	"license": "MIT",
 	"repository": {

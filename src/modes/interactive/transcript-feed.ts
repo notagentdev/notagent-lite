@@ -551,7 +551,7 @@ export class TranscriptFeed {
 						},
 					};
 		this.tools.set(item.toolCallId, item);
-		const { toolCallId, toolName, args, status, renderers } = item;
+		const { toolCallId, toolName, args, status } = item;
 		if (!exploreName(toolName) || !plain || item.skill) {
 			if (!existing) this.closeGroup();
 			this.upsert(item);

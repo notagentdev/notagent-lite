@@ -92,10 +92,16 @@ export function conventionalPaths(
 	const cwd = resolveResourcePath(options.cwd, undefined, homeDir);
 	const agentDir = resolveResourcePath(options.agentDir, undefined, homeDir);
 	const [piUser, piProject] = getPiCompatibilityPaths({ cwd, homedir: homeDir });
+	// Every project directory comes before every user directory, so a project resource wins a name collision.
 	return [
-		...(projectTrusted ? [localDirectory(getProjectPaths(cwd)[directory], "project", "local")] : []),
+		...(projectTrusted
+			? [
+					localDirectory(getProjectPaths(cwd)[directory], "project", "local"),
+					localDirectory(piProject[directory], "project", "pi"),
+					...projectAgentsSkills,
+				]
+			: []),
 		localDirectory(join(agentDir, directory), "user", "local"),
-		...(projectTrusted ? [localDirectory(piProject[directory], "project", "pi"), ...projectAgentsSkills] : []),
 		localDirectory(piUser[directory], "user", "pi"),
 	];
 }

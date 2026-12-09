@@ -14,7 +14,7 @@ import {
 	resolveResourcePath,
 	warn,
 } from "./discovery.ts";
-import { parseFrontmatter, stripFrontmatter } from "./frontmatter.ts";
+import { parseFrontmatter, stripBom, stripFrontmatter } from "./frontmatter.ts";
 import type {
 	LoadSkillsFromDirOptions,
 	LoadSkillsOptions,
@@ -102,6 +102,23 @@ async function listSkillFiles(
 	return files;
 }
 
+/**
+ * Skills written for other clients often carry plain values such as `description: Use when: the user asks`, which
+ * those clients accept but YAML rejects. Quotes every top-level plain value in the frontmatter that contains `: `.
+ * Returns undefined when nothing changed.
+ */
+function quoteColonValues(content: string): string | undefined {
+	const text = stripBom(content).replace(/\r\n?/g, "\n");
+	const end = text.startsWith("---") ? text.indexOf("\n---", 3) : -1;
+	if (end < 0) return undefined;
+	const head = text.slice(0, end);
+	const quoted = head.replace(
+		/^([A-Za-z0-9_-]+):[ \t]+([^\s'"[{|>&*!#].*?:\s.*?)[ \t]*$/gm,
+		(_, key: string, value: string) => `${key}: ${JSON.stringify(value)}`,
+	);
+	return quoted === head ? undefined : quoted + text.slice(end);
+}
+
 async function loadSkillFile(
 	path: string,
 	source: SourceInfo,
@@ -119,8 +136,15 @@ async function loadSkillFile(
 	try {
 		({ frontmatter: fields } = parseFrontmatter(content));
 	} catch (error) {
-		warn(diagnostics, path, error);
-		return undefined;
+		const quoted = quoteColonValues(content);
+		try {
+			if (quoted === undefined) throw error;
+			({ frontmatter: fields } = parseFrontmatter(quoted));
+			warn(diagnostics, path, "frontmatter is not valid YAML; values containing ': ' were read as quoted strings");
+		} catch {
+			warn(diagnostics, path, error);
+			return undefined;
+		}
 	}
 
 	const description = fields.description;
@@ -131,6 +155,11 @@ async function loadSkillFile(
 	if (!described) warn(diagnostics, path, "description is required");
 	else if (description.length > 1024)
 		warn(diagnostics, path, `description exceeds 1024 characters (${description.length})`);
+	const compatibility = fields.compatibility;
+	if (typeof compatibility === "string" && compatibility.length > 500)
+		warn(diagnostics, path, `compatibility exceeds 500 characters (${compatibility.length})`);
+	if (declared && name !== basename(baseDir) && name !== basename(await realpath(baseDir).catch(() => baseDir)))
+		warn(diagnostics, path, `name "${name}" does not match parent directory "${basename(baseDir)}"`);
 	if (name.length > 64) warn(diagnostics, path, `name exceeds 64 characters (${name.length})`);
 	if (!/^[a-z0-9-]+$/.test(name))
 		warn(diagnostics, path, "name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)");
