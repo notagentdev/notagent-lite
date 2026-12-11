@@ -546,3 +546,62 @@ it("strips built-in, models.json and extension provider variables from a session
 	expect(await run.done, run.stderr.text()).toBe(0);
 	expect(run.stdout.text()).toBe("Credentials isolated\n");
 });
+
+it("moves a direct tool with parameter names providers reject to codemode and lists MCP servers only in mcp_servers", async () => {
+	const agentDir = await tempMcpDir();
+	await writeFile(
+		getAgentPaths(agentDir).mcp,
+		JSON.stringify({ mcpServers: { vec: { command: "fixture", exposure: "direct", description: "Vector store" } } }),
+	);
+	const rejected = {
+		...tool("search"),
+		inputSchema: { type: "object", properties: { $vectorSearch: { type: "string" } } },
+	};
+	const peer = await mcpPeer([tool("plain"), rejected]);
+	const reports: string[] = [];
+	const system: string[] = [];
+	let api: ExtensionAPI | undefined;
+	const { runtime } = await fixture([fauxAssistantMessage("done")], {
+		payload: true,
+		extensions: [
+			{ name: "codemode", factory: createCodemodeExtension() },
+			{
+				name: "mcp",
+				factory: createMcpExtension({
+					agentDir,
+					homedir: agentDir,
+					createTransport: () => peer.client,
+					report: (message) => reports.push(message),
+				}),
+			},
+			{
+				name: "monitor",
+				factory: (extension) => {
+					api = extension;
+				},
+			},
+		],
+		streamOptions: {
+			onPayload(payload) {
+				if (payload && typeof payload === "object" && "messages" in payload && Array.isArray(payload.messages))
+					system.push(getCurrentSystemPrompt(payload.messages));
+			},
+		},
+	});
+	try {
+		await runtime.prompt("use the vector store");
+		expect(api?.getActiveTools()).toEqual(expect.arrayContaining(["mcp__vec__plain", "codemode"]));
+		expect(api?.getActiveTools()).not.toContain("mcp__vec__search");
+		expect(api?.getAllTools().find(({ name }) => name === "mcp__vec__search")?.exposure).not.toBe("direct");
+		expect(reports.join("\n")).toContain("search only reachable from codemode (parameter names providers reject)");
+		// `mcp_servers` lists the configured server and stays the same while servers connect, so the
+		// `codemode` section does not list the namespace again.
+		expect(system[0]).toContain(
+			"<mcp_servers>\n- mcp__vec (direct tools when available): Vector store\n</mcp_servers>",
+		);
+		expect(system[0]).not.toContain("<codemode>");
+		expect(api?.getAllTools().find(({ name }) => name === "mcp__vec__search")?.namespace?.listedIn).toBe("mcp_servers");
+	} finally {
+		await runtime.dispose();
+	}
+});

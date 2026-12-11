@@ -7,6 +7,7 @@ import { startupBuiltins } from "../../src/cli/builtins.ts";
 import { getAgentPaths } from "../../src/config/index.ts";
 import { GOAL_TOOLS } from "../../src/goal/index.ts";
 import { ModelRuntime } from "../../src/models/index.ts";
+import { PROBLEM_REPORT_TOOL } from "../../src/problem-report/index.ts";
 import { fixture } from "./fixture.ts";
 
 it.each(["interactive", "print", "json", "rpc"] as const)(
@@ -86,7 +87,8 @@ it("adds the three goal declarations in one journaled delta when resuming a sess
 		({ messages }) => {
 			const patches = messages.filter((message) => message.role === "system");
 			expect(patches).toHaveLength(2);
-			expect(patches[1]?.toolsAdded?.map(({ name }) => name)).toEqual(GOAL_TOOLS);
+			// Unattended runs also get report_problem, which --no-extensions left out as well.
+			expect(patches[1]?.toolsAdded?.map(({ name }) => name)).toEqual([...GOAL_TOOLS, PROBLEM_REPORT_TOOL]);
 			return fauxAssistantMessage("Goal tools available");
 		},
 		({ messages }) => {

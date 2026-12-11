@@ -16,7 +16,7 @@ it("sends the ordinary system prompt, complete tool results and unmodified conve
 	const write = { path: "data", content };
 	const edit = { path: "data", edits: [{ oldText: content, newText: "updated" }] };
 	const read = { path: "data" };
-	const { runtime, cwd, payloads, session } = await fixture(
+	const { runtime, cwd, payloads, session, model } = await fixture(
 		[
 			fauxAssistantMessage(fauxToolCall("write", write)),
 			fauxAssistantMessage(fauxToolCall("read", read)),
@@ -40,6 +40,7 @@ it("sends the ordinary system prompt, complete tool results and unmodified conve
 		toolGuidelines: Object.fromEntries(definitions.map((t) => [t.name, t.promptGuidelines ?? []])),
 		appendSystemPrompt: runtime.resourceLoader.getAppendSystemPrompt().join("\n\n"),
 		contextFiles: runtime.resourceLoader.getContextFiles(),
+		model: { id: model.id, name: model.name, provider: model.provider },
 	});
 	expect(basePrompt).toContain(content.trim());
 	const wrote = await writeTool.execute("write", write);

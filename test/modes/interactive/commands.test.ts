@@ -1,3 +1,5 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { Text } from "@notagent-lite/tui";
 import { afterEach, expect, it, vi } from "vitest";
@@ -513,5 +515,21 @@ it("saves experimental choices immediately and updates the footer only for a new
 		expect(runtime.experimentalFeatureCount).toBe(0);
 		expect(ui.screen()).not.toContain("exp 2");
 	});
+	await ui.quit();
+});
+
+it("warns about an invalid keybindings.json at startup and on /reload and keeps the default keybindings", async () => {
+	const { runtime, cwd } = await fixture([]);
+	const path = join(cwd, "keybindings.json");
+	await writeFile(path, '{ "app.clear": "ctrl+u", }');
+	const reloads = vi.spyOn(runtime, "reload");
+	const ui = await run(runtime, { readKeybindings: undefined, keybindingsPath: path });
+	await ui.see("Using the default keybindings.");
+	expect(ui.screen()).toContain("keybindings.json");
+	await writeFile(path, '{ "app.clear": "ctrl+u" ');
+	ui.terminal.enter("/reload");
+	// The invalid file no longer stops the reload of everything else.
+	await ui.see("Configuration and resources reloaded.");
+	expect(reloads).toHaveBeenCalledTimes(1);
 	await ui.quit();
 });

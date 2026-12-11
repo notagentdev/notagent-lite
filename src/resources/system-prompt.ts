@@ -1,7 +1,12 @@
 import { getSystemMessageText } from "@earendil-works/pi-ai";
 import { CACHEABLE_TEXT_LENGTH } from "../prompt-cache/index.ts";
 import { formatSkillsForPrompt } from "./skills.ts";
-import type { BuildSystemPromptOptions, NormalizedBuildSystemPromptOptions, SystemPromptSections } from "./types.ts";
+import type {
+	BuildSystemPromptOptions,
+	NormalizedBuildSystemPromptOptions,
+	SystemPromptModel,
+	SystemPromptSections,
+} from "./types.ts";
 import { escapeXml } from "./xml.ts";
 
 export interface SystemPromptOptions extends BuildSystemPromptOptions {
@@ -23,6 +28,7 @@ export function normalizeBuildSystemPromptOptions(
 		promptGuidelines: [...(options.promptGuidelines ?? [])],
 		appendSystemPrompt: options.appendSystemPrompt ?? "",
 		sections: { ...options.sections },
+		model: options.model ? { ...options.model } : undefined,
 		contextFiles: (options.contextFiles ?? []).map((file) => ({ ...file })),
 		skills: (options.skills ?? []).map((skill) => ({ ...skill, sourceInfo: { ...skill.sourceInfo } })),
 	};
@@ -48,6 +54,15 @@ function buildRules(tools: string[], guidelines: Record<string, string[]>, extra
 			: ["Be concise in your responses", "Show file paths clearly when working with files"]),
 	);
 	return [...new Set(rules.map((rule) => rule.trim()).filter(Boolean))].map((rule) => `- ${rule}`).join("\n");
+}
+
+/**
+ * Names the model the request goes to. Some models reason far less on agent turns when the prompt
+ * does not name them (pi measured this for Qwen4 35B A3B).
+ */
+function renderModel({ id, name, provider }: SystemPromptModel): string {
+	const details = name === id ? `provider: ${provider}` : `id: ${id}, provider: ${provider}`;
+	return `You are powered by the model ${name} (${details}).`;
 }
 
 export function buildSystemPromptSections(input: SystemPromptOptions): SystemPromptSections {
@@ -84,6 +99,7 @@ export function buildSystemPromptSections(input: SystemPromptOptions): SystemPro
 		if (skills) sections.skills = skills;
 	}
 
+	if (options.model) sections.model = renderModel(options.model);
 	if (options.date) sections.date = options.date;
 	sections.cwd = options.cwd.replaceAll("\\", "/");
 	for (const [name, content] of Object.entries(options.sections)) {

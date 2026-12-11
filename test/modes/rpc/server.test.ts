@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { readFile, symlink } from "node:fs/promises";
+import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
@@ -834,4 +834,21 @@ it("resolves RPC custom UI without a result or a factory invocation", async () =
 	expect(await host.request({ type: "get_state" })).toMatchObject({ success: true });
 	expect(results).toEqual([undefined]);
 	expect(host.records.some(isDialog)).toBe(false);
+});
+
+it("hands a resource diagnostic to the CLI's error reporter as its location and message", async () => {
+	// The CLI's reporter prints what it receives with String(), so an object would read "[object Object]".
+	const reported: unknown[] = [];
+	await rpcFixture([], {
+		rpc: { reportError: (error) => reported.push(error) },
+		seed: async (session) => {
+			const directory = join(session.getCwd(), "skills", "broken");
+			await mkdir(directory, { recursive: true });
+			await writeFile(join(directory, "SKILL.md"), "---\nname: broken\n---\nNo description.\n");
+		},
+	});
+	await vi.waitFor(() => expect(reported).toContainEqual(expect.stringContaining("description is required")));
+	const line = reported.find((entry) => typeof entry === "string" && entry.includes("description is required"));
+	expect(line).toContain(join("skills", "broken", "SKILL.md"));
+	expect(reported.every((entry) => typeof entry === "string")).toBe(true);
 });

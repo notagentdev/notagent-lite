@@ -1,9 +1,14 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ToolCall } from "@earendil-works/pi-ai";
-import type { CodemodeMode } from "../config/index.ts";
+import { type CodemodeMode, SettingsManager } from "../config/index.ts";
 import type { ExtensionContext, ExtensionFactory } from "../extensions/index.ts";
 import { applyCodemodeStoreWrites, readCodemodeStore } from "./store.ts";
-import { CODEMODE_STORE_ENTRY_TYPE, CODEMODE_TOOL_NAME, createCodemodeToolDefinition } from "./tool.ts";
+import {
+	CODEMODE_STORE_ENTRY_TYPE,
+	CODEMODE_TOOL_NAME,
+	createCodemodeSection,
+	createCodemodeToolDefinition,
+} from "./tool.ts";
 
 export interface CodemodeExtensionOptions {
 	mode?: CodemodeMode;
@@ -58,7 +63,11 @@ export function createCodemodeExtension(options: CodemodeExtensionOptions = {}):
 			store = readCodemodeStore(branch);
 			setRepair(branch.some((entry) => entry.type === "message" && malformedCall(entry.message)));
 		};
-		const register = (mode?: CodemodeMode, inlineBudget?: number) =>
+		let settings: { mode?: CodemodeMode; inlineBudget?: number } = {};
+		const getMode = () => options.mode ?? settings.mode ?? SettingsManager.codemodeDefaults.mode;
+		// The direct tools active when the last `codemode` section was written; undefined before the first.
+		let listed: ReadonlySet<string> | undefined;
+		const register = () =>
 			pi.registerTool({
 				...createCodemodeToolDefinition({
 					readStore: () => Object.fromEntries(store),
@@ -68,16 +77,32 @@ export function createCodemodeExtension(options: CodemodeExtensionOptions = {}):
 					},
 					models: options.models ?? true,
 					getAllTools: pi.getAllTools,
-					getMode: () => options.mode ?? mode,
-					getInlineBudget: () => options.inlineBudget ?? inlineBudget,
+					getMode,
+					getListedTools: () => listed,
 				}),
 				defaultActive: false,
 			});
 		register();
 		pi.on("session_start", (event, ctx) => {
 			restoreBranch(ctx);
-			const settings = pi.getSettings().codemode;
-			register(settings?.mode, settings?.inlineBudget);
+			settings = pi.getSettings().codemode ?? {};
+			register();
+		});
+		// While codemode is active, every prompt lists the tools and namespaces scripts can call in the
+		// `codemode` section, as they are when the prompt starts.
+		pi.on("before_agent_start", (event) => {
+			const { sections } = event.systemPromptOptions;
+			const active = new Set(pi.getActiveTools());
+			const tools = pi.getAllTools();
+			listed = new Set(
+				tools.filter((tool) => tool.exposure === "direct" && active.has(tool.name)).map((tool) => tool.name),
+			);
+			const budget = options.inlineBudget ?? settings.inlineBudget ?? SettingsManager.codemodeDefaults.inlineBudget;
+			const section = active.has(CODEMODE_TOOL_NAME)
+				? createCodemodeSection(tools, active, getMode(), budget)
+				: undefined;
+			if (section) sections[CODEMODE_TOOL_NAME] = section;
+			else delete sections[CODEMODE_TOOL_NAME];
 		});
 
 		pi.on("session_tree", (event, ctx) => restoreBranch(ctx));

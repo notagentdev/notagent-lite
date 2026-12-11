@@ -1135,21 +1135,27 @@ export class InteractiveApp {
 	}
 
 	private async readKeybindings(): Promise<void> {
+		const notices = this.acceptingInput ? this.notices : this.startupNotices;
 		if (!this.options.readKeybindings) {
+			const path = this.options.keybindingsPath ?? join(this.agentDir, "keybindings.json");
+			let text: string | undefined;
 			try {
-				this.keyConfig = JSON.parse(
-					await readFile(this.options.keybindingsPath ?? join(this.agentDir, "keybindings.json"), "utf8"),
-				);
+				text = await readFile(path, "utf8");
 			} catch (error) {
 				if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+			}
+			try {
+				this.keyConfig = text === undefined ? undefined : JSON.parse(text);
+			} catch (error) {
+				// An invalid file (a trailing comma) must not block startup or /reload.
 				this.keyConfig = undefined;
+				notices.show(`${path}: ${errorText(error)}. Using the default keybindings.`, "warning");
 			}
 		}
 		this.keys.reload();
 		this.refreshShortcuts();
 		this.bindEditor(this.editor);
 		this.transcript.invalidate();
-		const notices = this.acceptingInput ? this.notices : this.startupNotices;
 		for (const problem of this.keys.getProblems()) notices.show(problem, "warning");
 	}
 

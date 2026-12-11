@@ -103,6 +103,7 @@ export class Generation {
 	runSystemOptions?: BuildSystemPromptOptions;
 	private promptOptions: BuildSystemPromptOptions;
 	private promptSections?: ReturnType<typeof buildSystemPromptSections>;
+	private promptSectionsModel?: Model<string>;
 	turnNumber = 0;
 	acceptActions = false;
 	acceptJournalActions = false;
@@ -208,9 +209,12 @@ export class Generation {
 	get requestSystemOptions(): BuildSystemPromptOptions {
 		const base = this.systemOptions;
 		const run = this.runSystemOptions;
-		if (!run) return base;
+		// The selected model, so a model switch sends only a patch of the `model` section.
+		const model = this.model && { id: this.model.id, name: this.model.name, provider: this.model.provider };
+		if (!run) return { ...base, model };
 		return {
 			...run,
+			model,
 			selectedTools: base.selectedTools,
 			hiddenTools: base.hiddenTools,
 			toolSnippets: { ...base.toolSnippets, ...run.toolSnippets },
@@ -287,6 +291,10 @@ export class Generation {
 		const options = this.requestSystemOptions;
 		// Hooks can edit their run options between turns. Base options change through rebuildSystem.
 		if (this.runSystemOptions) return buildSystemPromptSections(options);
+		if (this.promptSectionsModel !== this.model) {
+			this.promptSections = undefined;
+			this.promptSectionsModel = this.model;
+		}
 		this.promptSections ??= buildSystemPromptSections(options);
 		return this.promptSections;
 	}

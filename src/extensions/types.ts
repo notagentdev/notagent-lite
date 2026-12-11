@@ -575,6 +575,12 @@ export interface ToolNamespace {
 	 * describe the namespace on request (codemode's `describeNamespace()`) return it.
 	 */
 	instructions?: string;
+	/**
+	 * The system prompt section that already lists the namespace, such as MCP's `mcp_servers`, which lists every
+	 * configured server from its configuration and so does not change while servers connect. The `codemode` section
+	 * leaves such namespaces out, so a late server does not change the prompt.
+	 */
+	listedIn?: string;
 }
 
 /** The tools of a session as {@link ToolDefinition.prepareLoadout} sees them. */

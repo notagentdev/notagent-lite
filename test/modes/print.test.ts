@@ -206,7 +206,7 @@ it("enables only the requested tool defaults and keeps extension tools with --no
 		const result = run([...baseArgs, "--no-session", ...flags, "prompt"], options);
 		expect(await result.done).toBe(0);
 	}
-	expect(available).toEqual([[], ["sample", "get_goal", "create_goal", "update_goal"], ["read"]]);
+	expect(available).toEqual([[], ["sample", "get_goal", "create_goal", "update_goal", "report_problem"], ["read"]]);
 });
 
 it("finds session IDs from another project under the configured agent directory", async () => {

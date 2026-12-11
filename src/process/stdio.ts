@@ -1,4 +1,6 @@
+import { spawnSync } from "node:child_process";
 import { addAbortListener } from "node:events";
+import { win32 } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { exitStatus, type ProcessCleanup, type ProcessExit, type ProcessOutcome, validDeadline } from "./outcome.ts";
 import { type ProcessHost, processHost, terminateTree } from "./terminate.ts";
@@ -36,6 +38,43 @@ export interface OwnedStdioProcess {
 interface TreeSweep {
 	termination: Awaited<ReturnType<typeof terminateTree>>;
 	terminationError?: Error;
+}
+
+/**
+ * Leaders of running servers, killed with their trees when the process exits without stopping them,
+ * for example after an uncaught error: process group ids on POSIX, the leaders' pids on Windows.
+ * Without it, a server that ignores EOF (or a wrapper such as `cmd /c x.bat` and what it started)
+ * keeps running after the host is gone.
+ */
+const liveLeaders = new Map<number, ProcessHost>();
+let exitHookInstalled = false;
+
+function killLiveLeaders(): void {
+	const windows: number[] = [];
+	for (const [pid, host] of liveLeaders) {
+		if (host.platform === "win32") windows.push(pid);
+		else {
+			try {
+				(host.kill ?? process.kill)(-pid, "SIGTERM");
+			} catch {}
+		}
+	}
+	liveLeaders.clear();
+	if (!windows.length) return;
+	// The exit handler must be synchronous. windowsHide keeps a console close from ending taskkill too.
+	const systemRoot = Object.entries(process.env).find(([key]) => key.toLowerCase() === "systemroot")?.[1];
+	const taskkill = win32.join(systemRoot || "C:\\Windows", "System32", "taskkill.exe");
+	const pidArgs = windows.flatMap((pid) => ["/PID", String(pid)]);
+	spawnSync(taskkill, ["/F", "/T", ...pidArgs], { stdio: "ignore", timeout: 2000, windowsHide: true });
+}
+
+function trackLeader(pid: number, host: ProcessHost): () => void {
+	if (!exitHookInstalled) {
+		exitHookInstalled = true;
+		process.once("exit", killLiveLeaders);
+	}
+	liveLeaders.set(pid, host);
+	return () => liveLeaders.delete(pid);
 }
 
 function waitWithin<T>(event: Promise<T>, ms: number): Promise<T | undefined> {
@@ -81,6 +120,10 @@ export async function spawnOwnedStdio(
 	let sweep: Promise<TreeSweep> | undefined;
 
 	child.once("spawn", () => started.resolve());
+	// On POSIX the group can outlive its leader while descendants hold the pipes, so it stays tracked
+	// until the pipes close or the sweep ran. On Windows taskkill /T reaches nothing through an exited
+	// pid, which Windows may give to another process, so it is released at exit.
+	const release = pid === undefined ? () => false : trackLeader(pid, host);
 	child.once("error", (error) => {
 		started.reject(error);
 		if (pid !== undefined) streamError(error);
@@ -130,6 +173,7 @@ export async function spawnOwnedStdio(
 		if (!exit) await waitWithin(exited.promise, graceMs);
 		sweep ??= terminateOwnedTree(pid);
 		const { termination, terminationError } = await sweep;
+		release();
 		const drained = (await waitWithin(closed.promise, drainMs)) === true;
 		const incomplete = !exit || !drained || termination === "unknown" || terminationError !== undefined;
 		const cleanup = incomplete ? { descendantsMayBeRunning: true as const, terminationError } : {};
@@ -171,6 +215,7 @@ export async function spawnOwnedStdio(
 	stderr.on("error", streamError);
 	child.once("exit", (code, exitSignal) => {
 		exit = exitStatus(code, exitSignal);
+		if (host.platform === "win32") release();
 		exited.resolve(exit);
 		// A descendant may outlive the leader with all three pipes redirected. Sweep
 		// while the process group still belongs to this launch and reuse that result.
@@ -181,6 +226,7 @@ export async function spawnOwnedStdio(
 	});
 	child.once("close", () => {
 		clearTimeout(drainTimer);
+		release();
 		pipesClosed = true;
 		releaseAbortListener();
 		const drained = stdout.readableEnded && stderr.readableEnded;

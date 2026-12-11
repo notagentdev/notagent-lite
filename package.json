@@ -1,6 +1,6 @@
 {
 	"name": "notagent-lite",
-	"version": "0.1.4",
+	"version": "0.1.5",
 	"description": "A minimal terminal coding agent, compatible with pi extensions",
 	"license": "MIT",
 	"repository": {
@@ -51,11 +51,11 @@
 		"test": "vitest run"
 	},
 	"dependencies": {
-		"@earendil-works/pi-agent-core": "1.8.0",
-		"@earendil-works/pi-ai": "1.8.0",
-		"@earendil-works/pi-codemode": "1.8.0",
-		"@earendil-works/pi-mcp": "1.8.0",
-		"@earendil-works/pi-schema": "1.8.0",
+		"@earendil-works/pi-agent-core": "1.9.1",
+		"@earendil-works/pi-ai": "1.9.1",
+		"@earendil-works/pi-codemode": "1.9.1",
+		"@earendil-works/pi-mcp": "1.9.1",
+		"@earendil-works/pi-schema": "1.9.1",
 		"@notagent-lite/tui": "1.6.0",
 		"@silvia-odwyer/photon-node": "0.3.4",
 		"chalk": "6.0.0",

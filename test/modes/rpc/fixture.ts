@@ -36,7 +36,7 @@ export async function rpcFixture(
 		delayOutput?: number;
 		settings?: Partial<Settings>;
 		seed?: (session: SessionManager) => Promise<void>;
-		rpc?: Pick<RpcModeOptions, "platform" | "ipcOnly" | "orderlyTimeoutMs">;
+		rpc?: Pick<RpcModeOptions, "platform" | "ipcOnly" | "orderlyTimeoutMs" | "reportError">;
 	} = {},
 ) {
 	const cwd = await temporaryDirectory();

@@ -139,7 +139,7 @@ it("keeps declarations unchanged through late registrations and explicitly loads
 	required(register)({ ...tool, name: "find_case", exposure: "deferred", namespace: { name: "cases" } });
 	faux.setResponses([
 		call(
-			'return [await tools.lookup_ticket({}), (await describeNamespace("tickets")).name, (await searchTools("ticket", { namespace: "tickets" }))[0].name]',
+			'return [await tools.lookup_ticket({}), (await describeNamespace("tickets")).name, (await searchTools("ticket", { namespace: "tickets" }))[0].name, await api("tickets"), await tools.LOOKUP_TICKET({})]',
 		),
 		fauxAssistantMessage(fauxToolCall("tool_search", { query: "lookup_ticket", limit: 1 })),
 		fauxAssistantMessage(fauxToolCall("lookup_ticket", {})),
@@ -149,7 +149,12 @@ it("keeps declarations unchanged through late registrations and explicitly loads
 	const start = requestTools(payloads[0]);
 	expect(requestTools(payloads[1])).toEqual(start);
 	expect(requestTools(payloads[2])).toEqual(start);
-	expect(text(result(required(payloads[2])))).toContain('["found","tickets","lookup_ticket"]');
+	const scripted = text(result(required(payloads[2])));
+	expect(scripted).toContain('["found","tickets","lookup_ticket",');
+	// api() answers a namespace with the signatures of its tools, in compact TypeScript.
+	expect(scripted).toContain("// Find a ticket\\ntools.lookup_ticket(args: {}): Promise<string>;");
+	// A member written in another case calls the one tool it names.
+	expect(scripted).toMatch(/,"found"\]$/);
 	expect(requestTools(payloads[3]).filter(({ name }) => name !== "lookup_ticket")).toEqual(start);
 	expect(text(result(required(payloads[4]), "lookup_ticket"))).toBe("found");
 
@@ -191,7 +196,9 @@ it("gates guessed direct calls in only mode and keeps bytes stable when a hidden
 	await runtime.prompt("try probe");
 	const initial = required(payloads[0])[0];
 	expect(requestTools(payloads[0]).map(({ name }) => name)).toEqual(["codemode"]);
-	expect(requestTools(payloads[0])[0]?.description).toContain("### `probe`");
+	// Requests leave out the direct tool's declaration; the `codemode` section declares it for scripts.
+	expect(requestTools(payloads[0])[0]?.description).not.toContain("probe");
+	expect(JSON.stringify(initial)).toContain("### `probe`");
 	expect(result(required(payloads[1]), "probe").isError).toBe(true);
 	expect(text(result(required(payloads[2])))).toContain("nested only");
 	required(disable)();
@@ -278,7 +285,8 @@ it("marks text items, places console output last, and spills output that exceeds
 	}
 });
 
-it("applies the configured inline budget and makes omitted guidelines discoverable", async () => {
+it("lists script tools in the codemode section within the inline budget and makes omitted guidelines discoverable", async () => {
+	const prompts: string[] = [];
 	const { runtime, payloads } = await fixture(
 		[call('return await describeTool("sample")'), fauxAssistantMessage("done")],
 		{
@@ -288,6 +296,9 @@ it("applies the configured inline budget and makes omitted guidelines discoverab
 			extensions: [
 				createCodemodeExtension({ models: false }),
 				(pi) => {
+					pi.on("tool_call", (_event, ctx) => {
+						prompts.push(ctx.getSystemPrompt());
+					});
 					pi.registerTool({
 						name: "sample",
 						label: "Sample",
@@ -304,7 +315,9 @@ it("applies the configured inline budget and makes omitted guidelines discoverab
 		},
 	);
 	await runtime.prompt("go");
-	expect(requestTools(payloads[0])[0]?.description).not.toMatch(/### `sample`|models\./);
+	expect(requestTools(payloads[0])[0]?.description).toContain("`return await api(...)`");
+	expect(requestTools(payloads[0])[0]?.description).not.toMatch(/sample|`models`/);
+	expect(prompts[0]).toContain("<codemode>\nTools scripts can call: sample\n</codemode>");
 	expect(text(result(required(payloads[1])))).toContain("Use the sample for diagnostics.");
 });
 
@@ -517,17 +530,18 @@ it("keeps context_fold available to the model in only mode and excludes it from 
 it("prepares the same declarations with implicit code mode defaults and resolved settings", () => {
 	const settings = SettingsManager.inMemory().getCodemodeSettings();
 	expect(settings).toEqual(SettingsManager.codemodeDefaults);
-	const tools = ["direct", "short", "long"].map((name) => ({
+	const tools = ["direct", "text", "short"].map((name) => ({
 		name,
 		label: name,
-		description: name === "long" ? "word ".repeat(settings.inlineBudget) : "Reports a value.",
+		description: "Reports a value.",
 		parameters: Type.Object({}),
+		...(name === "text" ? {} : { outputSchema: Type.Object({ value: Type.String() }) }),
 		async execute() {
 			return { content: [], details: {} };
 		},
 	}));
 	const loadout: ToolLoadout = {
-		declared: tools.slice(0, 1),
+		declared: tools.slice(0, 2),
 		callable: tools,
 		registered: tools,
 		getExposure: (name) => (name === "direct" ? "direct" : "codemode"),
@@ -535,12 +549,11 @@ it("prepares the same declarations with implicit code mode defaults and resolved
 		getPromptGuidelines: () => [],
 	};
 	const implicit = createCodemodeToolDefinition().prepareLoadout?.(loadout);
-	const configured = createCodemodeToolDefinition({
-		getMode: () => settings.mode,
-		getInlineBudget: () => settings.inlineBudget,
-	}).prepareLoadout?.(loadout);
+	const configured = createCodemodeToolDefinition({ getMode: () => settings.mode }).prepareLoadout?.(loadout);
 	expect(implicit).toEqual(configured);
-	expect(implicit?.descriptions?.direct).toContain("Codemode:");
-	expect(implicit?.descriptions?.codemode).toContain("### `short`");
-	expect(implicit?.descriptions?.codemode).not.toContain("### `long`");
+	expect(implicit?.descriptions?.direct).toContain("Codemode: `tools.direct(args)` resolves to");
+	// A tool that resolves to its text keeps its description: the codemode description says text is the default.
+	expect(implicit?.descriptions).not.toHaveProperty("text");
+	// The codemode description no longer changes with the loadout.
+	expect(implicit?.descriptions).not.toHaveProperty("codemode");
 });

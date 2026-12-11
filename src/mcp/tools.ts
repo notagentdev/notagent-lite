@@ -121,6 +121,8 @@ export function createMcpToolDefinition(options: {
 	exposure: McpExposure;
 	connection: McpServerConnection;
 	saveOutput: SaveMcpOutput;
+	/** The system prompt section that lists the server ({@link ToolNamespace.listedIn}). */
+	listedIn?: string;
 }): ToolDefinition<TSchema, McpToolDetails> {
 	const { tool, connection } = options;
 	const { name: server, config } = connection.entry;
@@ -146,6 +148,7 @@ export function createMcpToolDefinition(options: {
 			name: mcpNamespace(server),
 			description: config.description?.slice(0, MAX_TOOL_DESCRIPTION),
 			instructions: connection.instructions,
+			...(options.listedIn ? { listedIn: options.listedIn } : {}),
 		},
 		annotations,
 		async execute(...[, params, signal, onUpdate]) {

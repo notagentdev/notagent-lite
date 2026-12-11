@@ -3,7 +3,7 @@ import { SettingsManager } from "../../src/config/index.ts";
 import { validateSettings } from "../../src/config/settings-validation.ts";
 
 it("defaults code mode to on and accepts a zero inline budget", () => {
-	expect(SettingsManager.inMemory().getCodemodeSettings()).toEqual({ mode: "on", inlineBudget: 3000 });
+	expect(SettingsManager.inMemory().getCodemodeSettings()).toEqual({ mode: "on", inlineBudget: 0 });
 	const codemode = { mode: "only", inlineBudget: 0 } as const;
 	expect(() => validateSettings({ codemode })).not.toThrow();
 	expect(SettingsManager.inMemory({ codemode }).getCodemodeSettings()).toEqual(codemode);

@@ -3,7 +3,11 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const [role, ...args] = process.argv.slice(2);
-if (role === "echo" || role === "flood") {
+if (role === "lingering") {
+	// A server that ignores EOF on stdin but ends on SIGTERM, as many MCP servers do.
+	console.log(`lingering:${process.pid}`);
+	setTimeout(() => process.exit(0), 15_000);
+} else if (role === "echo" || role === "flood") {
 	if (role === "echo") process.stderr.write("diagnostic\n");
 	else process.stderr.write(Buffer.alloc(2 * 1024 * 1024, 0x61), () => console.log("flushed"));
 

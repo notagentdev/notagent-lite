@@ -205,6 +205,32 @@ posixOnly("requires POSIX process groups and signals").suite("Owned stdio on POS
 	});
 });
 
+test("kills a running server's tree when the caller process exits without stopping it", async () => {
+	const moduleUrl = new URL("../../src/process/index.ts", import.meta.url);
+	const caller = `
+		import { spawnOwnedStdio } from ${JSON.stringify(moduleUrl.href)};
+		const child = await spawnOwnedStdio(process.execPath, [process.argv[1], "lingering"],
+			{ cwd: process.cwd(), env: {} });
+		child.stdout.setEncoding("utf8").once("data", (line) => {
+			console.log(line.trim());
+			throw new Error("simulated crash");
+		});
+	`;
+	const result = await execFileCaptured(process.execPath, ["--input-type=module", "-e", caller, fixture], {
+		cwd: options.cwd,
+		maxBytes: 4096,
+		timeoutMs: 5_000,
+	});
+	const pid = Number(/lingering:(\d+)/.exec(result.stdout)?.[1]);
+	try {
+		expect(result.outcome).toMatchObject({ kind: "exited", code: 1 });
+		expect(pid).toBeGreaterThan(0);
+		await vi.waitFor(() => expect(exists(pid)).toBe(false), { timeout: 3_000 });
+	} finally {
+		if (pid > 0 && exists(pid)) process.kill(pid, "SIGKILL");
+	}
+});
+
 test("releases the caller's abort listener after a natural close", async () => {
 	const controller = new AbortController();
 	for (let index = 0; index < 5; index++) {

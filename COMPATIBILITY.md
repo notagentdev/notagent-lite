@@ -10,7 +10,7 @@ example needs to handle an unavailable `custom<T>()` result before reading its f
 
 ## Providers
 
-notagent-lite adds ClinePass (`cline-pass`) to the provider catalog of pi-ai 1.8.0. It uses the
+notagent-lite adds ClinePass (`cline-pass`) to the provider catalog of pi-ai 1.9.1. It uses the
 OpenAI chat-completions API and authenticates with `CLINE_API_KEY` or a key saved through `/login`.
 
 ## Session transcripts
@@ -21,6 +21,11 @@ V3 session journals store pi-compatible `message` entries with role `system`, na
 receive their first declaration before the next pending input, at the current end of the transcript.
 The provider adapter handles the resulting transcript without a leading system message. Legacy pi
 entries with omitted or null system content are read as empty text.
+
+As in pi 1.9.1, the system prompt names the selected model in a `model` section before `date` and
+`cwd`, also with a custom prompt: `You are powered by the model <name> (id: <id>, provider: <provider>).`
+A model switch sends a patch of only this section. pi added it because Qwen4 35B A3B skipped
+reasoning on about half of its agent turns when the prompt did not name the model.
 
 notagent-lite names interactive sessions automatically. Pi requires manual naming.
 Both write names in pi's `session_info` journal entry format.
@@ -295,7 +300,11 @@ tool. Running that upstream tool also requires an external `pi` command.
 ## Code mode and tool search
 
 The CLI loads `codemode`, `tool-search`, `mcp`, and `goal` as replaceable built-ins in interactive,
-print, JSON, and RPC modes. Re-registering `codemode`, `tool_search`, or `/mcp` replaces its
+print, JSON, and RPC modes. Print, JSON, and RPC modes also load `problem-report`, which pi does not
+have: its model-only `report_problem` tool lets the model report a problem with its task or
+environment (a missing file, a credential that does not work, a tool that fails without an error) to
+the operator of the unattended run. Each report goes to stderr and into the session journal as a
+`problem-report` custom entry; the run continues. Re-registering `codemode`, `tool_search`, or `/mcp` replaces its
 built-in. Registering `/goal`, `get_goal`, `create_goal`, or `update_goal` replaces the entire
 goal extension. Use `"extensions": ["-builtin:goal"]` to exclude it.
 Set `"extensions": ["-builtin:<name>"]` to exclude one. `--no-extensions` stops automatic loading,
@@ -303,15 +312,23 @@ and `-e builtin:<name>` explicitly selects a built-in. `--no-mcp` disables the b
 connector. Embedded core sessions can supply their own extension factories.
 
 Code mode and tool search register inactive. A generation selects their activation with its configured tools
-and enabled MCP exposures. Code mode snapshots its inline local declarations and budget when
-activated. Namespaced and deferred tools are discovered at execution time, so late tool lists,
-namespace descriptions, server instructions, and tool availability do not change the code mode
-description. Script discovery returns the live catalogue. `searchTools()` returns compact descriptions
-and `describeTool()` shows the full declaration.
+and enabled MCP exposures. The code mode tool description is the same in every session and tells the
+model to look up APIs with `api()` before first use. While code mode is active, every prompt lists the
+tools scripts can call in a `codemode` system prompt section: the names of tools without a namespace,
+and one line per namespace with its description, including the namespaces of deferred tools.
+Declarations fill the section up to `codemode.inlineBudget` estimated tokens (default 0, so only names
+and namespaces). A changed section is sent as a system prompt patch, as other sections are. MCP servers
+stay in the `mcp_servers` section, which lists them from the configuration, so a server that connects
+late does not change the `codemode` section. Script
+discovery returns the live catalogue: `api()` answers namespaces, tools by name in any spelling, or a
+search in compact TypeScript; `searchTools()`, `describeTool()`, `describeNamespace()` and `ALL_TOOLS`
+answer as before. Scripts that write a tool's name in another case or punctuation call the one tool it
+names.
 
 In `codemode.mode: "only"`, direct tools remain callable by scripts while selected, and direct
-model calls are rejected. Deactivation changes script availability while preserving the published
-prefix. Inline descriptions are snapshots, so use script discovery to check current availability.
+model calls are rejected. The `codemode` section declares the active direct tools whatever the
+budget. Deactivation changes script availability while preserving the published prefix; the
+declaration of a deactivated direct tool stays hidden.
 
 `tool_search` explicitly adds matching declarations to the next model request. That changes the
 request's tool set and can require a new cache prefix. Search loads are journaled on the active
@@ -323,7 +340,7 @@ explicit selection. Explicit tool-set changes or a new generation can change the
 Malformed code mode arguments are kept in the journal with their validation result. Provider
 requests replay a schema-shaped argument object with the same call ID so an invalid call does
 not prevent the next request. Code mode runs on the unchanged `@earendil-works/pi-codemode`
-1.8.0 package. The worker limit uses `NOTAGENT_LITE_CODEMODE_MAX_WORKERS`, with
+1.9.1 package. The worker limit uses `NOTAGENT_LITE_CODEMODE_MAX_WORKERS`, with
 `PI_CODEMODE_MAX_WORKERS` accepted for compatibility.
 
 ## Session goals
@@ -386,10 +403,16 @@ Direct declarations are sorted and fixed for the generation before its first pro
 including a compaction or branch summary. Direct server readiness has a 10-second budget. The manager continues reporting live catalogue changes. Tools that
 withdraw return an availability error if called through an existing declaration.
 Code mode and tool search can discover newly connected indirect tools. The system prompt
-lists configured server descriptions. Remote initialization instructions stay out of the
+lists configured server descriptions: a server whose registered tools put its namespace in the
+`codemode` section is listed there, the others in `mcp_servers`. A tool configured `direct` whose
+input schema has parameter names providers reject (such as `$vectorSearch`) is moved to code mode,
+because its declaration would make every request fail; the startup report names it. Remote initialization instructions stay out of the
 system prompt and are available through `describeNamespace()` and tool search ranking.
 
-The client uses pi-mcp 1.8.0. It supports stdio, Streamable HTTP and resource operations.
+The client uses pi-mcp 1.9.1. It supports stdio, Streamable HTTP and resource operations.
+Stdio servers start through notagent-lite's own process layer. When the process exits without stopping
+them, for example after an uncaught error, an exit handler ends their process trees (process groups on
+POSIX, `taskkill /T` on Windows), so a server behind a wrapper such as `cmd /c x.bat` does not keep running.
 The host owns stdio process trees, applies a 128-tool cap per server and limits tool
 descriptions to 1,024 characters. OAuth sign-in is available as a user action in the
 terminal. Explicit `cimd` uses pi’s documents for compatibility. Automatic registration

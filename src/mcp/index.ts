@@ -1,5 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
-import { createMcpToolName, mcpNamespace, mcpServerSummary } from "@earendil-works/pi-mcp";
+import {
+	createMcpToolName,
+	isMcpInputSchemaDeclarable,
+	type Tool as McpTool,
+	mcpNamespace,
+	mcpServerSummary,
+} from "@earendil-works/pi-mcp";
 import { getAgentDir } from "../config/index.ts";
 import type {
 	ExtensionContext,
@@ -67,7 +73,7 @@ export function renderServersSection(
 		const exposures = possibleExposures(config);
 		const access = [
 			exposures.has("direct") && "direct tools when available",
-			exposures.has("codemode") && discover.has("codemode") && "codemode searchTools()",
+			(exposures.has("codemode") || exposures.has("deferred")) && discover.has("codemode") && "codemode api()",
 			exposures.has("deferred") && discover.has("deferred") && TOOL_SEARCH,
 		].filter(Boolean);
 		if (!access.length) continue;
@@ -82,6 +88,27 @@ export function renderServersSection(
 	if (omitted) lines.push(`- ${omitted} more configured MCP servers.`);
 	return lines.length ? lines.join("\n") : undefined;
 }
+
+/**
+ * Whether a tool configured `direct` has parameter names providers reject. Declared, it would make every request
+ * fail, so it gets exposure `codemode`: callable from scripts, never declared, not even by tool_search.
+ */
+function isDemoted(entry: McpServerEntry, tool: McpTool): boolean {
+	return getMcpToolExposure(entry.config, tool.name) === "direct" && !isMcpInputSchemaDeclarable(tool.inputSchema);
+}
+
+/** The tools of a connected server that {@link isDemoted} moves to codemode. */
+function demotedTools(connection: McpServerConnection): McpTool[] {
+	return [...connection.tools.values()].filter((tool) => isDemoted(connection.entry, tool));
+}
+
+/** A name without case and punctuation, as codemode compares member names (`tools.MCP__Docs__search`). */
+function comparable(name: string): string {
+	return name.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+/** Script globals that look up tools, so a script using one may reach every server. */
+const DISCOVERY_PATTERN = /\b(api\s*\(|(searchTools|describeNamespace|describeTool|ALL_TOOLS)\b)/;
 
 const byName = <T extends { name: string }>(a: T, b: T) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 
@@ -160,6 +187,8 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				await current?.discoveryReady(event.toolName, event.input, context.signal);
 			}
 		});
+		// The section lists the configured servers, so it does not change while they connect. Their tools
+		// name it as `listedIn`, so the `codemode` section does not list them again.
 		pi.on("before_agent_start", async (event) => {
 			if (!current) return;
 			const section = current.section();
@@ -306,9 +335,12 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 								overlapping.some((other) => name.startsWith(`${other}__`)),
 						),
 						tool,
-						exposure: getMcpToolExposure(connection.entry.config, tool.name),
+						exposure: isDemoted(connection.entry, tool)
+							? ("codemode" as const)
+							: getMcpToolExposure(connection.entry.config, tool.name),
 						connection,
 						saveOutput: output.save,
+						listedIn: options.suppressPromptSection ? undefined : MCP_SERVERS_SECTION,
 					}))
 					.sort(byName);
 			};
@@ -361,13 +393,17 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				if (
 					connection.state === "failed" ||
 					connection.state === "needs-auth" ||
-					(connection.state === "connected" && (connection.omitted || connection.shortened))
+					(connection.state === "connected" &&
+						(connection.omitted || connection.shortened || demotedTools(connection).length))
 				) {
+					const demoted = connection.state === "connected" ? demotedTools(connection) : [];
 					const message =
 						connection.state === "connected"
 							? [
 									connection.omitted && "Only the first 128 tools were kept. Additional tools were omitted.",
 									connection.shortened > 0 && `${connection.shortened} descriptions were limited to 1024 characters.`,
+									demoted.length > 0 &&
+										`${demoted.map((tool) => tool.name).join(", ")} only reachable from codemode (parameter names providers reject).`,
 								]
 									.filter(Boolean)
 									.join(" ")
@@ -448,6 +484,15 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 						.filter(({ config }) => config.enabled !== false)
 						.flatMap(({ config }) => [...possibleExposures(config)]),
 				);
+				// A connected server's demoted tools need codemode.
+				for (const connection of connections.values()) {
+					if (
+						connection.entry.config.enabled !== false &&
+						connection.state === "connected" &&
+						demotedTools(connection).length
+					)
+						exposures.add("codemode");
+				}
 				const found = new Set(
 					pi
 						.getAllTools()
@@ -579,12 +624,12 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				label: (name) => labels.get(name),
 				async discoveryReady(name, input, signal) {
 					const code = typeof input.code === "string" ? input.code : "";
-					const general =
-						name === TOOL_SEARCH || /\b(searchTools|describeNamespace|describeTool|ALL_TOOLS)\b/.test(code);
+					const general = name === TOOL_SEARCH || DISCOVERY_PATTERN.test(code);
+					const words = (code.match(/\w+(?:\s*\.\s*\w+)*/g) ?? []).map(comparable);
 					const relevant = [...connections.values()].filter(
 						({ entry }) =>
 							entry.config.enabled !== false &&
-							(general || code.includes(mcpNamespace(entry.name))) &&
+							(general || words.some((word) => word.includes(comparable(mcpNamespace(entry.name))))) &&
 							[...possibleExposures(entry.config)].some((exposure) => exposure !== "hidden"),
 					);
 					if (!relevant.length) return;

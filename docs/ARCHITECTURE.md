@@ -64,7 +64,7 @@ modes
 ui
 core
 extensions
-fold   compaction   resources   models   packages   mcp   codemode   goal
+fold   compaction   resources   models   packages   mcp   codemode   goal   problem-report
 agent   session   tools   hooks   config
 process   fs   branding   prompt-cache
 ```

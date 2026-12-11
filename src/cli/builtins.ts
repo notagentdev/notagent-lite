@@ -52,13 +52,20 @@ function mcpToolSelection(args: Args) {
 }
 
 export async function startupBuiltins(startup: StartupOptions, models: ModelRuntime): Promise<InlineExtension[]> {
-	const [{ createCodemodeExtension, createToolSearchExtension }, { createMcpExtension }, { createGoalExtension }, ui] =
-		await Promise.all([
-			import("../codemode/index.ts"),
-			import("../mcp/index.ts"),
-			import("../goal/index.ts"),
-			startup.mode === "interactive" ? import("../ui/index.ts") : undefined,
-		]);
+	const unattended = startup.mode !== "interactive";
+	const [
+		{ createCodemodeExtension, createToolSearchExtension },
+		{ createMcpExtension },
+		{ createGoalExtension },
+		ui,
+		problemReport,
+	] = await Promise.all([
+		import("../codemode/index.ts"),
+		import("../mcp/index.ts"),
+		import("../goal/index.ts"),
+		unattended ? undefined : import("../ui/index.ts"),
+		unattended ? import("../problem-report/index.ts") : undefined,
+	]);
 	const { args, agentDir, report } = startup;
 	return [
 		{ name: "codemode", factory: createCodemodeExtension(), replaceable: true, builtin: true },
@@ -90,5 +97,16 @@ export async function startupBuiltins(startup: StartupOptions, models: ModelRunt
 			replaceable: true,
 			builtin: true,
 		},
+		// Unattended runs get a way to report problems with the task or environment to the operator.
+		...(problemReport
+			? [
+					{
+						name: "problem-report",
+						factory: problemReport.createProblemReportExtension({ report }),
+						replaceable: true,
+						builtin: true,
+					},
+				]
+			: []),
 	];
 }

@@ -68,6 +68,9 @@ notagent-lite --provider cline-pass --model cline-pass/deepseek-v4.1-flash-1017
 - **Compaction** when the context window fills up, as in pi.
 - **Session goals.** `/goal <objective>` starts work that continues across turns until the goal is done,
   stalls or reaches a budget. See [goals](docs/spec/goal.md).
+- **Problem reports in unattended runs.** In print, JSON and RPC mode the agent can report a problem with
+  its task or environment (a missing file, a rejected credential, a tool that fails silently) with
+  `report_problem`. Reports go to stderr and into the session file; the run continues.
 - **Hooks.** Shell commands in `~/.notagent-lite/agent/hooks.json` (and `.notagent-lite/hooks.json` in
   trusted projects) run at lifecycle events. `PreToolUse` and `UserPromptSubmit` can refuse. See
   [hooks](docs/spec/hooks.md).

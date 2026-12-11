@@ -31,12 +31,24 @@ export interface BuildSystemPromptOptions {
 	appendSystemPrompt?: string;
 	/** Additional XML-wrapped prompt sections keyed by tag name. */
 	sections?: Record<string, string>;
+	/**
+	 * Model the prompt is sent to, rendered as the `model` section. Sessions set it from the selected
+	 * model, so it follows model switches.
+	 */
+	model?: SystemPromptModel;
 	/** Working directory. */
 	cwd: string;
 	/** Pre-loaded context files. */
 	contextFiles?: ContextFile[];
 	/** Pre-loaded skills. */
 	skills?: Skill[];
+}
+
+/** Identity of the model a system prompt is sent to. */
+export interface SystemPromptModel {
+	id: string;
+	name: string;
+	provider: string;
 }
 
 export type NormalizedBuildSystemPromptOptions = BuildSystemPromptOptions & {

@@ -1,9 +1,9 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
-import { createCodemodeDescription } from "../../src/codemode/tool.ts";
+import { createCodemodeSection, describeScripts } from "../../src/codemode/tool.ts";
 import { Bm25Ranker, createToolSearchDocument, tokenize } from "../../src/codemode/tool-search/tool.ts";
-import type { ToolNamespace } from "../../src/extensions/index.ts";
+import type { ToolExposure, ToolInfo, ToolNamespace } from "../../src/extensions/index.ts";
 
 function tool(name: string, description: string, properties: Record<string, unknown> = {}): AgentTool {
 	return {
@@ -248,63 +248,75 @@ describe("schema references in the search text", () => {
 	});
 });
 
-describe("codemode description catalog", () => {
-	const plain = tool("read_notes", "Read notes.");
-	const github = ["a", "b", "c"].map((suffix) => tool(`mcp__github__${suffix}`, `GitHub ${suffix}.`));
-	const docs = [tool("mcp__docs__search", "Search docs."), tool("mcp__docs__long", "Long ".repeat(200))];
-	const all = [plain, ...github, ...docs];
-	const namespaces = new Map<string, ToolNamespace>([
-		...github.map((entry) => [entry.name, { name: "mcp__github", description: "GitHub server" }] as const),
-		...docs.map((entry) => [entry.name, { name: "mcp__docs" }] as const),
-	]);
+describe("codemode section", () => {
+	const sourceInfo = { path: "/test", source: "test", scope: "temporary", origin: "top-level" } as const;
+	const info = (entry: AgentTool, exposure: ToolExposure, namespace?: ToolNamespace): ToolInfo => ({
+		name: entry.name,
+		description: entry.description,
+		parameters: entry.parameters,
+		exposure,
+		namespace,
+		sourceInfo,
+	});
+	const github: ToolNamespace = {
+		name: "mcp__github",
+		description: "GitHub server",
+		instructions: "Long usage guide.",
+	};
+	const docs: ToolNamespace = { name: "mcp__docs" };
+	const plain = info(tool("read_notes", "Read notes."), "codemode");
+	const all = [
+		plain,
+		...["a", "b", "c"].map((suffix) => info(tool(`mcp__github__${suffix}`, `GitHub ${suffix}.`), "codemode", github)),
+		info(tool("mcp__docs__search", "Search docs."), "codemode", docs),
+		info(tool("mcp__docs__long", "Long ".repeat(200)), "codemode", docs),
+		info(tool("bash", "Run a command."), "direct"),
+	];
+	const active = new Set(["bash", "codemode"]);
 
-	it("lists everything without a budget", () => {
-		const description = createCodemodeDescription(all, { namespaces });
-		expect(description).toContain("Nested tools:");
-		expect(description).toContain("## mcp__github\nGitHub server");
-		expect(description).toContain("## mcp__docs\n\n### `mcp__docs");
-		// The search guidance is always there, so tools that appear later do not change it.
-		expect(description).toContain("find unlisted tools, such as MCP tools");
-		// #10555: the lookup helpers are async; without `await` scripts serialize the promise as {}.
-		expect(description).toContain("`await searchTools(query, { limit?, namespace? })`");
-		expect(description).toContain("`await describeTool(name)`");
-		expect(description).toContain("`await describeNamespace(name)`");
+	it("names tools and lists namespaces with a zero budget", () => {
+		const section = createCodemodeSection(all, active, "on", 0);
+		expect(section).toContain("Tools scripts can call: read_notes");
+		expect(section).toContain('a namespace is not a tool, api("<namespace>") shows its tools');
+		expect(section).toContain("- mcp__docs\n");
+		expect(section).toContain("- mcp__github: GitHub server");
+		// Direct tools are declared to the model, so mode `on` does not list them.
+		expect(section).not.toContain("bash");
+		// Namespace instructions stay out; scripts read them through api().
+		expect(section).not.toContain("Long usage guide.");
+		expect(section).not.toContain("### `");
 	});
 
-	it("fills the budget round-robin, cheapest first, and says what is missing", () => {
-		// Each small section costs about 42 tokens: one tool per group, then one more.
-		const description = createCodemodeDescription(all, { namespaces, inlineBudget: 170 });
-		expect(description).toContain("### `read_notes`");
-		expect(description).toContain("## mcp__docs (some tools not listed)");
-		expect(description).toContain("### `mcp__docs__search`");
-		expect(description).not.toContain("### `mcp__docs__long`");
-		expect(description).toContain("## mcp__github (some tools not listed)");
-		expect(description).toContain("find unlisted tools, such as MCP tools");
-		// Deterministic: the same input gives the same description.
-		expect(createCodemodeDescription(all, { namespaces, inlineBudget: 170 })).toBe(description);
+	it("fills the budget round-robin, cheapest first, deterministically", () => {
+		const section = createCodemodeSection(all, active, "on", 170);
+		expect(section).toContain("### `read_notes`");
+		expect(section).toContain("### `mcp__docs__search`");
+		expect(section).not.toContain("### `mcp__docs__long`");
+		expect(createCodemodeSection(all, active, "on", 170)).toBe(section);
 	});
 
-	it("leaves deferred tools and their namespaces out entirely", () => {
-		const deferred = new Set(github.map((entry) => entry.name));
-		const description = createCodemodeDescription(all, { namespaces, deferred });
-		expect(description).not.toContain("mcp__github");
-		// Deferred tools, such as those of a server that connects later, do not change the description.
-		expect(description).toBe(createCodemodeDescription([plain, ...docs], { namespaces }));
+	it("lists namespaces of deferred tools but not the tools", () => {
+		const deferred = all.map((entry) =>
+			entry.namespace === github ? { ...entry, exposure: "deferred" as const } : entry,
+		);
+		const section = createCodemodeSection(deferred, active, "on", 10_000);
+		expect(section).toContain("- mcp__github: GitHub server");
+		expect(section).not.toContain("mcp__github__a");
 	});
 
-	it("leaves namespace instructions out", () => {
-		const description = createCodemodeDescription(github, {
-			namespaces: new Map(
-				github.map((entry) => [entry.name, { name: "mcp__github", instructions: "Long usage guide." }] as const),
-			),
-		});
-		expect(description).toContain("## mcp__github\n\n### `mcp__github__a`");
-		expect(description).not.toContain("Long usage guide.");
+	it("declares active direct tools in mode only, whatever the budget", () => {
+		const section = createCodemodeSection(all, active, "only", 0);
+		expect(section).toContain("### `bash`");
+		expect(createCodemodeSection(all, new Set(["codemode"]), "only", 0)).not.toContain("bash");
 	});
 
-	it("lists only namespaces with a zero budget", () => {
-		const description = createCodemodeDescription(all, { namespaces, inlineBudget: 0 });
-		expect(description).toContain("## mcp__docs (tools not listed)");
-		expect(description).not.toContain("codemode tool declaration:");
+	it("is undefined without tools scripts can call", () => {
+		expect(createCodemodeSection(all.slice(-1), active, "on", 0)).toBeUndefined();
+	});
+
+	it("keeps the tool description the same in every session and points to api()", () => {
+		expect(describeScripts(false)).toContain("`return await api(...)`");
+		expect(describeScripts(true)).toContain("`models`: classifiers and image generation");
+		expect(describeScripts(false)).not.toContain("models");
 	});
 });

@@ -1,6 +1,6 @@
 import type { Readable, Writable } from "node:stream";
 import { inspect } from "node:util";
-import type { PromptDisposition, SessionRuntime } from "../../core/index.ts";
+import type { PromptDisposition, RuntimeEvent, SessionRuntime } from "../../core/index.ts";
 import { bindShutdownSignals, type SignalSource, WINDOWS_SHUTDOWN_GRACE_MS } from "../../process/index.ts";
 import { createOutputChannel, type OutputWriter } from "../output.ts";
 import { createCommandHandler } from "./commands.ts";
@@ -45,6 +45,12 @@ type Cancellation = Extract<RpcCommand, { type: "abort" | "abort_bash" | "abort_
 type Work = Exclude<RpcCommand, Cancellation>;
 
 /** Takes ownership of an uninitialized runtime. The process host owns the resulting exit status. */
+/** A diagnostic event as one line, as print mode reports it: `<source or path>: <message>`. */
+function diagnosticText({ diagnostic }: Extract<RuntimeEvent, { diagnostic: unknown }>): string {
+	const location = "source" in diagnostic ? diagnostic.source : "path" in diagnostic ? diagnostic.path : undefined;
+	return location ? `${location}: ${diagnostic.message}` : diagnostic.message;
+}
+
 export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOptions = {}): Promise<number> {
 	const stderr = options.stderr ?? process.stderr;
 	const report = options.reportError ?? ((error) => stderr.write(`RPC: ${errorMessage(error)}\n`));
@@ -390,7 +396,7 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 			const record = wireEvent(event);
 			if (record) send(record);
 			else if (event.type === "observer_error") report(event.error);
-			else if ("diagnostic" in event) report(event.diagnostic);
+			else if ("diagnostic" in event) report(diagnosticText(event));
 			else if (event.type === "session_recovered") {
 				report(
 					`Recovered session journal at line ${event.recovery.line} (${event.recovery.bytesRemoved} bytes removed).`,

@@ -161,3 +161,30 @@ it("summarizes the source branch from its conversation alone and resumes from th
 	expect(getCurrentTools(request).map(({ name }) => name)).toEqual(["read"]);
 	expect(request.filter(({ role }) => role === "system")).toHaveLength(1);
 });
+
+it("names the selected model in the system prompt and patches only that section after a model switch", async () => {
+	const { runtime, payloads, models } = await fixture(
+		[fauxAssistantMessage("first reply"), fauxAssistantMessage("second reply")],
+		{ payload: true, folding: false, models: [{ id: "first", name: "First Model" }, { id: "second" }] },
+	);
+	await runtime.prompt("first");
+	const head = required(payloads[0]?.[0]);
+	expect(head).toMatchObject({
+		role: "system",
+		sections: {
+			model: "<model>\nYou are powered by the model First Model (id: first, provider: runtime-test).\n</model>",
+		},
+	});
+	await runtime.setModel(required(models.getModel("runtime-test", "second")));
+	await runtime.prompt("second");
+	const switched = required(payloads[1]);
+	// The head stays byte-identical; a patch with only the model section follows the earlier turn.
+	expect(switched[0]).toEqual(head);
+	const patches = switched.filter(({ role }, index) => role === "system" && index > 0);
+	expect(patches).toHaveLength(1);
+	expect(patches[0]).toMatchObject({
+		sections: { model: "<model>\nYou are powered by the model second (provider: runtime-test).\n</model>" },
+	});
+	expect(Object.keys((patches[0] as { sections: object }).sections)).toEqual(["model"]);
+	expect(getCurrentSystemMessage(switched)?.sections?.model).toContain("model second (provider: runtime-test)");
+});

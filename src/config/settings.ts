@@ -179,7 +179,7 @@ function parseTimeout(value: unknown, name: string): number | undefined {
 export class SettingsManager implements SettingsManagerContract {
 	static readonly codemodeDefaults: Readonly<Required<CodemodeSettings>> = Object.freeze({
 		mode: "on",
-		inlineBudget: 3000,
+		inlineBudget: 0,
 	});
 
 	private readonly backends: Record<SettingsScope, Backend>;
