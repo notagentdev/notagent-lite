@@ -42,10 +42,12 @@ import { xiaomiTokenPlanCnProvider } from "@earendil-works/pi-ai/providers/xiaom
 import { xiaomiTokenPlanSgpProvider } from "@earendil-works/pi-ai/providers/xiaomi-token-plan-sgp";
 import { zaiProvider } from "@earendil-works/pi-ai/providers/zai";
 import { zaiCodingCnProvider } from "@earendil-works/pi-ai/providers/zai-coding-cn";
+import { withCatalogChanges } from "./catalog.ts";
 import { CLINE_API_KEY, clinePassProvider } from "./cline-pass.ts";
+import { customOpenAIProvider, lmStudioProvider, ollamaProvider } from "./openai-compatible.ts";
 
 // Keep factories lazy, including those pi-ai calls eagerly in builtinProviders().
-export const builtinProviderFactories: Readonly<Record<string, () => Provider>> = {
+const catalogFactories: Readonly<Record<string, () => Provider>> = {
 	"amazon-bedrock": amazonBedrockProvider,
 	"ant-ling": antLingProvider,
 	anthropic: anthropicProvider,
@@ -55,6 +57,7 @@ export const builtinProviderFactories: Readonly<Record<string, () => Provider>> 
 	"cline-pass": clinePassProvider,
 	"cloudflare-ai-gateway": cloudflareAIGatewayProvider,
 	"cloudflare-workers-ai": cloudflareWorkersAIProvider,
+	custom: customOpenAIProvider,
 	deepseek: deepseekProvider,
 	fireworks: fireworksProvider,
 	"github-copilot": githubCopilotProvider,
@@ -63,6 +66,7 @@ export const builtinProviderFactories: Readonly<Record<string, () => Provider>> 
 	groq: groqProvider,
 	huggingface: huggingfaceProvider,
 	"kimi-coding": kimiCodingProvider,
+	lmstudio: lmStudioProvider,
 	meta: metaProvider,
 	minimax: minimaxProvider,
 	"minimax-cn": minimaxCnProvider,
@@ -70,6 +74,7 @@ export const builtinProviderFactories: Readonly<Record<string, () => Provider>> 
 	moonshotai: moonshotaiProvider,
 	"moonshotai-cn": moonshotaiCnProvider,
 	nvidia: nvidiaProvider,
+	ollama: ollamaProvider,
 	openai: openaiProvider,
 	"openai-codex": openaiCodexProvider,
 	opencode: opencodeProvider,
@@ -91,6 +96,10 @@ export const builtinProviderFactories: Readonly<Record<string, () => Provider>> 
 	zai: zaiProvider,
 	"zai-coding-cn": zaiCodingCnProvider,
 };
+
+export const builtinProviderFactories: Readonly<Record<string, () => Provider>> = Object.fromEntries(
+	Object.entries(catalogFactories).map(([id, factory]) => [id, () => withCatalogChanges(factory())]),
+);
 
 // Providers own auth checks. These names preselect providers worth checking at startup without
 // building the entire catalog. Explicit checks still query the live auth context.

@@ -34,6 +34,8 @@ export {
 } from "./output/index.ts";
 export * from "./powershell.ts";
 export * from "./read.ts";
+export { ChangeRecorder } from "./shell/change-recorder.ts";
+export { type FileChange, type FileChanges, fileChangesOf } from "./shell/file-changes.ts";
 export * from "./shell/index.ts";
 export {
 	type ShellDefinition,

@@ -5,6 +5,7 @@ import type { ExtensionToolContext, ToolDefinition } from "../extensions/index.t
 
 import type { MutationCoordinator } from "./fs/mutation.ts";
 import type { SearchBackend } from "./fs/ripgrep.ts";
+import type { FileChanges } from "./shell/file-changes.ts";
 
 export type BashToolInput = {
 	/** Shell command to execute */
@@ -48,6 +49,8 @@ export interface BashToolDetails {
 	fullOutputPath?: string;
 	/** Why the full output could not be saved to a temp file, when it could not. */
 	fullOutputError?: string;
+	/** Files that changed while the command ran, for display. The model does not see them. */
+	fileChanges?: FileChanges;
 }
 
 /**
@@ -94,6 +97,8 @@ export interface BashToolOptions {
 	shellPreview?: boolean;
 	/** Offer the `quiet` parameter (the quietShell experiment). */
 	quietShell?: boolean;
+	/** Tell the model to make small file changes in the shell (the shellEdits setting). */
+	shellEdits?: boolean;
 	/** Resolved agent directory whose bin child is prepended to PATH. */
 	agentDir?: string;
 	/** Custom operations for command execution. Default: local shell */
@@ -370,7 +375,7 @@ export type PowerShellToolInput = BashToolInput;
 export interface PowerShellToolOptions
 	extends Pick<
 		BashToolOptions,
-		"operations" | "exposeSessionEnvironment" | "spawnHook" | "agentDir" | "shellPreview" | "quietShell"
+		"operations" | "exposeSessionEnvironment" | "spawnHook" | "agentDir" | "shellPreview" | "quietShell" | "shellEdits"
 	> {}
 
 export interface TruncationResult {

@@ -1,12 +1,15 @@
+import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { type ShellRunner, spawnOwned } from "../../src/process/index.ts";
 import {
 	createBashToolDefinition,
 	createCodingToolDefinitions,
 	createTaskToolDefinitions,
+	type FileChanges,
 	ShellTaskManager,
 	taskNotification,
 } from "../../src/tools/index.ts";
@@ -37,6 +40,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+	vi.unstubAllEnvs();
 	await manager.close();
 	await Promise.all([...logs].map((log) => rm(log, { force: true })));
 	logs.clear();
@@ -241,4 +245,78 @@ it("validates a background description and keeps standalone and one-shot deadlin
 	await expect(oneShot.execute("tool", { command: gated, run_in_background: true })).rejects.toThrow(
 		"Background execution is not available here.",
 	);
+});
+
+function trackedTool(changes: FileChanges | undefined) {
+	const tracker = { finish: vi.fn(async () => changes), cancel: vi.fn() };
+	const trackChanges = vi.fn(async () => tracker);
+	const definition = createBashToolDefinition(directory, { backend: shell, session: { tasks: manager, trackChanges } });
+	return { definition, tracker, trackChanges };
+}
+
+it("adds the changed files to the details of a finished command and never to what the model sees", async () => {
+	const changes: FileChanges = { files: [{ path: "/work/a.ts", status: "modified", added: 1, removed: 0 }] };
+	const { definition, trackChanges } = trackedTool(changes);
+	const done = await definition.execute("shell", { command: "console.log('ok')" });
+	expect(trackChanges).toHaveBeenCalledWith("console.log('ok')", directory, undefined);
+	expect(done.details).toEqual({ fileChanges: changes });
+	expect(JSON.stringify([done.content, done.structuredContent])).not.toContain("a.ts");
+	const failed = await definition.execute("shell", { command: "process.exit(3)" });
+	expect(failed).toMatchObject({ isError: true, details: { fileChanges: changes } });
+	await expect(
+		definition.execute("shell", { command: "setInterval(() => {}, 1000)" }, AbortSignal.timeout(200)),
+	).rejects.toMatchObject({ result: { details: { aborted: true, fileChanges: changes } } });
+	const unchanged = trackedTool(undefined);
+	expect((await unchanged.definition.execute("shell", { command: "0" })).details).toBeUndefined();
+});
+
+it("does not track a background command and drops the tracking of a detached one", async () => {
+	const { definition, tracker, trackChanges } = trackedTool({ files: [] });
+	const started = await definition.execute("shell", { command: gated, description: "Gate", run_in_background: true });
+	logs.add(required(started.details?.fullOutputPath));
+	expect(trackChanges).not.toHaveBeenCalled();
+	const running = definition.execute("shell", { command: gated });
+	await vi.waitFor(() => expect(manager.detachForeground()).toBe(true));
+	const detached = await running;
+	logs.add(required(detached.details?.fullOutputPath));
+	expect(detached.details?.fileChanges).toBeUndefined();
+	expect(tracker.finish).not.toHaveBeenCalled();
+	expect(tracker.cancel).toHaveBeenCalled();
+});
+
+it("records the files a command changes in a user interface session unless the setting is off", async () => {
+	const { runtime, faux, cwd, settings } = await fixture([], { mode: "rpc" });
+	execFileSync("git", ["init", "-q"], { cwd });
+	// The recorder removes its private directory when the process exits, which a test worker never reaches.
+	for (const name of ["TMPDIR", "TMP", "TEMP"]) vi.stubEnv(name, directory);
+	const run = async (id: string) => {
+		faux.setResponses([
+			fauxAssistantMessage(
+				fauxToolCall("bash", { command: `require("node:fs").appendFileSync("made.txt", "${id}\\n")` }, { id }),
+			),
+			fauxAssistantMessage("done"),
+		]);
+		await runtime.prompt("go");
+		const entry = runtime.sessionManager
+			.getEntries()
+			.find(
+				(entry) => entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolCallId === id,
+			);
+		return entry?.type === "message" && entry.message.role === "toolResult" ? entry.message.details : undefined;
+	};
+	expect(await run("one")).toMatchObject({ fileChanges: { files: [{ status: "created", diff: "+1 one" }] } });
+	settings.setShellFileChanges(false);
+	expect(await run("two")).toBeUndefined();
+});
+
+it("puts the shell edit rule into the system prompt after the setting changes and the session reloads", async () => {
+	const { runtime, settings } = await fixture([], { mode: "rpc" });
+	const rule = "Make small, mechanical file changes with a short shell command";
+	expect(runtime.systemPrompt).not.toContain(rule);
+	settings.setShellEdits(true);
+	await runtime.reload();
+	expect(runtime.systemPrompt).toContain(rule);
+	settings.setShellEdits(false);
+	await runtime.reload();
+	expect(runtime.systemPrompt).not.toContain(rule);
 });

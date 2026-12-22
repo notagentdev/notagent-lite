@@ -359,6 +359,8 @@ export class PromptInput {
 			generation.runSystemOptions = result.systemPromptOptions;
 			additional.push(...result.messages.map(customMessage));
 		}
+		if (trigger) generation.lastRunSystemOptions = generation.runSystemOptions;
+		else generation.runSystemOptions = generation.lastRunSystemOptions;
 		disposition?.("started");
 		return [...(input ? [input] : []), ...generation.nextTurn, ...additional];
 	}

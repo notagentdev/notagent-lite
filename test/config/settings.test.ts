@@ -252,6 +252,28 @@ it("defaults automatic session naming on and validates and persists the boolean"
 	expect(invalid.drainErrors()[0]?.error.message).toContain("autoSessionName");
 });
 
+it("defaults the file changes of shell commands on and validates and persists the boolean", async () => {
+	const settings = await SettingsManager.create(cwd, agent);
+	expect(settings.getShellFileChanges()).toBe(true);
+	settings.setShellFileChanges(false);
+	await settings.flush();
+	expect((await SettingsManager.create(cwd, agent)).getShellFileChanges()).toBe(false);
+	await writeFile(global, '{"shellFileChanges":"false"}');
+	const invalid = await SettingsManager.create(cwd, agent);
+	expect(invalid.drainErrors()[0]?.error.message).toContain("shellFileChanges");
+});
+
+it("defaults shell edits off and validates and persists the boolean", async () => {
+	const settings = await SettingsManager.create(cwd, agent);
+	expect(settings.getShellEdits()).toBe(false);
+	settings.setShellEdits(true);
+	await settings.flush();
+	expect((await SettingsManager.create(cwd, agent)).getShellEdits()).toBe(true);
+	await writeFile(global, '{"shellEdits":"true"}');
+	const invalid = await SettingsManager.create(cwd, agent);
+	expect(invalid.drainErrors()[0]?.error.message).toContain("shellEdits");
+});
+
 it("honors a trusted project override for automatic session naming", async () => {
 	await writeFile(project, '{"autoSessionName":false}');
 	expect((await SettingsManager.create(cwd, agent)).getAutoSessionName()).toBe(true);

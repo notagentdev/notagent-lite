@@ -2,7 +2,7 @@ import { fauxAssistantMessage, getCurrentSystemMessage, getCurrentTools } from "
 import { Type } from "typebox";
 import { expect, it } from "vitest";
 import { defineTool } from "../../src/extensions/index.ts";
-import { fixture, required, text } from "./fixture.ts";
+import { deferred, fixture, required, text } from "./fixture.ts";
 
 const lookup = defineTool({
 	name: "lookup_fixture",
@@ -187,4 +187,76 @@ it("names the selected model in the system prompt and patches only that section 
 	});
 	expect(Object.keys((patches[0] as { sections: object }).sections)).toEqual(["model"]);
 	expect(getCurrentSystemMessage(switched)?.sections?.model).toContain("model second (provider: runtime-test)");
+});
+
+it("keeps the sections of the run that queued a follow-up when the follow-up drains in its own run", async () => {
+	const streaming = deferred();
+	const answer = deferred();
+	const entered = deferred();
+	const release = deferred();
+	const { runtime, payloads } = await fixture(
+		[
+			async () => {
+				streaming.resolve();
+				await answer.promise;
+				return fauxAssistantMessage("first answer");
+			},
+			fauxAssistantMessage("follow-up answer"),
+		],
+		{
+			payload: true,
+			folding: false,
+			extensions: [
+				(pi) => {
+					pi.on("before_agent_start", (event) => {
+						event.systemPromptOptions.sections.fixture = "from before_agent_start";
+					});
+					pi.on("input", async ({ text }) => {
+						if (text !== "later") return;
+						entered.resolve();
+						await release.promise;
+					});
+				},
+			],
+		},
+	);
+	const run = runtime.prompt("initial");
+	await streaming.promise;
+	const followUp = runtime.followUp("later");
+	await entered.promise;
+	answer.resolve();
+	await run;
+	release.resolve();
+	await followUp;
+	await runtime.waitForIdle();
+	const drained = required(payloads[1]);
+	expect(drained.filter(({ role }) => role === "system")).toHaveLength(1);
+	expect(getCurrentSystemMessage(drained)?.sections?.fixture).toContain("from before_agent_start");
+});
+
+it("gives before_agent_start and getSystemPromptOptions the selected model", async () => {
+	const seen: { model?: string; prompt: string }[] = [];
+	let options: string | undefined;
+	const { runtime } = await fixture([fauxAssistantMessage("reply")], {
+		models: [{ id: "first", name: "First Model" }],
+		extensions: [
+			(pi) => {
+				pi.on("before_agent_start", (event) => {
+					seen.push({ model: event.systemPromptOptions.model?.id, prompt: event.systemPrompt });
+				});
+				pi.registerCommand("options", {
+					description: "Read the prompt options",
+					handler: async (...[, ctx]) => {
+						options = ctx.getSystemPromptOptions().model?.name;
+					},
+				});
+			},
+		],
+	});
+	await runtime.prompt("go");
+	await runtime.prompt("/options");
+	expect(seen).toEqual([
+		{ model: "first", prompt: expect.stringContaining("<model>\nYou are powered by the model First Model") },
+	]);
+	expect(options).toBe("First Model");
 });

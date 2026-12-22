@@ -7,6 +7,7 @@ import { highlightCode } from "../../theme/highlight.ts";
 import type { RenderContext } from "../context.ts";
 import type { EntryState } from "../entry-state.ts";
 import type { ToolItem } from "../items.ts";
+import { fileChangeRows } from "./file-changes.ts";
 import { expandHint, resultText, stringArg, wrapRows } from "./parts.ts";
 import { toolBlock } from "./tool-shell.ts";
 
@@ -45,6 +46,10 @@ function formatCost(value: number): string {
 	return `$${value >= 0.01 ? value.toFixed(2) : value.toPrecision(2)}`;
 }
 
+function indented(rows: readonly string[]): string[] {
+	return rows.map((row) => `  ${row}`);
+}
+
 function callRows(call: CodemodeNestedCall, ctx: RenderContext, width: number): string[] {
 	const { theme } = ctx;
 	const [color, icon] = status[call.status];
@@ -60,6 +65,7 @@ function callRows(call: CodemodeNestedCall, ctx: RenderContext, width: number): 
 		.filter(Boolean)
 		.join(" ");
 	const rows = wrapRows(row, width);
+	appendRows(rows, indented(fileChangeRows(call, ctx, Math.max(1, width - 2))));
 	if (ctx.expanded && call.error) rows.push(...wrapRows(theme.fg("error", call.error), width));
 	return rows;
 }

@@ -62,6 +62,9 @@ import type {
 type ExtensionProvider = { native?: Provider; config?: ProviderConfigInput };
 type Composition = ReturnType<typeof composeProvider>;
 
+/** How long a login waits for the provider's model catalog when the runtime sets no refresh timeout. */
+const LOGIN_REFRESH_TIMEOUT_MS = 15_000;
+
 const apiKeySubscriptionProviders = new Set(["kimi-coding", "cline-pass", "zai", "zai-coding-cn"]);
 
 export interface ModelRuntimeOptions extends CreateModelRuntimeOptions {
@@ -531,6 +534,13 @@ export class ModelRuntime implements Runtime {
 		const credential = await this.#models.login(id, type, callbacks, options);
 		this.#stored.set(id, credential.type);
 		this.#setOAuth(id, credential.type === "oauth" ? credential : undefined);
+		// A provider whose server lists its models (Ollama, LM Studio, a custom server) shows them right after login.
+		if (this.#options.allowModelNetwork)
+			await this.#refresh({
+				providers: [id],
+				allowNetwork: true,
+				signal: AbortSignal.timeout(this.#options.modelRefreshTimeoutMs ?? LOGIN_REFRESH_TIMEOUT_MS),
+			});
 		await this.getAllAvailable(id);
 		return credential;
 	}

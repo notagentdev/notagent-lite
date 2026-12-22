@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+import { CACHEABLE_TEXT_LENGTH } from "../../src/prompt-cache/index.ts";
 import {
 	buildSystemPrompt,
 	buildSystemPromptSections,
@@ -172,4 +173,24 @@ test("Compact prompts preserve custom instructions, extension rules and exact ov
 		buildSystemPrompt({ ...options, customPrompt: "Custom" }),
 	);
 	expect(buildSystemPrompt({ ...diet, forceSystemPrompt: "\nExact.\n" })).toBe("\nExact.\n");
+});
+
+test("A model switch never switches compact prompts to the other wording", () => {
+	const fixed = (sections: Record<string, string>) =>
+		Object.entries(sections).reduce(
+			(n, [name, content]) => (name === "rules" || name === "preamble" ? n : n + content.length),
+			0,
+		);
+	const short = { id: "a", name: "a", provider: "p" };
+	const long = { id: "a-very-long-model-identifier", name: "A Very Long Model Name", provider: "a-long-provider" };
+	const base = { cwd: "/repo", compactPrompt: true, sections: { notes: "" }, model: short };
+	// With the short model's section the fixed sections stay one character below the caching threshold, so a
+	// longer model section would cross it if it counted.
+	const gap = CACHEABLE_TEXT_LENGTH - 1 - fixed(buildSystemPromptSections(base));
+	const options = { ...base, sections: { notes: "x".repeat(gap) } };
+	const before = buildSystemPromptSections(options);
+	const after = buildSystemPromptSections({ ...options, model: long });
+	expect(after.preamble).toBe(before.preamble);
+	expect(after.rules).toBe(before.rules);
+	expect(diffSystemPromptSections(before, after)).toEqual({ model: after.model });
 });

@@ -310,6 +310,21 @@ export function createCommands(host: CommandHost) {
 							value: manager.getAnthropicExtraUsageWarning(),
 						},
 						{
+							kind: "boolean",
+							id: "shell-file-changes",
+							label: "File changes of shell commands",
+							description: "List the files that changed in the Git repository while a command ran",
+							value: manager.getShellFileChanges(),
+						},
+						{
+							kind: "boolean",
+							id: "shell-edits",
+							label: "Prefer shell edits",
+							description:
+								"Tell the model to make small file changes with sed or a script; applies after /new or /reload",
+							value: manager.getShellEdits(),
+						},
+						{
 							kind: "enum",
 							id: "steering",
 							label: "Steering mode",
@@ -345,6 +360,12 @@ export function createCommands(host: CommandHost) {
 							case "autoSessionName":
 								manager.setAutoSessionName(value === true);
 								if (value !== true) runtime.cancelSessionTitle();
+								break;
+							case "shell-file-changes":
+								manager.setShellFileChanges(value === true);
+								break;
+							case "shell-edits":
+								manager.setShellEdits(value === true);
 								break;
 							case "prompt-history":
 								manager.setHistoryPersistence(value === true ? "save-all" : "none");

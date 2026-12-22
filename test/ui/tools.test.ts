@@ -21,6 +21,76 @@ const TEST_OUTPUT = Array.from(Array(37).keys(), (index) => `line ${index + 1}`)
 	.join("\n");
 
 describe("bash tool", () => {
+	it("shows the files that changed with their diffs under the output", () => {
+		const long = Array.from({ length: 12 }, (...[, index]) => `+${String(index + 1).padStart(2)} x`).join("\n");
+		const fileChanges = {
+			files: [
+				{ path: "/work/src/a.ts", status: "modified", added: 1, removed: 1, diff: "-1 old\n+1 new" },
+				{ path: "/home/dev/other.bin", status: "created" },
+				{ path: "/work/b.txt", status: "created", added: 12, removed: 0, diff: long },
+			],
+			moreFiles: 1,
+			shared: true,
+		};
+		const item = tool(
+			"bash",
+			{ command: "x" },
+			{ status: "success", result: textResult("ok", false, { fileChanges }) },
+		);
+		const collapsed = renderAlone(item, 90);
+		const rows = frame(collapsed).map((row) => row.trimEnd());
+		expect(rows.slice(1, 9)).toEqual([
+			"● Bash ($ x)",
+			"  ok",
+			"  Updated src/a.ts +1 -1",
+			"  -1 old",
+			"  +1 new",
+			"  Created ~/other.bin (binary)",
+			"  Created b.txt +12",
+			"  + 1 x",
+		]);
+		expect(rows.slice(-3)).toEqual([
+			"  ... (2 more lines, ctrl+o to expand)",
+			"  ... and 1 more file",
+			"  (another command ran at the same time, so some changes may be its own)",
+		]);
+		expect(collapsed[3]).toContain(theme.fg("toolDiffAdded", "+1"));
+		expect(frame(renderAlone(item, 90, { expanded: true })).join("\n")).toContain("+12 x");
+	});
+
+	it("lists only the files after a git step until it is expanded", () => {
+		const fileChanges = {
+			files: [{ path: "/work/a.ts", status: "modified", added: 1, removed: 1, diff: "-1 old\n+1 new" }],
+			gitStep: true,
+		};
+		const item = tool(
+			"bash",
+			{ command: "x" },
+			{ status: "success", result: textResult("ok", false, { fileChanges }) },
+		);
+		expect(frame(renderAlone(item, 90)).slice(3)).toEqual([
+			"  Updated a.ts +1 -1",
+			"  (a git step in this command can move the working tree, so these may not be edits)",
+			"  (diffs hidden, ctrl+o to expand)",
+		]);
+		expect(frame(renderAlone(item, 90, { expanded: true })).join("\n")).toContain("+1 new");
+	});
+
+	it("cuts a script in the command after two lines until it is expanded", () => {
+		const item = tool("bash", { command: "python3 - <<'E'\nimport re\nprint(1)\nE" }, { status: "success" });
+		expect(frame(renderAlone(item, 60))).toEqual(["", "● Bash ($ python3 - <<'E')", "  import re…"]);
+		expect(frame(renderAlone(item, 60, { expanded: true })).join("\n")).toContain("print(1)");
+	});
+
+	it("ignores malformed file changes in restored details", () => {
+		const item = tool(
+			"bash",
+			{ command: "x" },
+			{ status: "success", result: textResult("ok", false, { fileChanges: { files: [{ path: 1 }] } }) },
+		);
+		expect(frame(renderAlone(item, 60))).toEqual(["", "● Bash ($ x)", "  ok"]);
+	});
+
 	it("shows a queued call with a static dim dot", () => {
 		const rows = renderAlone(tool("bash", { command: "npm test" }), 60);
 		expect(frame(rows)).toEqual(["", "● Bash ($ npm test)"]);

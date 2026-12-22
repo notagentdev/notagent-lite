@@ -44,11 +44,24 @@ Sign in with `/login` in the interactive mode or with `notagent-lite auth`. API 
 environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and the other variables pi-ai reads) also work.
 Credentials are stored in `~/.notagent-lite/agent/auth.json`.
 
+The models come from pi-ai's catalog with three changes: Claude Opus 5.6 and Claude Sonnet 5.6 are added to
+Anthropic, Amazon Bedrock and the gateways that list them, GPT-6.3 Astra is added to OpenAI and the Codex plan, and
+GPT models before GPT-6 are left out. After a sign-in to Anthropic or Amazon Bedrock, the default model is Claude Opus
+5.6 unless you saved another one. Anthropic requires 30-day data retention for Opus 5.6.
+
 The built-in ClinePass provider uses `CLINE_API_KEY` or a Cline API key entered through `/login`:
 
 ```sh
 notagent-lite --provider cline-pass --model cline-pass/deepseek-v4.1-flash-1017
 ```
+
+Local models run through Ollama (`ollama`, `http://127.0.0.1:11434/v1`) or LM Studio (`lmstudio`,
+`http://127.0.0.1:1234/v1`); any other OpenAI-compatible server is the `custom` provider. Activate one with
+`/login` (the key is optional on this machine; `custom` asks for the address first) or with `OLLAMA_API_KEY`,
+`LMSTUDIO_API_KEY`, or `CUSTOM_BASE_URL` and `CUSTOM_API_KEY`. The model list comes from the running server:
+Ollama offers its loaded models (all pulled ones when none is loaded), LM Studio its loaded models, each with the
+context window the server reports. The lists are read at startup (up to 15 seconds; `--offline` skips it) and
+right after `/login`. A `baseUrl` in `models.json` moves Ollama or LM Studio to another address.
 
 ## Features
 
@@ -85,6 +98,13 @@ notagent-lite --provider cline-pass --model cline-pass/deepseek-v4.1-flash-1017
   `/resume`, `/tree` and `/fork` navigate it.
 - **Run modes.** Interactive, print (`-p`), JSON event stream (`--mode json`) and JSON Lines RPC
   (`--mode rpc`).
+- **File changes of shell commands.** In a Git repository, a shell command that changes files lists them
+  below its output (`Updated src/a.ts +2 -1`) with their diffs; after a git step that can move the working tree,
+  such as `git switch`, the diffs show with `ctrl+o`. They come from a snapshot of the
+  working tree before and after the command, not from the model, and the model does not see them. Turn it off
+  in `/settings` or with `"shellFileChanges": false`. "Prefer shell edits" in `/settings` (`"shellEdits": true`,
+  off by default) tells the model to make small, mechanical file changes in the shell. See
+  [file changes of shell commands](docs/spec/shell-file-changes.md).
 - **Experimental features.** `/experimental` switches eight opt-in measures that try to save tokens:
   `compactPrompt`, `unchangedReads`, `leanMutations`, `shellPreview`, `searchPreview`, `repeatBreaker`,
   `pruneOutputs` and `quietShell` (the model marks shell commands whose output it does not need, and a
@@ -150,7 +170,7 @@ src/             the agent (docs/ARCHITECTURE.md describes the modules and their
 packages/tui/    fork of @earendil-works/pi-tui 1.6.0, changes in PATCHES.md
 test/            vitest suites, one directory per module
 docs/spec/       specifications: chat look, context folding, hooks, goals, background tasks,
-                 experimental features
+                 file changes of shell commands, experimental features
 bench/token-diet/  the token benchmark behind the experimental features
 docs/audit/      the audit of pi that the design rules come from
 ```

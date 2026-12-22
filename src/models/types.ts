@@ -403,7 +403,7 @@ export interface CreateModelRuntimeOptions {
 	modelsPath?: string | null;
 	/** Injected catalog store. */
 	modelsStore?: ModelsStore;
-	/** Allow create() to refresh model catalogs over the network. Defaults to false. */
+	/** Allow create() and login() to refresh model catalogs over the network. Defaults to false. */
 	allowModelNetwork?: boolean;
 	/** Timeout for the create-time model refresh. */
 	modelRefreshTimeoutMs?: number;

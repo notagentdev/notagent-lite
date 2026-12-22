@@ -758,6 +758,22 @@ export class SettingsManager implements SettingsManagerContract {
 		this.update("global", { autoSessionName: enabled });
 	}
 
+	getShellFileChanges(): boolean {
+		return this.settings.shellFileChanges ?? true;
+	}
+
+	setShellFileChanges(enabled: boolean): void {
+		this.update("global", { shellFileChanges: enabled });
+	}
+
+	getShellEdits(): boolean {
+		return this.settings.shellEdits ?? false;
+	}
+
+	setShellEdits(enabled: boolean): void {
+		this.update("global", { shellEdits: enabled });
+	}
+
 	getContextFolding(): boolean {
 		return this.settings.contextFolding ?? true;
 	}

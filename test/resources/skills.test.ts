@@ -54,6 +54,14 @@ test("A skill's frontmatter with unquoted colons in a value loads with a warning
 			message: "frontmatter is not valid YAML; values containing ': ' were read as quoted strings",
 		},
 	]);
+	// Invoking the skill reads its body without parsing the frontmatter again.
+	expect(await expandSkillCommand("/skill:colon now", skills)).toContain("Keep: this body line\n</skill>\n\nnow");
+});
+
+test("The colon fallback quotes a value ending in a colon without taking the next line into it", async () => {
+	await file("skills/trailing/SKILL.md", "---\nname: trailing\nnote: see:\ndescription: Use for demos\n---\nBody");
+	const { skills } = await loadSkillsFromDir({ dir: path("skills"), source: "user" });
+	expect(skills).toMatchObject([{ name: "trailing", description: "Use for demos" }]);
 });
 
 test("A skill root stops descent and nested discovery respects ignore files and skips dependency directories", async () => {

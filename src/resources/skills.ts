@@ -113,7 +113,8 @@ function quoteColonValues(content: string): string | undefined {
 	if (end < 0) return undefined;
 	const head = text.slice(0, end);
 	const quoted = head.replace(
-		/^([A-Za-z0-9_-]+):[ \t]+([^\s'"[{|>&*!#].*?:\s.*?)[ \t]*$/gm,
+		// A colon counts when a blank or the line end follows it, as in YAML; never across a line break.
+		/^([A-Za-z0-9_-]+):[ \t]+([^\s'"[{|>&*!#][^\n]*?:(?:[ \t][^\n]*?)?)[ \t]*$/gm,
 		(_, key: string, value: string) => `${key}: ${JSON.stringify(value)}`,
 	);
 	return quoted === head ? undefined : quoted + text.slice(end);

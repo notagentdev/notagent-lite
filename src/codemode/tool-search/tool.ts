@@ -9,6 +9,7 @@
  */
 
 import { resolveSchemaRef } from "@earendil-works/pi-codemode/declarations";
+import { isMcpInputSchemaDeclarable } from "@earendil-works/pi-mcp";
 import { type Static, Type } from "typebox";
 import type { ExtensionAPI, ToolDefinition, ToolExposure, ToolInfo, ToolNamespace } from "../../extensions/index.ts";
 
@@ -298,7 +299,12 @@ function searchAndLoad(
 	limit: number,
 ): ToolSearchResultTool[] {
 	const active = new Set(tools.getActiveTools());
-	const candidates = tools.getAllTools().filter((tool) => isSearchable(tool.exposure) && !active.has(tool.name));
+	// A declaration with parameter names providers reject (`$vectorSearch`) would make every request fail.
+	const candidates = tools
+		.getAllTools()
+		.filter(
+			(tool) => isSearchable(tool.exposure) && !active.has(tool.name) && isMcpInputSchemaDeclarable(tool.parameters),
+		);
 	const descriptions = new Map(candidates.map(({ name, description }) => [name, description]));
 	const documents = candidates.map((tool) => createToolSearchDocument(tool, tool.namespace));
 	const matches = new Bm25Ranker().rank(query, documents, limit);

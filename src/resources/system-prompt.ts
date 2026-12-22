@@ -113,7 +113,8 @@ export function buildSystemPromptSections(input: SystemPromptOptions): SystemPro
 	// Tool declarations have their own breakpoint and keep their original wording.
 	if (options.compactPrompt && !options.customPrompt) {
 		const fixedLength = Object.entries(sections).reduce(
-			(n, [name, content]) => (name === "rules" || name === "preamble" ? n : n + content.length),
+			// The model section changes with a model switch, which must not switch the wording.
+			(n, [name, content]) => (name === "rules" || name === "preamble" || name === "model" ? n : n + content.length),
 			0,
 		);
 		if (fixedLength >= CACHEABLE_TEXT_LENGTH) {

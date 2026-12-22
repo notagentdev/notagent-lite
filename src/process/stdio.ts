@@ -46,12 +46,12 @@ interface TreeSweep {
  * Without it, a server that ignores EOF (or a wrapper such as `cmd /c x.bat` and what it started)
  * keeps running after the host is gone.
  */
-const liveLeaders = new Map<number, ProcessHost>();
+const liveLeaders = new Map<number, { host: ProcessHost; launch: object }>();
 let exitHookInstalled = false;
 
 function killLiveLeaders(): void {
 	const windows: number[] = [];
-	for (const [pid, host] of liveLeaders) {
+	for (const [pid, { host }] of liveLeaders) {
 		if (host.platform === "win32") windows.push(pid);
 		else {
 			try {
@@ -73,8 +73,13 @@ function trackLeader(pid: number, host: ProcessHost): () => void {
 		exitHookInstalled = true;
 		process.once("exit", killLiveLeaders);
 	}
-	liveLeaders.set(pid, host);
-	return () => liveLeaders.delete(pid);
+	// Released up to three times (exit, close, stop); only this launch's entry, since the system may give its pid to
+	// another server once it exited.
+	const launch = {};
+	liveLeaders.set(pid, { host, launch });
+	return () => {
+		if (liveLeaders.get(pid)?.launch === launch) liveLeaders.delete(pid);
+	};
 }
 
 function waitWithin<T>(event: Promise<T>, ms: number): Promise<T | undefined> {
@@ -219,7 +224,11 @@ export async function spawnOwnedStdio(
 		exited.resolve(exit);
 		// A descendant may outlive the leader with all three pipes redirected. Sweep
 		// while the process group still belongs to this launch and reuse that result.
-		if (host.platform !== "win32") sweep ??= terminateOwnedTree(pid);
+		if (host.platform !== "win32") {
+			sweep ??= terminateOwnedTree(pid);
+			// The swept group is gone; a descendant that left it can keep the pipes open, so close may never come.
+			void sweep.then(release);
+		}
 		if (stopping) return;
 		const status = exit;
 		drainTimer = setTimeout(() => done.resolve({ ...status, drained: false, descendantsMayBeRunning: true }), drainMs);

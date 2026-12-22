@@ -40,7 +40,7 @@ export function createProblemReportExtension(options: ProblemReportExtensionOpti
 			exposure: "model-only",
 			executionMode: "sequential",
 			parameters,
-			execute: async (_id, { summary, details }) => {
+			execute: async (...[, { summary, details }]) => {
 				const line = summary.trim();
 				if (!line) throw new Error("summary must not be empty");
 				const entry: ProblemReport = { summary: line, ...(details?.trim() ? { details: details.trim() } : {}) };

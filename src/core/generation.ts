@@ -27,7 +27,7 @@ import {
 	type ResourceLoader,
 } from "../resources/index.ts";
 import { type CustomMessage, estimateTokens, type SessionManager } from "../session/index.ts";
-import { ShellTaskManager, TASK_NOTIFICATION_TYPE, taskNotification } from "../tools/index.ts";
+import { ChangeRecorder, ShellTaskManager, TASK_NOTIFICATION_TYPE, taskNotification } from "../tools/index.ts";
 import type { CreateSessionRuntimeOptions, SessionDependencies } from "./create.ts";
 import type { RuntimeEvent, SessionEvents } from "./events.ts";
 import { foldHost } from "./fold-host.ts";
@@ -42,6 +42,9 @@ import { ToolCatalog } from "./tool-catalog.ts";
 import { ToolWork } from "./tool-execution.ts";
 import type { QueueSnapshot } from "./types.ts";
 import { SessionWrites } from "./writes.ts";
+
+/** One for the process, so that sessions in the same repository share its snapshots and notice each other. */
+const changeRecorder = new ChangeRecorder();
 
 type Notification = Parameters<ExtensionRunner["emit"]>[0];
 type MessageEvent = Extract<RuntimeEvent, { type: "message_start" | "message_end" }>;
@@ -101,6 +104,11 @@ export class Generation {
 	dispatchedModel?: Model<string>;
 	thinking: ThinkingLevel = "off";
 	runSystemOptions?: BuildSystemPromptOptions;
+	/**
+	 * The run options of the last run that a prompt started. A drained run (queued follow-ups, task notices) has no
+	 * trigger for `before_agent_start`, so it keeps these sections instead of dropping them from the prompt.
+	 */
+	lastRunSystemOptions?: BuildSystemPromptOptions;
 	private promptOptions: BuildSystemPromptOptions;
 	private promptSections?: ReturnType<typeof buildSystemPromptSections>;
 	private promptSectionsModel?: Model<string>;
@@ -175,6 +183,7 @@ export class Generation {
 		}
 		const { toolOptions } = options;
 		const { shellPreview, searchPreview, leanMutations, quietShell } = this.experimental;
+		const shellEdits = this.settings.getShellEdits();
 		this.inventory = new ToolCatalog(this.extensions, session.getCwd(), dependencies.shell, {
 			active: options.activeTools,
 			defaultTools: (defaults) => this.settings.getDefaultTools(defaults),
@@ -186,10 +195,18 @@ export class Generation {
 				grep: { searchPreview, ...toolOptions?.grep },
 				edit: { leanResult: leanMutations, ...toolOptions?.edit },
 				write: { leanResult: leanMutations, ...toolOptions?.write },
-				bash: { shellPreview, quietShell, ...toolOptions?.bash },
-				powershell: { shellPreview, quietShell, ...toolOptions?.powershell },
+				bash: { shellPreview, quietShell, shellEdits, ...toolOptions?.bash },
+				powershell: { shellPreview, quietShell, shellEdits, ...toolOptions?.powershell },
 			},
-			shellPolicy: { tasks: this.shellTasks },
+			shellPolicy: {
+				tasks: this.shellTasks,
+				// Only a user interface shows the changes; print and JSON runs keep the full speed.
+				trackChanges:
+					options.mode === "tui" || options.mode === "rpc"
+						? async (command, cwd, signal) =>
+								this.settings.getShellFileChanges() ? changeRecorder.begin(command, cwd, signal) : undefined
+						: undefined,
+			},
 			wrapTool: (tool) => this.toolWork.wrap(tool),
 			fold: createContextFoldToolDefinition(foldHost(this), this.experimental.pruneOutputs),
 			folding: this.folding,
@@ -209,12 +226,11 @@ export class Generation {
 	get requestSystemOptions(): BuildSystemPromptOptions {
 		const base = this.systemOptions;
 		const run = this.runSystemOptions;
-		// The selected model, so a model switch sends only a patch of the `model` section.
-		const model = this.model && { id: this.model.id, name: this.model.name, provider: this.model.provider };
-		if (!run) return { ...base, model };
+		if (!run) return base;
 		return {
 			...run,
-			model,
+			// The model may have changed since the run options were built.
+			model: base.model,
 			selectedTools: base.selectedTools,
 			hiddenTools: base.hiddenTools,
 			toolSnippets: { ...base.toolSnippets, ...run.toolSnippets },
@@ -341,9 +357,11 @@ export class Generation {
 		return message;
 	}
 
+	/** The base prompt options with the selected model, so a model switch sends only a patch of the `model` section. */
 	get systemOptions(): BuildSystemPromptOptions {
 		this.refreshTools();
-		return this.promptOptions;
+		const model = this.model && { id: this.model.id, name: this.model.name, provider: this.model.provider };
+		return { ...this.promptOptions, model };
 	}
 
 	async prepareModelRequests(signal: AbortSignal): Promise<void> {

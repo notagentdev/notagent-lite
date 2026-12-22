@@ -28,6 +28,7 @@ import type {
 	BashToolOutput,
 	TypeBoxAgentTool,
 } from "../types.ts";
+import type { ChangeTracker } from "./change-recorder.ts";
 import { resolveShellBackend, type ShellRunner, type ShellSettings } from "./index.ts";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
@@ -124,6 +125,8 @@ export type ShellDefinition = Omit<Definition, "execute"> & {
 
 export interface ShellSessionPolicy {
 	tasks?: ShellTaskManager;
+	/** Starts recording the files that a foreground command changes; undefined when there is nothing to record. */
+	trackChanges?: (command: string, cwd: string, signal?: AbortSignal) => Promise<ChangeTracker | undefined>;
 }
 export type ShellToolOptions = BashToolOptions &
 	ShellSettings & { backend?: ShellRunner; session?: ShellSessionPolicy; secondaryPowerShell?: boolean };
@@ -134,6 +137,8 @@ export const SHELL_GUIDELINES = [
 ] as const;
 const QUIET_GUIDELINE =
 	"Set `quiet: true` on every shell command whose output you do not need, such as installs, builds, moves, mkdir and git add or commit. Leave it off when you need to read the output, such as cat, grep, git diff or a test failure you must inspect.";
+const SHELL_EDIT_GUIDELINE =
+	"Make small, mechanical file changes with a short shell command or script (in bash for example sed or a heredoc) when that is simpler than edit or write. Prefer edit for exact or multi-line replacements that a shell command could get wrong.";
 
 function timeoutInMilliseconds(seconds: number | undefined): number | undefined {
 	if (seconds === undefined) return undefined;
@@ -346,6 +351,7 @@ function guidelines(options: ShellToolOptions): string[] | undefined {
 	const list = [
 		...(options.exposeSessionEnvironment === false ? [] : SHELL_GUIDELINES),
 		...(options.quietShell ? [QUIET_GUIDELINE] : []),
+		...(options.shellEdits ? [SHELL_EDIT_GUIDELINE] : []),
 	];
 	return list.length ? list : undefined;
 }
@@ -379,150 +385,175 @@ function define(
 	return {
 		...metadata(name, cwd, options, backend),
 		async execute(...[, input, signal, onUpdate, ctx]) {
-			const { command, run_in_background: background = false, disable_timeout: noDeadline = false } = input;
-			const tasks = options.operations ? undefined : options.session?.tasks;
-			if (background && !tasks) throw new Error("Background execution is not available here.");
-			const description = input.description?.trim();
-			if (background && !description) {
-				throw new Error("`description` is required when starting a command in the background.");
-			}
-			const max = background ? MAX_BACKGROUND_TIMEOUT : MAX_FOREGROUND_TIMEOUT;
-			const timeout =
-				options.session && !options.operations ? Math.min(input.timeout ?? DEFAULT_SHELL_TIMEOUT, max) : input.timeout;
-			if (input.timeout !== undefined && !Number.isFinite(input.timeout)) {
-				throw new Error("Invalid timeout: expected a finite number of seconds");
-			}
-			const timeoutMs = timeoutInMilliseconds(timeout);
-			const spawn = spawnContext(command, cwd, options, ctx);
-			const output = new OutputAccumulator({
-				...(options.shellPreview && !background
-					? { compactPreview: true, maxLines: PREVIEW_LINES, maxBytes: PREVIEW_BYTES }
-					: {}),
-				tempFilePrefix: `notagent-lite-${name}`,
-				structuredMaxBytes: background ? undefined : STRUCTURED_MAX_BYTES,
-			});
-			const quietRun = options.quietShell === true && input.quiet === true && !background;
-			if (quietRun) await output.saveFullOutput();
-			const started = performance.now();
-			let lastUpdate = -Infinity;
-			let dirty = false;
-			const emit = () => {
-				if (!onUpdate || !dirty) return;
-				dirty = false;
-				lastUpdate = performance.now();
-				const snapshot = output.snapshot();
-				onUpdate({ content: [{ type: "text", text: snapshot.content }], details: outputDetails(snapshot) });
-			};
-			const onOutput = () => {
-				dirty = true;
-				if (performance.now() - lastUpdate >= UPDATE_INTERVAL_MS) emit();
-			};
-			const onData = (data: Buffer, stream?: OutputStream) => {
-				const write = output.append(data, stream);
-				onOutput();
-				return write;
-			};
-
-			onUpdate?.({ content: [], details: undefined });
-			let execution: BashExecutionResult;
+			const spawn = spawnContext(input.command, cwd, options, ctx);
+			const tracked = input.run_in_background || options.operations ? undefined : options.session?.trackChanges;
+			const tracker = tracked ? await tracked(input.command, spawn.cwd, signal) : undefined;
 			try {
-				if (signal?.aborted) throw new Error("aborted");
-				if (options.operations) {
-					execution = await options.operations.exec(spawn.command, spawn.cwd, {
-						onData,
-						timeout,
-						signal,
-						env: spawn.env,
-					});
-				} else if (backend && tasks) {
-					const release = await tasks.run({
-						backend,
-						shell: spawn,
-						command,
-						description: description || command.trim().split(/\r?\n/, 1)[0]?.slice(0, 120) || name,
-						background,
-						timeoutMs: background && noDeadline ? undefined : timeoutMs,
-						signal,
-						output,
-						onOutput,
-					});
-					if (release.kind === "detached") return renderDetachedResult(release);
-					execution = localExecution(release.outcome, timeout);
-				} else if (backend) {
-					execution = await runLocal(
-						await backend.run(spawn.command, {
-							cwd: spawn.cwd,
-							env: spawn.env,
-							signal,
-							timeoutMs,
-							afterDrain: "terminate",
-						}),
-						onData,
-						timeout,
-					);
-				} else {
-					throw new Error(`No shell backend configured for ${name}`);
-				}
+				const result = await runCommand(name, options, backend, input, spawn, signal, onUpdate);
+				// A command that moved to the background still runs, so its changes are not known yet.
+				const fileChanges = result.details?.taskId ? undefined : await tracker?.finish(signal);
+				return fileChanges ? { ...result, details: { ...result.details, fileChanges } } : result;
 			} catch (error) {
-				await output.finish();
-				emit();
-				const snapshot = output.finalSnapshot();
-				if (error instanceof Error && error.message === "aborted") {
-					throw shellFailure(snapshot, snapshot.content, "Command aborted", { cause: error.cause, aborted: true });
-				}
-				if (error instanceof Error && error.message.startsWith("timeout:")) {
-					throw shellFailure(snapshot, snapshot.content, `Command timed out after ${error.message.slice(8)} seconds`, {
-						cause: error.cause,
-					});
-				}
+				const fileChanges = error instanceof ShellToolError ? await tracker?.finish(signal) : undefined;
+				if (fileChanges && error instanceof ShellToolError) error.result.details.fileChanges = fileChanges;
 				throw error;
+			} finally {
+				tracker?.cancel();
 			}
-			await output.finish();
-			emit();
-			const snapshot = output.finalSnapshot();
-			const { exitCode, outputIncomplete, descendantsMayBeRunning, terminationError } = execution;
-			let text = snapshot.content || "(no output)";
-			if (outputIncomplete) {
-				text = withStatus(
-					text,
-					"[Output was cut off because a descendant kept a pipe open. A descendant may still be running.]",
-				);
-			}
-			if (terminationError) text = withStatus(text, `[Process cleanup failed: ${terminationError}]`);
-			const cleanup = {
-				...(outputIncomplete ? { outputIncomplete } : {}),
-				...(descendantsMayBeRunning ? { descendantsMayBeRunning } : {}),
-				...(terminationError ? { terminationError } : {}),
-			};
-			if (exitCode === null) {
-				throw shellFailure(snapshot, text, "Command terminated without an exit code");
-			}
-			const quietResult =
-				quietRun && exitCode === 0 && !outputIncomplete && !terminationError ? quietText(snapshot) : undefined;
-			const { content, details } = quietResult
-				? { content: [{ type: "text" as const, text: quietResult }], details: undefined }
-				: shellOutput(snapshot, exitCode === 0 ? text : withStatus(text, `Command exited with code ${exitCode}`));
-
-			const full = output.readFullOutput();
-			const file = snapshot.fullOutputFile;
-			const structuredContent: BashToolOutput = {
-				output: full.content,
-				truncated: full.truncated,
-				...(outputIncomplete ? { output_incomplete: true } : {}),
-				...(descendantsMayBeRunning ? { descendants_may_be_running: true } : {}),
-				...(terminationError ? { termination_error: terminationError } : {}),
-				...(full.truncated && file?.kind === "saved" ? { full_output_path: file.path } : {}),
-				...(full.truncated && file?.kind === "failed" ? { full_output_error: file.error } : {}),
-				exit_code: exitCode,
-				wall_time_seconds: Math.round((performance.now() - started) / 100) / 10,
-			};
-			return {
-				content,
-				details: details || Object.keys(cleanup).length ? { ...details, ...cleanup } : undefined,
-				structuredContent,
-				...(exitCode !== 0 ? { isError: true } : {}),
-			};
 		},
+	};
+}
+
+async function runCommand(
+	name: ToolName,
+	options: ShellToolOptions,
+	backend: ShellRunner | undefined,
+	input: BashToolInput,
+	spawn: ReturnType<typeof spawnContext>,
+	signal: AbortSignal | undefined,
+	onUpdate: Parameters<Execute>[3],
+): ReturnType<Execute> {
+	const { command, run_in_background: background = false, disable_timeout: noDeadline = false } = input;
+	const tasks = options.operations ? undefined : options.session?.tasks;
+	if (background && !tasks) throw new Error("Background execution is not available here.");
+	const description = input.description?.trim();
+	if (background && !description) {
+		throw new Error("`description` is required when starting a command in the background.");
+	}
+	const max = background ? MAX_BACKGROUND_TIMEOUT : MAX_FOREGROUND_TIMEOUT;
+	const timeout =
+		options.session && !options.operations ? Math.min(input.timeout ?? DEFAULT_SHELL_TIMEOUT, max) : input.timeout;
+	if (input.timeout !== undefined && !Number.isFinite(input.timeout)) {
+		throw new Error("Invalid timeout: expected a finite number of seconds");
+	}
+	const timeoutMs = timeoutInMilliseconds(timeout);
+	const output = new OutputAccumulator({
+		...(options.shellPreview && !background
+			? { compactPreview: true, maxLines: PREVIEW_LINES, maxBytes: PREVIEW_BYTES }
+			: {}),
+		tempFilePrefix: `notagent-lite-${name}`,
+		structuredMaxBytes: background ? undefined : STRUCTURED_MAX_BYTES,
+	});
+	const quietRun = options.quietShell === true && input.quiet === true && !background;
+	if (quietRun) await output.saveFullOutput();
+	const started = performance.now();
+	let lastUpdate = -Infinity;
+	let dirty = false;
+	const emit = () => {
+		if (!onUpdate || !dirty) return;
+		dirty = false;
+		lastUpdate = performance.now();
+		const snapshot = output.snapshot();
+		onUpdate({ content: [{ type: "text", text: snapshot.content }], details: outputDetails(snapshot) });
+	};
+	const onOutput = () => {
+		dirty = true;
+		if (performance.now() - lastUpdate >= UPDATE_INTERVAL_MS) emit();
+	};
+	const onData = (data: Buffer, stream?: OutputStream) => {
+		const write = output.append(data, stream);
+		onOutput();
+		return write;
+	};
+
+	onUpdate?.({ content: [], details: undefined });
+	let execution: BashExecutionResult;
+	try {
+		if (signal?.aborted) throw new Error("aborted");
+		if (options.operations) {
+			execution = await options.operations.exec(spawn.command, spawn.cwd, {
+				onData,
+				timeout,
+				signal,
+				env: spawn.env,
+			});
+		} else if (backend && tasks) {
+			const release = await tasks.run({
+				backend,
+				shell: spawn,
+				command,
+				description: description || command.trim().split(/\r?\n/, 1)[0]?.slice(0, 120) || name,
+				background,
+				timeoutMs: background && noDeadline ? undefined : timeoutMs,
+				signal,
+				output,
+				onOutput,
+			});
+			if (release.kind === "detached") return renderDetachedResult(release);
+			execution = localExecution(release.outcome, timeout);
+		} else if (backend) {
+			execution = await runLocal(
+				await backend.run(spawn.command, {
+					cwd: spawn.cwd,
+					env: spawn.env,
+					signal,
+					timeoutMs,
+					afterDrain: "terminate",
+				}),
+				onData,
+				timeout,
+			);
+		} else {
+			throw new Error(`No shell backend configured for ${name}`);
+		}
+	} catch (error) {
+		await output.finish();
+		emit();
+		const snapshot = output.finalSnapshot();
+		if (error instanceof Error && error.message === "aborted") {
+			throw shellFailure(snapshot, snapshot.content, "Command aborted", { cause: error.cause, aborted: true });
+		}
+		if (error instanceof Error && error.message.startsWith("timeout:")) {
+			throw shellFailure(snapshot, snapshot.content, `Command timed out after ${error.message.slice(8)} seconds`, {
+				cause: error.cause,
+			});
+		}
+		throw error;
+	}
+	await output.finish();
+	emit();
+	const snapshot = output.finalSnapshot();
+	const { exitCode, outputIncomplete, descendantsMayBeRunning, terminationError } = execution;
+	let text = snapshot.content || "(no output)";
+	if (outputIncomplete) {
+		text = withStatus(
+			text,
+			"[Output was cut off because a descendant kept a pipe open. A descendant may still be running.]",
+		);
+	}
+	if (terminationError) text = withStatus(text, `[Process cleanup failed: ${terminationError}]`);
+	const cleanup = {
+		...(outputIncomplete ? { outputIncomplete } : {}),
+		...(descendantsMayBeRunning ? { descendantsMayBeRunning } : {}),
+		...(terminationError ? { terminationError } : {}),
+	};
+	if (exitCode === null) {
+		throw shellFailure(snapshot, text, "Command terminated without an exit code");
+	}
+	const quietResult =
+		quietRun && exitCode === 0 && !outputIncomplete && !terminationError ? quietText(snapshot) : undefined;
+	const { content, details } = quietResult
+		? { content: [{ type: "text" as const, text: quietResult }], details: undefined }
+		: shellOutput(snapshot, exitCode === 0 ? text : withStatus(text, `Command exited with code ${exitCode}`));
+
+	const full = output.readFullOutput();
+	const file = snapshot.fullOutputFile;
+	const structuredContent: BashToolOutput = {
+		output: full.content,
+		truncated: full.truncated,
+		...(outputIncomplete ? { output_incomplete: true } : {}),
+		...(descendantsMayBeRunning ? { descendants_may_be_running: true } : {}),
+		...(terminationError ? { termination_error: terminationError } : {}),
+		...(full.truncated && file?.kind === "saved" ? { full_output_path: file.path } : {}),
+		...(full.truncated && file?.kind === "failed" ? { full_output_error: file.error } : {}),
+		exit_code: exitCode,
+		wall_time_seconds: Math.round((performance.now() - started) / 100) / 10,
+	};
+	return {
+		content,
+		details: details || Object.keys(cleanup).length ? { ...details, ...cleanup } : undefined,
+		structuredContent,
+		...(exitCode !== 0 ? { isError: true } : {}),
 	};
 }
 

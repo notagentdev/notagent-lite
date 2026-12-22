@@ -10,7 +10,7 @@ import {
 	renderToolSample,
 } from "@earendil-works/pi-codemode";
 import type { ExtensionToolContext } from "../extensions/index.ts";
-import { combineUsage } from "../tools/index.ts";
+import { combineUsage, fileChangesOf } from "../tools/index.ts";
 import {
 	CODEMODE_WORKER_WAIT_MS,
 	maxCodemodeWorkers,
@@ -145,6 +145,8 @@ export async function executeCodemode(
 			const outcome = await ctx.executeTool(tool.name, args, { signal: callSignal });
 			record.id = outcome.toolCall.id;
 			record.durationMs = performance.now() - callStartedAt;
+			const fileChanges = fileChangesOf(outcome.result.details);
+			if (fileChanges) record.fileChanges = fileChanges;
 			if (outcome.isError) {
 				record.status = callSignal.aborted ? "cancelled" : "error";
 				record.error = truncateText(textOf(outcome.result) || `Tool "${tool.name}" failed`, ERROR_PREVIEW_CHARS);

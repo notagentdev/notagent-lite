@@ -65,3 +65,13 @@ it("renders the elapsed clock as the running dot advances", () => {
 	clock.blinkOn = false;
 	expect(frame(transcript.render(90)).join("\n")).toContain("Elapsed 2s");
 });
+
+it("lists the files that a nested shell command changed under its call", () => {
+	const fileChanges = { files: [{ path: "/work/a.ts", status: "modified", added: 2, removed: 0, diff: "+1 x\n+2 y" }] };
+	const nested = [{ id: "call-1/1", name: "bash", args: "{}", status: "ok", fileChanges }];
+	const item = tool("codemode", { code }, { status: "success", result: textResult(header, false, { calls: nested }) });
+	const lines = frame(renderAlone(item, 90));
+	const call = lines.findIndex((line) => line.includes("✓ bash"));
+	expect(lines[call + 1]).toBe("    Updated a.ts +2");
+	expect(frame(renderAlone(item, 90, { expanded: true })).join("\n")).toContain("    +1 x");
+});

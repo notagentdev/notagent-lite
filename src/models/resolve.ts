@@ -18,9 +18,9 @@ type ResolvedOrAmbiguous = Exclude<ModelReferenceResult, { status: "not-found" }
 type ChatModel = Model<Api>;
 
 export const defaultModelPerProvider: Readonly<Record<string, string>> = {
-	"amazon-bedrock": "us.anthropic.claude-opus-5-5",
+	"amazon-bedrock": "us.anthropic.claude-opus-5-6",
 	"ant-ling": "Ring-2.6-1T",
-	anthropic: "claude-opus-5-5",
+	anthropic: "claude-opus-5-6",
 	openai: "gpt-6.2-sol",
 	azure: "gpt-6.2-sol",
 	"openai-codex": "gpt-6.2-sol",

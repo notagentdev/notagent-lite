@@ -120,6 +120,12 @@ export interface Settings {
 	/** Name a new session from its first prompt with one small model request. Default: true. */
 	autoSessionName?: boolean;
 
+	/** List the files that a shell command changed below its output. Default: true. */
+	shellFileChanges?: boolean;
+
+	/** Guide the model to make small, mechanical file changes in the shell. Default: false. */
+	shellEdits?: boolean;
+
 	/** JSON Schema reference. */
 	$schema?: string;
 	defaultProvider?: string;
@@ -629,6 +635,14 @@ export interface SettingsManager {
 	getAutoSessionName(): boolean;
 
 	setAutoSessionName(enabled: boolean): void;
+
+	getShellFileChanges(): boolean;
+
+	setShellFileChanges(enabled: boolean): void;
+
+	getShellEdits(): boolean;
+
+	setShellEdits(enabled: boolean): void;
 }
 
 /**

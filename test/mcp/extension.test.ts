@@ -597,11 +597,44 @@ it("moves a direct tool with parameter names providers reject to codemode and li
 		// `mcp_servers` lists the configured server and stays the same while servers connect, so the
 		// `codemode` section does not list the namespace again.
 		expect(system[0]).toContain(
-			"<mcp_servers>\n- mcp__vec (direct tools when available): Vector store\n</mcp_servers>",
+			"<mcp_servers>\n- mcp__vec (direct tools when available, codemode api()): Vector store\n</mcp_servers>",
 		);
 		expect(system[0]).not.toContain("<codemode>");
 		expect(api?.getAllTools().find(({ name }) => name === "mcp__vec__search")?.namespace?.listedIn).toBe("mcp_servers");
 	} finally {
+		await runtime.dispose();
+	}
+});
+
+it("waits for a connecting server whose hyphenated name a script writes in a bracket lookup", async () => {
+	const agentDir = await tempMcpDir();
+	await writeFile(getAgentPaths(agentDir).mcp, JSON.stringify({ mcpServers: { "my-docs": { command: "fixture" } } }));
+	const wait = Promise.withResolvers<void>();
+	const peer = await mcpPeer([tool("search")], { initialize: wait.promise });
+	const { runtime, payloads } = await fixture(
+		[
+			fauxAssistantMessage(fauxToolCall("codemode", { code: 'return await tools["mcp__my-docs__search"]({})' })),
+			fauxAssistantMessage("done"),
+		],
+		{
+			payload: true,
+			extensions: [
+				{ name: "codemode", factory: createCodemodeExtension() },
+				{
+					name: "mcp",
+					factory: createMcpExtension({ agentDir, homedir: agentDir, createTransport: () => peer.client }),
+				},
+			],
+		},
+	);
+	try {
+		const prompt = runtime.prompt("search the docs");
+		setTimeout(() => wait.resolve(), 300);
+		await prompt;
+		const result = required(payloads.at(-1)).findLast(({ role }) => role === "toolResult");
+		expect(result && text(result)).toContain("Script completed");
+	} finally {
+		wait.resolve();
 		await runtime.dispose();
 	}
 });

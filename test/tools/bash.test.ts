@@ -222,3 +222,10 @@ test("returns the full output of a quiet command that fails", async () => {
 		{ type: "text", text: "npm ERR! missing script: build\n\n\nCommand exited with code 1" },
 	]);
 });
+
+test("guides the model to shell edits only with the shellEdits setting", async () => {
+	const off = await createBashToolDefinition(cwd, { operations: scripted("", 0) });
+	const on = await createBashToolDefinition(cwd, { shellEdits: true, operations: scripted("", 0) });
+	expect(off.promptGuidelines?.join(" ")).not.toContain("mechanical file changes");
+	expect(on.promptGuidelines?.join(" ")).toContain("Make small, mechanical file changes with a short shell command");
+});

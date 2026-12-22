@@ -120,6 +120,8 @@ const fields = {
 	markdown: shape({ codeBlockIndent: string, mermaid: oneOf("off", "final", "streaming") }),
 	warnings: shape({ anthropicExtraUsage: boolean }),
 	autoSessionName: boolean,
+	shellFileChanges: boolean,
+	shellEdits: boolean,
 	sessionDir: string,
 	httpProxy: string,
 	httpIdleTimeoutMs: timeout,

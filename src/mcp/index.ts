@@ -64,6 +64,8 @@ const MAX_SECTION = 4096;
 export function renderServersSection(
 	entries: readonly McpServerEntry[],
 	discover: ReadonlySet<McpExposure>,
+	/** Servers whose direct tools {@link isDemoted} moved to code mode. */
+	demoted: ReadonlySet<string> = new Set(),
 ): string | undefined {
 	const lines: string[] = [];
 	let length = 0;
@@ -73,7 +75,9 @@ export function renderServersSection(
 		const exposures = possibleExposures(config);
 		const access = [
 			exposures.has("direct") && "direct tools when available",
-			(exposures.has("codemode") || exposures.has("deferred")) && discover.has("codemode") && "codemode api()",
+			(exposures.has("codemode") || exposures.has("deferred") || demoted.has(name)) &&
+				discover.has("codemode") &&
+				"codemode api()",
 			exposures.has("deferred") && discover.has("deferred") && TOOL_SEARCH,
 		].filter(Boolean);
 		if (!access.length) continue;
@@ -485,14 +489,17 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 						.flatMap(({ config }) => [...possibleExposures(config)]),
 				);
 				// A connected server's demoted tools need codemode.
-				for (const connection of connections.values()) {
-					if (
-						connection.entry.config.enabled !== false &&
-						connection.state === "connected" &&
-						demotedTools(connection).length
-					)
-						exposures.add("codemode");
-				}
+				const demoted = new Set(
+					[...connections.values()]
+						.filter(
+							(connection) =>
+								connection.entry.config.enabled !== false &&
+								connection.state === "connected" &&
+								demotedTools(connection).length > 0,
+						)
+						.map(({ entry }) => entry.name),
+				);
+				if (demoted.size) exposures.add("codemode");
 				const found = new Set(
 					pi
 						.getAllTools()
@@ -509,7 +516,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				for (const name of desired) if (!active.includes(name)) active.push(name);
 				if (active.includes(CODEMODE)) visible.add("codemode");
 				if (active.includes(TOOL_SEARCH)) visible.add("deferred");
-				section = options.suppressPromptSection ? undefined : renderServersSection(entries, visible);
+				section = options.suppressPromptSection ? undefined : renderServersSection(entries, visible, demoted);
 				return active;
 			};
 
@@ -625,7 +632,8 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				async discoveryReady(name, input, signal) {
 					const code = typeof input.code === "string" ? input.code : "";
 					const general = name === TOOL_SEARCH || DISCOVERY_PATTERN.test(code);
-					const words = (code.match(/\w+(?:\s*\.\s*\w+)*/g) ?? []).map(comparable);
+					// Hyphens count as part of a name: tools["mcp__my-docs__search"] reaches the server my-docs.
+					const words = (code.match(/[\w-]+(?:\s*\.\s*[\w-]+)*/g) ?? []).map(comparable);
 					const relevant = [...connections.values()].filter(
 						({ entry }) =>
 							entry.config.enabled !== false &&

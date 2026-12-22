@@ -557,3 +557,40 @@ it("prepares the same declarations with implicit code mode defaults and resolved
 	// The codemode description no longer changes with the loadout.
 	expect(implicit?.descriptions).not.toHaveProperty("codemode");
 });
+
+it("never loads a tool whose parameter names providers reject through tool_search", async () => {
+	const { runtime, payloads } = await fixture(
+		[
+			fauxAssistantMessage(fauxToolCall("tool_search", { query: "vector search", limit: 5 })),
+			fauxAssistantMessage("done"),
+		],
+		{
+			activeTools: ["tool_search"],
+			payload: true,
+			extensions: [
+				createToolSearchExtension(),
+				(pi) => {
+					const execute = async () => ({ content: [], details: {} });
+					pi.registerTool({
+						name: "vector_search",
+						label: "Vector search",
+						description: "Vector search over documents",
+						exposure: "deferred",
+						parameters: Type.Object({ $vectorSearch: Type.String() }),
+						execute,
+					});
+					pi.registerTool({
+						name: "text_search",
+						label: "Text search",
+						description: "Text search over documents, a vector search fallback",
+						exposure: "deferred",
+						parameters: Type.Object({ query: Type.String() }),
+						execute,
+					});
+				},
+			],
+		},
+	);
+	await runtime.prompt("find the search tools");
+	expect(requestTools(payloads[1]).map(({ name }) => name)).toEqual(["tool_search", "text_search"]);
+});

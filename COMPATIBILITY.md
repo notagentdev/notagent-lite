@@ -12,6 +12,20 @@ example needs to handle an unavailable `custom<T>()` result before reading its f
 
 notagent-lite adds ClinePass (`cline-pass`) to the provider catalog of pi-ai 1.9.1. It uses the
 OpenAI chat-completions API and authenticates with `CLINE_API_KEY` or a key saved through `/login`.
+notagent-lite also adds Ollama (`ollama`), LM Studio (`lmstudio`) and a custom OpenAI-compatible server
+(`custom`), ported from notagent. They use the chat-completions API, have no static catalog and list the models
+their server reports (Ollama: `/api/tags`, `/api/ps`, `/api/show`; LM Studio: `/api/v0/models`; otherwise
+`/v1/models`) with the reported context window or 32,768 tokens, no cost, and `low` to `high` effort for the two
+runtimes. A local runtime that is not running offers no models; a remote custom address that does not answer is
+an error. pi has a llama.cpp extension instead. Dynamic catalogs (these three and Radius) are refreshed at startup
+for configured providers, with a 15-second limit and not with `--offline`, and for one provider after `/login`;
+notagent-lite keeps no catalog cache on disk.
+The built-in catalog also leaves out every GPT model before GPT-6 (`gpt-4*`, `gpt-5*`; `gpt-oss`, image
+models and `o3` stay) and adds GPT-6.3 Astra (`gpt-6.3-astra`) to `openai` and `openai-codex` with the
+limits, prices and reasoning efforts of GPT-6.2 Astra and its 272K context, until pi-ai ships it.
+Claude Opus 5.6 and Claude Sonnet 5.6 are added in the same way from Claude 5.5 to `anthropic`, `amazon-bedrock`
+(`global.` and `us.`), `cloudflare-ai-gateway`, `github-copilot`, `opencode`, `openrouter` and `vercel-ai-gateway`.
+They get no strict tool schemas, because pi-ai 1.9.1 does not know their stop reason `schema_enforcement_failed`.
 
 ## Session transcripts
 
@@ -403,10 +417,10 @@ Direct declarations are sorted and fixed for the generation before its first pro
 including a compaction or branch summary. Direct server readiness has a 10-second budget. The manager continues reporting live catalogue changes. Tools that
 withdraw return an availability error if called through an existing declaration.
 Code mode and tool search can discover newly connected indirect tools. The system prompt
-lists configured server descriptions: a server whose registered tools put its namespace in the
-`codemode` section is listed there, the others in `mcp_servers`. A tool configured `direct` whose
-input schema has parameter names providers reject (such as `$vectorSearch`) is moved to code mode,
-because its declaration would make every request fail; the startup report names it. Remote initialization instructions stay out of the
+lists the configured servers and their descriptions in `mcp_servers`; the `codemode` section does not
+list them again. A tool whose input schema has parameter names providers reject (such as
+`$vectorSearch`) is never declared: configured `direct`, it is moved to code mode, the startup report
+names it and `mcp_servers` adds `codemode api()` to its server; `tool_search` does not load it. Remote initialization instructions stay out of the
 system prompt and are available through `describeNamespace()` and tool search ranking.
 
 The client uses pi-mcp 1.9.1. It supports stdio, Streamable HTTP and resource operations.

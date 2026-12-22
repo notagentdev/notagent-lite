@@ -121,9 +121,14 @@ export async function createModels(
 		credentials: new FileCredentialStore(agentDir, new ConfigValueResolver(configValues), {
 			isolatedProvider: provider !== undefined,
 		}),
+		// Servers such as Ollama and LM Studio list their models only when asked, and no catalog is cached on disk,
+		// so the configured dynamic providers are asked at startup. Static providers make no request; a local server
+		// that is not running answers at once.
+		allowModelNetwork: true,
+		modelRefreshTimeoutMs: MODEL_REFRESH_TIMEOUT_MS,
 		...modelOptions,
 		configValues,
-		...(provider ? { selectedProvider: provider, allowModelNetwork: false, refreshOnCreate: false } : {}),
+		...(provider ? { selectedProvider: provider } : {}),
 		...(offline ? { allowModelNetwork: false, refreshOnCreate: false } : {}),
 		signal,
 	});
@@ -131,6 +136,9 @@ export async function createModels(
 	if (error) startup.report(error);
 	return models;
 }
+
+/** How long startup waits for dynamic model catalogs. */
+const MODEL_REFRESH_TIMEOUT_MS = 15_000;
 
 function explicitProvider({ args, mode }: StartupOptions): string | undefined {
 	if ((mode !== "print" && mode !== "json") || !args.model || args.listModels !== undefined || args.help) return;

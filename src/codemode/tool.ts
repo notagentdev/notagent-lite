@@ -30,6 +30,7 @@ import { type Static, Type } from "typebox";
 import { type CodemodeMode, SettingsManager } from "../config/index.ts";
 import type { ToolDefinition, ToolInfo, ToolLoadout, ToolLoadoutChanges, ToolNamespace } from "../extensions/index.ts";
 import type { ModelRegistryContract } from "../models/index.ts";
+import type { FileChanges } from "../tools/index.ts";
 import { loadCodemodeExecutor } from "./execute.lazy.ts";
 
 export const CODEMODE_TOOL_NAME = "codemode";
@@ -94,6 +95,8 @@ export interface CodemodeNestedCall {
 	error?: string;
 	/** Cost in USD of a `models.*` call that reported usage. */
 	cost?: number;
+	/** Files that changed while a shell command ran. */
+	fileChanges?: FileChanges;
 }
 
 export interface CodemodeToolDetails {
@@ -151,7 +154,8 @@ export function getCodemodeCallableTools(tools: readonly AgentTool[]): AgentTool
  * with mode `only` also the active `direct` tools, with their declarations whatever the budget, since requests leave
  * those out. Deferred tools are not named, but their namespaces are listed. Listing by exposure, not by the active
  * set, keeps the section unchanged when `tool_search` loads a tool. Namespaces another section lists
- * ({@link ToolNamespace.listedIn}, such as MCP servers) are left out, so servers that connect late do not change it.
+ * ({@link ToolNamespace.listedIn}, such as MCP servers) are left out, so servers that connect late do not change it;
+ * only hidden direct tools of such a namespace are declared, since requests leave their declarations out.
  */
 export function createCodemodeSection(
 	tools: readonly ToolInfo[],
@@ -163,8 +167,8 @@ export function createCodemodeSection(
 	const listed = tools.filter(
 		(tool) =>
 			tool.name !== CODEMODE_TOOL_NAME &&
-			!tool.namespace?.listedIn &&
-			(tool.exposure === "codemode" || tool.exposure === "deferred" || hidden(tool)),
+			// A hidden direct tool is declared nowhere else, even when another section lists its namespace.
+			(hidden(tool) || (!tool.namespace?.listedIn && (tool.exposure === "codemode" || tool.exposure === "deferred"))),
 	);
 	const namespaces = new Map(
 		listed.flatMap((tool) => (tool.namespace ? [[tool.namespace.name, tool.namespace] as const] : [])),

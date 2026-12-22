@@ -4,14 +4,17 @@ import { highlightCode } from "../../theme/highlight.ts";
 import type { RenderContext } from "../context.ts";
 import type { EntryState } from "../entry-state.ts";
 import type { ToolItem } from "../items.ts";
+import { fileChangeRows } from "./file-changes.ts";
 import { expandHint, formatTimeout, resultText, stringArg, wrapRows } from "./parts.ts";
 import { toolBlock } from "./tool-shell.ts";
 
 const COLLAPSED_LINES = 5;
+/** Lines of the command itself when collapsed; a script in a heredoc is shown by its diffs, not by its text. */
+const COLLAPSED_COMMAND_LINES = 2;
 
 /**
- * `● Bash ($ command) [E / T]` with the output in `toolOutput`: the last five visual lines when collapsed, all
- * when expanded, then the truncation warning and the timing row. `powershell` looks the same.
+ * `● Bash ($ command) [E / T]`, the command cut after two lines when collapsed, with the output in `toolOutput`: the last five visual lines when collapsed, all
+ * when expanded, then the truncation warning, the files that changed and the timing row. `powershell` looks the same.
  */
 export function renderBashTool(item: ToolItem, state: EntryState, ctx: RenderContext): FittedRow[] {
 	const callText = commandCallText(item, ctx);
@@ -29,7 +32,12 @@ function commandCallText(item: ToolItem, ctx: RenderContext): string {
 	if (command === null) return theme.fg("error", "[invalid arg]");
 	const text = command ?? "";
 	if (text.trim() === "") return theme.fg("toolOutput", "...");
-	return theme.fg("toolTitle", theme.bold("$ ")) + highlightCode(theme, text, "bash").join("\n");
+	const lines = highlightCode(theme, text, "bash");
+	const hidden = !ctx.expanded && lines.length > COLLAPSED_COMMAND_LINES;
+	const shown = hidden
+		? `${lines.slice(0, COLLAPSED_COMMAND_LINES).join("\n")}${theme.fg("muted", "…")}`
+		: lines.join("\n");
+	return theme.fg("toolTitle", theme.bold("$ ")) + shown;
 }
 
 /** `[E / T]` in `muted` while a started command runs; `[E]` when there is no timeout. */
@@ -75,6 +83,7 @@ function outputRows(item: ToolItem, ctx: RenderContext, width: number): string[]
 		appendRows(rows, visual);
 	}
 	if (warning !== undefined) appendRows(rows, wrapRows(theme.fg("warning", warning), width));
+	appendRows(rows, fileChangeRows(details, ctx, width));
 	const timing = timingText(item, ctx.frame.now);
 	if (timing !== undefined) rows.push(theme.fg("muted", `(${timing})`));
 	return rows;

@@ -310,6 +310,19 @@ describe("codemode section", () => {
 		expect(createCodemodeSection(all, new Set(["codemode"]), "only", 0)).not.toContain("bash");
 	});
 
+	it("declares hidden direct tools of a namespace another section lists, and no other tool of it", () => {
+		const servers: ToolNamespace = { name: "mcp__docs", listedIn: "mcp_servers" };
+		const tools = [
+			info(tool("mcp__docs__search", "Search docs."), "direct", servers),
+			info(tool("mcp__docs__index", "Index docs."), "deferred", servers),
+		];
+		const active = new Set(["codemode", "mcp__docs__search"]);
+		const only = createCodemodeSection(tools, active, "only", 0);
+		expect(only).toContain("### `mcp__docs__search`");
+		expect(only).not.toContain("mcp__docs__index");
+		expect(createCodemodeSection(tools, active, "on", 0)).toBeUndefined();
+	});
+
 	it("is undefined without tools scripts can call", () => {
 		expect(createCodemodeSection(all.slice(-1), active, "on", 0)).toBeUndefined();
 	});
