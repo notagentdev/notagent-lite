@@ -44,10 +44,10 @@ beforeEach(() => {
 	git("commit", "-qm", "first");
 });
 
-afterEach(() => {
+afterEach(async () => {
 	vi.unstubAllEnvs();
-	// On Windows a stopped git process can hold the directory for a moment.
-	rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+	// A snapshot that nobody waits for any more goes on for a moment and writes into the directory or holds it.
+	await vi.waitFor(() => rmSync(scratch, { recursive: true, force: true }), { timeout: 9_000, interval: 100 });
 });
 
 describe("ChangeRecorder", () => {
