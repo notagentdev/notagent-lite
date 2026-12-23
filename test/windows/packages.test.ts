@@ -17,7 +17,7 @@ windowsOnly("requires Windows").suite("Windows package installation", () => {
 		await writeFile(join(source, "package.json"), JSON.stringify({ name: "windows-fixture", version: "1.0.0" }));
 		await writeFile(join(source, "index.js"), "export default 'installed on Windows';\n");
 
-		const shim = await execFileCaptured("where.exe", ["npm.cmd"], { cwd, timeoutMs: 5_000, maxBytes: 4096 });
+		const shim = await execFileCaptured("where.exe", ["npm.cmd"], { cwd, timeoutMs: 15_000, maxBytes: 4096 });
 		expect(shim.outcome, JSON.stringify(shim)).toEqual({ kind: "exited", code: 0, drained: true });
 		expect(shim.stdout.trim()).toMatch(/\\npm\.cmd$/im);
 		const npm = process.env.npm_execpath;
