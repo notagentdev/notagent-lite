@@ -1,15 +1,31 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import type { ImageContent } from "@earendil-works/pi-ai";
-import { detectImage } from "./image.ts";
+import { detectImage, type ImageRequest, inlineImage } from "./image.ts";
 
-export async function readAttachment(path: string, limit: number, signal?: AbortSignal) {
+/** How an attached image is prepared: the same way as one that the read tool returns. */
+export type AttachmentImageOptions = Pick<ImageRequest, "resize" | "options">;
+
+export async function attachedImage(
+	bytes: Uint8Array,
+	mimeType: string,
+	images: AttachmentImageOptions,
+	signal?: AbortSignal,
+): Promise<ImageContent> {
+	const inline = await inlineImage({ ...images, bytes, mimeType }, signal);
+	if (!inline) throw new Error("the image could not be decoded or made small enough");
+	return { type: "image", mimeType: inline.mimeType, data: inline.data };
+}
+
+export async function readAttachment(
+	path: string,
+	limit: number,
+	images: AttachmentImageOptions,
+	signal?: AbortSignal,
+) {
 	const data = await readAttachmentBytes(path, limit, signal);
 	const mimeType = detectImage(data);
-	if (mimeType) {
-		const image: ImageContent = { type: "image", mimeType, data: data.toString("base64") };
-		return { size: data.length, image };
-	}
+	if (mimeType) return { size: data.length, image: await attachedImage(data, mimeType, images, signal) };
 	const text = new TextDecoder("utf-8", { fatal: true }).decode(data);
 	if (text.includes("\0")) throw new Error("Unsupported binary attachment");
 	return { size: data.length, text };

@@ -6,6 +6,7 @@ import {
 	getPiCompatibilityPaths,
 	getProjectPaths,
 	isRecord,
+	linkedFile,
 	parseJsonObject,
 	readOptionalFile,
 	withFileLock,
@@ -212,8 +213,9 @@ async function editMcpServers(
 	edit: (servers: Record<string, unknown> | undefined, parsed: Record<string, unknown>) => boolean,
 ): Promise<void> {
 	await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-	await withFileLock(path, async () => {
-		const text = await readOptionalFile(path);
+	const file = await linkedFile(path);
+	await withFileLock(file, async () => {
+		const text = await readOptionalFile(file);
 		const parsed = text === undefined ? {} : parseJsonObject(text);
 		if (parsed.mcpServers !== undefined && !isRecord(parsed.mcpServers)) {
 			throw new Error(`${path}: expected an "mcpServers" object`);
@@ -221,7 +223,7 @@ async function editMcpServers(
 		if (!edit(isRecord(parsed.mcpServers) ? parsed.mcpServers : undefined, parsed)) return;
 		const indent = (text && /^([ 	]+)\S/m.exec(text)?.[1]) || "  ";
 		await writeFileAtomic(
-			path,
+			file,
 			`${JSON.stringify(parsed, null, indent)}
 `,
 			{ mode: 0o600 },

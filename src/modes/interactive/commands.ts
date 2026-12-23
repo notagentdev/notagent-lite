@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import type { ImageContent } from "@earendil-works/pi-ai";
 import type { Component } from "@notagent-lite/tui";
 import { experimentalFeatures, experimentalNames, isExperimentalFeature } from "../../config/index.ts";
 import { CompactionUnavailableError, type SessionRuntime } from "../../core/index.ts";
@@ -46,6 +47,7 @@ interface CommandHost {
 	previewTheme(name: string): void;
 	toggleThinking(hide: boolean): void;
 	reloadHistory(): void;
+	attachImages(images: ImageContent[]): void;
 	signal: AbortSignal;
 	projectTrust?: InteractiveProjectTrust;
 }
@@ -57,6 +59,10 @@ interface Command {
 
 export function createCommands(host: CommandHost) {
 	const { runtime, choose, ui, notices } = host;
+	const restoreDraft = (draft: { editorText?: string; editorImages?: ImageContent[] }) => {
+		if (draft.editorText !== undefined) ui.setEditorText(draft.editorText);
+		if (draft.editorImages) host.attachImages(draft.editorImages);
+	};
 	// The last model the user picks becomes the global default, so the next start opens with it.
 	const setModel = async (selected: ModelOption) => {
 		const model = runtime.modelRuntime.getModel(selected.provider, selected.id);
@@ -153,7 +159,7 @@ export function createCommands(host: CommandHost) {
 		const result = await runtime.fork(id);
 		if (result.cancelled) return;
 		await host.refreshSession();
-		if (result.editorText !== undefined) ui.setEditorText(result.editorText);
+		restoreDraft(result);
 	};
 
 	const chooseTreeEntry = (session: SessionManager, initialSelectedId?: string) =>
@@ -228,7 +234,7 @@ export function createCommands(host: CommandHost) {
 			const result = options === undefined ? await runtime.navigateTree(id) : await runtime.navigateTree(id, options);
 			if (result.cancelled) return;
 			host.replay();
-			if (result.editorText !== undefined) ui.setEditorText(result.editorText);
+			restoreDraft(result);
 			return;
 		}
 	};

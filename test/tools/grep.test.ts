@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdir, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createGrepTool, createGrepToolDefinition } from "../../src/tools/grep.ts";
@@ -71,6 +71,37 @@ describe("grep", () => {
 		expect(createAllToolDefinitions(base, { searchBackend: "none" }).grep.description).toContain(
 			"JavaScript regular expressions",
 		);
+	});
+
+	it.each(["ripgrep", "JavaScript"])("keeps all matches around binary and unreadable files: %s", async (engine) => {
+		const base = root();
+		const searchBackend = engine === "ripgrep" ? await resolveSearchBackend() : "none";
+		if (engine === "ripgrep" && searchBackend === "none") return;
+		await writeFile(join(base, "a.txt"), "needle\n");
+		await writeFile(join(base, "b.bin"), `needle\n${"x\n".repeat(200_000)}\0\n`);
+		await writeFile(join(base, "c.txt"), "needle\n");
+		const tool = createGrepToolDefinition(base, { searchBackend });
+		const search = async (path?: string) => {
+			const { content } = await tool.execute("1", { pattern: "needle", path });
+			return content[0]?.type === "text" ? content[0].text.split("\n").sort() : [];
+		};
+		expect(await search()).toEqual(["a.txt:1: needle", "b.bin:1: needle", "c.txt:1: needle"]);
+		expect(await search("b.bin")).toEqual(["b.bin:1: needle"]);
+		if (process.platform === "win32" || process.getuid?.() === 0) return;
+		const locked = [join(base, "c.txt"), join(base, "locked")];
+		await mkdir(join(base, "locked"));
+		for (const path of locked) await chmod(path, 0);
+		try {
+			expect(await search()).toEqual([
+				"",
+				"[Some files or directories could not be read and were skipped]",
+				"a.txt:1: needle",
+				"b.bin:1: needle",
+			]);
+			for (const path of ["c.txt", "locked"]) await expect(search(path)).rejects.toThrow("EACCES");
+		} finally {
+			for (const path of locked) await chmod(path, 0o700);
+		}
 	});
 
 	posixOnly("uses an executable rg fixture with a /bin/sh shebang").test(

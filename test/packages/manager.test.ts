@@ -497,3 +497,19 @@ it("Reuses a legacy Git checkout only when its origin matches the full transport
 	expect(await packages.remove(actual)).toMatchObject({ status: "removed" });
 	expect(await readdir(store)).toEqual([]);
 });
+
+it("runs npm through the configured command", async () => {
+	const source = await pack("1.0.0");
+	const npm = process.env.npm_execpath;
+	if (!npm) throw new Error("npm_execpath is required when running the tests via npx");
+	const wrapper = join(dir, "npm-wrapper.mjs");
+	const log = join(dir, "npm-wrapper.log");
+	await write(
+		wrapper,
+		`import { appendFileSync } from "node:fs";\nimport { spawnSync } from "node:child_process";\nappendFileSync(${JSON.stringify(log)}, process.argv[2] + "\\n");\nprocess.exit(spawnSync(process.execPath, [${JSON.stringify(npm)}, ...process.argv.slice(2)], { stdio: "inherit" }).status ?? 1);\n`,
+	);
+	const { packages, settingsManager } = await manager();
+	settingsManager.setNpmCommand([process.execPath, wrapper]);
+	expect(await packages.install(source)).toMatchObject({ status: "installed", revision: "1.0.0" });
+	expect(await readFile(log, "utf8")).toBe("install\n");
+}, 30_000);

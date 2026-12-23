@@ -283,12 +283,15 @@ it("renders tools, changes their expansion, and runs shell commands in fullscree
 
 it("asks the terminal for its background and fades the working shimmer toward it", async () => {
 	const answer = deferred();
-	const { runtime } = await fixture([
-		async () => {
-			await answer.promise;
-			return fauxAssistantMessage("Done");
-		},
-	]);
+	const { runtime } = await fixture(
+		[
+			async () => {
+				await answer.promise;
+				return fauxAssistantMessage("Done");
+			},
+		],
+		{ settings: { terminal: { trueColor: true } } },
+	);
 	const ui = await run(runtime);
 	expect(ui.terminal.output.join("")).toContain("\x1b]11;?\x07");
 	// A pure red background, then the DA1 reply that ends the query.

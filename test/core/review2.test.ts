@@ -1,9 +1,12 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { expect, it, vi } from "vitest";
 import type { RuntimeEvent } from "../../src/core/index.ts";
 import { finishedProcess } from "../../src/process/index.ts";
 import { SessionManager } from "../../src/session/index.ts";
+import { png, pngWidth } from "../tools/image-fixture.ts";
 import { deferred, fixture, required, text } from "./fixture.ts";
 
 it("A follow-up queued while the run flushes pending shell output is delivered", async () => {
@@ -497,4 +500,63 @@ it("Clearing the queue at drain startup prevents an empty turn and its settlemen
 	expect(restored).toEqual(["discard"]);
 	expect(faux.state.callCount).toBe(1);
 	expect(beforeSettle).toHaveBeenCalledOnce();
+});
+
+it("sends no attached image and no image of a tool result while images are blocked", async () => {
+	const { runtime, cwd, payloads, settings } = await fixture(
+		[
+			fauxAssistantMessage(fauxToolCall("read", { path: "picture.png" })),
+			fauxAssistantMessage("blocked"),
+			fauxAssistantMessage("allowed"),
+		],
+		{
+			payload: true,
+			settings: { images: { blockImages: true } },
+			models: [{ id: "vision", input: ["text", "image"] }],
+		},
+	);
+	await writeFile(join(cwd, "picture.png"), png(4, 4));
+	const image = { type: "image" as const, mimeType: "image/png", data: png(2, 2).toString("base64") };
+	await runtime.prompt("look", { images: [image, image] });
+	expect(payloads).toHaveLength(2);
+	expect(JSON.stringify(payloads)).not.toContain('"type":"image"');
+	const notice = { type: "text", text: "Image reading is disabled." };
+	expect(payloads[1]?.find(({ role }) => role === "user")?.content).toEqual([{ type: "text", text: "look" }, notice]);
+	expect(payloads[1]?.find(({ role }) => role === "toolResult")?.content).toContainEqual(notice);
+	// The session keeps the images, so the setting can be turned off again.
+	settings.setBlockImages(false);
+	await runtime.prompt("again");
+	expect(JSON.stringify(payloads[2]).split('"type":"image"')).toHaveLength(4);
+});
+
+it("applies the image size and WebSocket timeout settings", async () => {
+	const { runtime, cwd, models } = await fixture(
+		[fauxAssistantMessage(fauxToolCall("read", { path: "wide.png" })), fauxAssistantMessage("done")],
+		{
+			settings: { images: { autoResize: false }, websocketConnectTimeoutMs: 1234 },
+			models: [{ id: "vision", input: ["text", "image"] }],
+		},
+	);
+	await writeFile(join(cwd, "wide.png"), png(9000, 20));
+	const stream = vi.spyOn(models, "streamSimple");
+	await runtime.prompt("look");
+	expect(stream.mock.calls[0]?.[2]?.websocketConnectTimeoutMs).toBe(1234);
+	const result = runtime.messages.find(({ role }) => role === "toolResult");
+	if (result?.role !== "toolResult") throw new Error("Expected the read result");
+	const image = result.content.find((part) => part.type === "image");
+	expect(image?.type === "image" && pngWidth(image.data)).toBe(9000);
+});
+
+it("removes hyperlinks, titles and other escape sequences from user shell output, also across chunks", async () => {
+	const { runtime } = await fixture();
+	const deltas: string[] = [];
+	runtime.subscribe((event) => {
+		if (event.type === "bash_execution_update") deltas.push(event.delta);
+	});
+	const link = "\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\ ";
+	const parts = [`${link}\x1b]0;ti`, "tle\x07\x1b[3", "1mred\x1b[0m\x1b(B \x1b", "[1mdone"];
+	const script = `(async () => { for (const part of ${JSON.stringify(parts)}) { process.stdout.write(part); await new Promise((next) => setTimeout(next, 60)); } })()`;
+	const { output } = await runtime.executeBash(script);
+	expect(output).toBe("link red done");
+	expect(deltas.join("")).toBe("link red done");
 });

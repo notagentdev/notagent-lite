@@ -100,6 +100,19 @@ describe("file references", () => {
 		});
 	});
 
+	it("completes inside a directory with spaces", async () => {
+		const provider = new FileReferenceProvider(async () => ["my dir/", "my dir/a.txt"]);
+		const complete = async (line: string, label: string) => {
+			const result = await provider.getSuggestions([line], 0, line.length, { signal });
+			const item = result?.items.find((candidate) => candidate.label === label);
+			if (!result || !item) throw new Error(`No suggestion ${label} for ${line}`);
+			return provider.applyCompletion([line], 0, line.length, item, result.prefix).lines[0];
+		};
+		const directory = await complete("see @my", "my dir/");
+		expect(directory).toBe('see @"my dir/');
+		expect(await complete(`${directory}a`, "my dir/a.txt")).toBe('see @"my dir/a.txt" ');
+	});
+
 	it("drops results that arrive after the request was aborted", async () => {
 		const controller = new AbortController();
 		const provider = new FileReferenceProvider(async () => {

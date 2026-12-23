@@ -473,6 +473,7 @@ export class InteractiveApp {
 			},
 			toggleThinking: (hide) => this.setThinkingHidden(hide),
 			reloadHistory: () => void this.input.history.load(),
+			attachImages: (images) => this.input.attach(images),
 		});
 		this.input = createInput({
 			runtime,

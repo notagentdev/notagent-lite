@@ -20,6 +20,20 @@ describe("edit", () => {
 		expect(await readFile(path, "utf8")).toBe("pre X post");
 	});
 
+	it("matches blanks that the file lacks only at the end of a line", async () => {
+		const path = join(root(), "note");
+		const tool = createEditTool(root());
+		await writeFile(path, "let a = 10;\nlet a = 1\n");
+		await tool.execute("1", { path, edits: [{ oldText: "let a = 1 ", newText: "let b = 2" }] });
+		expect(await readFile(path, "utf8")).toBe("let a = 10;\nlet b = 2\n");
+		await expect(
+			tool.execute("2", { path, edits: [{ oldText: "let a = 1 ", newText: "let b = 2 " }] }),
+		).rejects.toThrow("Could not find");
+		await writeFile(path, "say\u00a0“hi” now");
+		await tool.execute("3", { path, edits: [{ oldText: 'say "hi" ', newText: "say bye " }] });
+		expect(await readFile(path, "utf8")).toBe("say bye now");
+	});
+
 	it("keeps pi's edit schema, legacy argument normalization, display diff and unified patch", async () => {
 		const tool = createEditToolDefinition(root());
 		expect(tool).toMatchObject({

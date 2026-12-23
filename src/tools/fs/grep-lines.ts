@@ -3,7 +3,7 @@ import { stat } from "node:fs/promises";
 import { basename } from "node:path";
 import type { GrepToolInput } from "../types.ts";
 import { checkAbort } from "./paths.ts";
-import { pathGlob, walkFiles } from "./walk.ts";
+import { isUnreadable, pathGlob, walkFiles } from "./walk.ts";
 
 export interface GrepLine {
 	path: string;
@@ -80,6 +80,7 @@ export async function* grepLocal(
 	input: GrepToolInput,
 	context: number,
 	signal?: AbortSignal,
+	onSkip?: () => void,
 ): AsyncGenerator<GrepLine> {
 	checkAbort(signal);
 	const source = input.literal ? input.pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : input.pattern;
@@ -95,9 +96,14 @@ export async function* grepLocal(
 		return;
 	}
 	const matcher = input.glob ? pathGlob(input.glob, false, true) : undefined;
-	for await (const { path, relativePath, entry } of walkFiles(root, signal)) {
+	for await (const { path, relativePath, entry } of walkFiles(root, signal, onSkip)) {
 		if (entry.isFile() && (!matcher || matcher(relativePath))) {
-			yield* searchFile(path, relativePath, test, context, signal);
+			try {
+				yield* searchFile(path, relativePath, test, context, signal);
+			} catch (error) {
+				if (!isUnreadable(error)) throw error;
+				onSkip?.();
+			}
 		}
 	}
 }

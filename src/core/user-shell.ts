@@ -16,8 +16,30 @@ export interface UserShellOptions {
 	operations?: BashOperations;
 }
 
+/** CSI sequences, strings such as OSC titles and hyperlinks, other escape sequences, then single control characters. */
+const TERMINAL_CONTROLS =
+	/\x1b\[[0-?]*[ -/]*[@-~]|\x1b[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[ -/]*[0-~]|[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]/g;
+const OPEN_SEQUENCE = /\x1b(?:\[[0-?]*[ -/]*|[\]PX^_][^\x07\x1b]*\x1b?|[ -/]*)$/;
+const MAX_OPEN_SEQUENCE = 8192;
+
 function sanitize(text: string): string {
-	return text.replace(/\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]/g, "");
+	return text.replace(TERMINAL_CONTROLS, "");
+}
+
+/** Sanitizes a stream in chunks. A sequence that a chunk cuts off waits for the next one. */
+function createSanitizer() {
+	const decoder = new StringDecoder("utf8");
+	let open = "";
+	return {
+		write(data: Buffer): string {
+			const text = open + decoder.write(data);
+			const start = OPEN_SEQUENCE.exec(text)?.index ?? text.length;
+			const end = text.length - start > MAX_OPEN_SEQUENCE ? text.length : start;
+			open = text.slice(end);
+			return sanitize(text.slice(0, end));
+		},
+		end: () => sanitize(open + decoder.end()),
+	};
 }
 
 export async function userShell(
@@ -61,7 +83,7 @@ export async function userShell(
 			},
 		});
 	const output = new OutputAccumulator({ tempFilePrefix: "notagent-lite-user-shell" });
-	const decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
+	const live = { stdout: createSanitizer(), stderr: createSanitizer() };
 	function publish(delta: string): void {
 		if (!delta) return;
 		generation.events.emit({ type: "bash_execution_update", id: options.id, delta });
@@ -72,7 +94,7 @@ export async function userShell(
 		}
 	}
 	const onData = (data: Buffer, stream: OutputStream = "stdout") => {
-		publish(sanitize(decoders[stream].write(data)));
+		publish(live[stream].write(data));
 		return output.append(data, stream);
 	};
 	let exitCode: number | undefined;
@@ -105,7 +127,7 @@ export async function userShell(
 			generation.events.emit({ type: "observer_error", error });
 		}
 	} finally {
-		publish(sanitize(decoders.stdout.end() + decoders.stderr.end()));
+		publish(live.stdout.end() + live.stderr.end());
 		await output.finish();
 	}
 	const { content, truncation, fullOutputFile } = output.snapshot();

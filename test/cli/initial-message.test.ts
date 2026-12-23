@@ -1,10 +1,13 @@
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { expect, it } from "vitest";
 import { prepareInitialMessage, readPipedStdin } from "../../src/cli/initial-message.ts";
-import { resolveAttachments } from "../../src/modes/interactive/attachments.ts";
+import { imageAttachment, resolveAttachments } from "../../src/modes/interactive/attachments.ts";
+import { bmp, png, pngWidth } from "../tools/image-fixture.ts";
 import { fixture, piped } from "./fixture.ts";
+
+const resize = { resize: true };
 
 it("keeps UTF-8 intact when a multibyte character crosses a chunk boundary", async () => {
 	const bytes = Buffer.from("hello €\n");
@@ -76,13 +79,61 @@ it("preserves whitespace-only stdin and its terminal newlines", async () => {
 	});
 });
 
+it("sends @words that name no file as plain text", async () => {
+	const { cwd } = await fixture();
+	await mkdir(join(cwd, "test"));
+	await writeFile(join(cwd, "one.txt"), "one");
+	const { signal } = new AbortController();
+	const text = `${"add @dataclass and @types/node to @test ".repeat(9)}@one.txt`;
+	expect(await resolveAttachments(text, cwd, resize, signal)).toEqual({
+		text: `${text}\n\n<file path="one.txt">\none\n</file>`,
+		images: [],
+	});
+	await expect(resolveAttachments('see @"missing file"', cwd, resize, signal)).rejects.toThrow(
+		"Could not read @missing file",
+	);
+});
+
 it("rejects the same NUL-containing attachment in the CLI and interactive input", async () => {
 	const { cwd } = await fixture();
 	await writeFile(join(cwd, "binary.txt"), "valid UTF-8\0with a NUL");
 	await expect(prepareInitialMessage({ messages: [], fileArgs: ["binary.txt"] }, cwd)).rejects.toThrow(
 		"Unsupported binary attachment",
 	);
-	await expect(resolveAttachments("@binary.txt", cwd, new AbortController().signal)).rejects.toThrow(
+	await expect(resolveAttachments("@binary.txt", cwd, resize, new AbortController().signal)).rejects.toThrow(
 		"Unsupported binary attachment",
 	);
+});
+
+it("resizes and converts attached images like the read tool, in the CLI, by @file and from the clipboard", async () => {
+	const { cwd } = await fixture();
+	await writeFile(join(cwd, "wide.png"), png(9000, 20));
+	await writeFile(join(cwd, "old.bmp"), bmp());
+	await writeFile(join(cwd, "broken.png"), png(4, 4).subarray(0, 40));
+	const { signal } = new AbortController();
+	const shape = (images: readonly { mimeType: string; data: string }[] = []) =>
+		images.map(({ mimeType, data }) => [mimeType, pngWidth(data)]);
+	const fileArgs = ["wide.png", "old.bmp"];
+	const prepared = [
+		["image/png", 2000],
+		["image/png", 4],
+	];
+	expect(shape((await prepareInitialMessage({ messages: [], fileArgs }, cwd)).initialImages)).toEqual(prepared);
+	expect(shape((await resolveAttachments("@wide.png @old.bmp", cwd, resize, signal)).images)).toEqual(prepared);
+	const pasted = await imageAttachment(png(9000, 20), resize, signal);
+	expect(shape(pasted && [pasted])).toEqual([["image/png", 2000]]);
+	// Without images.autoResize the size stays, but an unsupported format is still converted.
+	const unsized = await prepareInitialMessage({ messages: [], fileArgs }, cwd, "", false);
+	expect(shape(unsized.initialImages)).toEqual([
+		["image/png", 9000],
+		["image/png", 4],
+	]);
+	await expect(resolveAttachments("@broken.png", cwd, resize, signal)).rejects.toThrow("Could not read @broken.png");
+});
+
+it("sends an empty @file argument as an empty file", async () => {
+	const { cwd } = await fixture();
+	await writeFile(join(cwd, "empty.txt"), "");
+	const { initialMessage } = await prepareInitialMessage({ messages: ["hi"], fileArgs: ["empty.txt"] }, cwd);
+	expect(initialMessage).toBe('<file name="empty.txt">\n\n</file>\n\nhi');
 });

@@ -22,6 +22,11 @@ export async function* directoryEntries(path: string, signal?: AbortSignal): Asy
 	}
 }
 
+/** Whether an error concerns only one path of a search: it is locked, not readable for this user, or gone. */
+export function isUnreadable(error: unknown): boolean {
+	return ["EACCES", "EPERM", "EBUSY", "ENOENT"].some((code) => hasCode(error, code));
+}
+
 interface IgnoreScope {
 	root: string;
 	rules: Ignore;
@@ -33,7 +38,7 @@ async function rulesAt(root: string, signal?: AbortSignal): Promise<IgnoreScope 
 		const text = await readFile(join(root, ".gitignore"), { encoding: "utf8", signal });
 		return { root, rules: ignore({ ignorecase: process.platform === "win32" }).add(text) };
 	} catch (error) {
-		if (hasCode(error, "ENOENT") || hasCode(error, "EISDIR")) return undefined;
+		if (isUnreadable(error) || hasCode(error, "EISDIR")) return undefined;
 		checkAbort(signal);
 		throw error;
 	}
@@ -61,8 +66,11 @@ interface WalkEntry {
 	entry: Dirent;
 }
 
-/** Depth-first traversal in the filesystem’s directory enumeration order. */
-export async function* walkFiles(root: string, signal?: AbortSignal): AsyncGenerator<WalkEntry> {
+/**
+ * Depth-first traversal in the filesystem’s directory enumeration order. It calls `onSkip` for each directory below
+ * the root that it cannot read.
+ */
+export async function* walkFiles(root: string, signal?: AbortSignal, onSkip?: () => void): AsyncGenerator<WalkEntry> {
 	checkAbort(signal);
 	const canonical = await realpath(root);
 	const inherited = await inheritedRules(canonical, signal);
@@ -83,7 +91,13 @@ export async function* walkFiles(root: string, signal?: AbortSignal): AsyncGener
 			}
 			if (ignored) continue;
 			yield { path, relativePath: slashPath(relative(canonical, path)), entry };
-			if (entry.isDirectory()) yield* visit(path, active);
+			if (!entry.isDirectory()) continue;
+			try {
+				yield* visit(path, active);
+			} catch (error) {
+				if (!isUnreadable(error)) throw error;
+				onSkip?.();
+			}
 		}
 	}
 

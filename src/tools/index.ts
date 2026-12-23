@@ -215,6 +215,6 @@ export function createAllTools(cwd: string, options?: ToolsOptions): Record<Tool
 	return createAll(tools, cwd, options);
 }
 
-export { readAttachment } from "./fs/attachment.ts";
+export { type AttachmentImageOptions, attachedImage, readAttachment } from "./fs/attachment.ts";
 export { writePreviewLines } from "./fs/diff.ts";
 export { detectImage } from "./fs/image.ts";

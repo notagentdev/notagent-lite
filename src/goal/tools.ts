@@ -2,6 +2,7 @@ import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionContext } from "../extensions/index.ts";
 import { type Goal, type GoalEntry, MAX_OBJECTIVE, newGoal, remainingTokens } from "./state.ts";
 import {
+	ALREADY_COMPLETE,
 	BAD_STATUS,
 	BUDGET,
 	CREATE,
@@ -99,7 +100,9 @@ export function registerGoalTools(pi: ExtensionAPI, state: GoalToolsState): void
 			throw new Error("missing field `status`");
 		},
 		execute: async (id, { status }) => {
-			if (!state.current()) throw new Error(NO_GOAL);
+			const current = state.current();
+			if (!current) throw new Error(NO_GOAL);
+			if (current.goal.status === "complete" && status !== "complete") throw new Error(ALREADY_COMPLETE);
 			const goal = state.changeStatus(status);
 			return result(goal, status === "complete");
 		},

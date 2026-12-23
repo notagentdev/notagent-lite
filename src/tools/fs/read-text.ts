@@ -22,7 +22,8 @@ function decodeText(bytes: Uint8Array, decoder = new TextDecoder("utf-8", { fata
 	} catch (error) {
 		throw new Error("Cannot read binary file as text. The file is not valid UTF-8.", { cause: error });
 	}
-	if (/[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f]/.test(text)) {
+	// A form feed separates the pages of some C and Python sources.
+	if (/[\x00-\x08\x0b\x0e-\x1a\x1c-\x1f]/.test(text)) {
 		throw new Error("Cannot read binary file as text. The file contains binary control bytes.");
 	}
 	return text;

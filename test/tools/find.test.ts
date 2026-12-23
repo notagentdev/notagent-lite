@@ -1,4 +1,4 @@
-import { mkdir, opendir, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, opendir, symlink, writeFile } from "node:fs/promises";
 import { join, win32 } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFindTool, createFindToolDefinition, relativizeFindResultPath } from "../../src/tools/find.ts";
@@ -33,6 +33,27 @@ describe("find", () => {
 		expect(result.details?.resultLimitReached).toBe(1);
 		expect(reads).toBe(2);
 	});
+
+	posixOnly("requires a directory without read permission", process.getuid?.() !== 0).test(
+		"skips an unreadable directory and says so",
+		async () => {
+			const locked = join(root(), "locked");
+			await mkdir(locked);
+			await writeFile(join(root(), "a.txt"), "");
+			await chmod(locked, 0);
+			try {
+				const tool = createFindTool(root());
+				const result = await tool.execute("1", { pattern: "*.txt" });
+				expect(result.structuredContent).toEqual({ paths: ["a.txt"] });
+				expect(result.content).toEqual([
+					{ type: "text", text: "a.txt\n\n[Some files or directories could not be read and were skipped]" },
+				]);
+				await expect(tool.execute("2", { pattern: "*", path: "locked" })).rejects.toThrow("EACCES");
+			} finally {
+				await chmod(locked, 0o700);
+			}
+		},
+	);
 
 	posixOnly("requires a filename containing a newline, which Windows forbids").test(
 		"Find distinguishes one newline-bearing name from two separate rows",

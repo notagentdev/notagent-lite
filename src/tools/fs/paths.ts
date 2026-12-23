@@ -55,8 +55,9 @@ export async function resolveToolPath(
 		return literal;
 	}
 	checkAbort(signal);
+	// A new file gets the name as given: a leading "@" can be part of it, as in "@types".
+	if (create) return literalPath(expand(input), cwd);
 	const destination = literalPath(expand(input.startsWith("@") ? input.slice(1) : input), cwd);
-	if (create) return destination;
 	if (destination !== literal) {
 		const found = await exists(destination);
 		checkAbort(signal);

@@ -133,6 +133,13 @@ describe("read", () => {
 		});
 	});
 
+	it("reads a source file with a form feed", async () => {
+		await writeFile(join(root(), "old.c"), "int a;\n\f\nint b;\n");
+		await expect(createReadTool(root()).execute("1", { path: "old.c" })).resolves.toMatchObject({
+			content: [{ type: "text", text: "int a;\n\f\nint b;\n" }],
+		});
+	});
+
 	it("rejects invalid UTF-8 and binary controls with a clear message", async () => {
 		await writeFile(join(root(), "invalid"), Buffer.from([0x61, 0xff]));
 		await writeFile(join(root(), "binary"), Buffer.from([0x61, 0x00]));

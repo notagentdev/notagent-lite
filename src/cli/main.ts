@@ -387,7 +387,9 @@ async function start({
 			for (const diagnostic of services.hookDiagnostics)
 				eventDiagnostics({ type: "hook_load_diagnostic", diagnostic }, report);
 		const initial =
-			mode === "rpc" ? { messages: [] } : await prepareInitialMessage(parsed, cwd, await stdinText, signal);
+			mode === "rpc"
+				? { messages: [] }
+				: await prepareInitialMessage(parsed, cwd, await stdinText, settings.getImageAutoResize(), signal);
 		signal.throwIfAborted();
 		const { selectModel } = await import("./model.ts");
 		const selection = await selectModel(

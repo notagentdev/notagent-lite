@@ -1,8 +1,10 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { getAgentPaths, getProjectPaths, SettingsManager } from "../../src/config/index.ts";
+import { updateJsonText } from "../../src/config/json-text.ts";
+import { posixOnly } from "../platform.ts";
 
 let dir: string;
 let cwd: string;
@@ -399,3 +401,45 @@ it.each(['{"shellPreview":"true"}', "[]", "null"])(
 		]);
 	},
 );
+
+posixOnly("requires a symlink, which Windows allows only with a special right").test(
+	"writes through a symlinked settings file and keeps its comments",
+	async () => {
+		const target = join(dir, "dotfiles.json");
+		await writeFile(target, '{\n  // my note\n  "theme": "dark", // at night\n  "defaultModel": "old"\n}\n');
+		await symlink(target, global);
+		const manager = await SettingsManager.create(cwd, agent);
+		manager.setDefaultModel("new");
+		manager.setShowImages(false);
+		await manager.flush();
+		expect((await lstat(global)).isSymbolicLink()).toBe(true);
+		expect(await readFile(target, "utf8")).toBe(
+			'{\n  // my note\n  "theme": "dark", // at night\n  "defaultModel": "new",\n  "terminal": {\n    "showImages": false\n  }\n}\n',
+		);
+	},
+);
+
+it.each([
+	["a removed last member", '{\n  "a": 1, // one\n  "b": 2\n}\n', { a: 1 }, '{\n  "a": 1 // one\n}\n'],
+	["a removed first member", '{\n  // one\n  "a": 1,\n  "b": 2\n}', { b: 2 }, '{\n  // one\n  "b": 2\n}'],
+	["a comment before the comma", '{"a": 1 /* one */, "b": 2}', { b: 2 }, '{ /* one */ "b": 2}'],
+	["the only member replaced", '{\n\t// one\n\t"a": 1\n}', { b: [1] }, '{\n\t// one\n\t"b": [\n\t\t1\n\t]\n}'],
+	["a member after a comment", '{\r\n  "a": 1 // one\r\n}', { a: 1, b: 2 }, '{\r\n  "a": 1, // one\r\n  "b": 2\r\n}'],
+	[
+		"a nested one-line object",
+		'{"a": {"x": 1}} // one',
+		{ a: { x: 1, y: 2 } },
+		'{"a": {"x": 1,\n    "y": 2\n  }} // one',
+	],
+	["an empty object", "{ /* one */ }", { a: 1 }, '{ /* one */\n  "a": 1\n}'],
+	[
+		"strings with comment marks",
+		'{"u": "a//b", "l": [{"k": "/*"}, 1], "a": 1} // one',
+		{ u: "a//b", l: [{ k: "/*" }, 1], a: 2 },
+		'{"u": "a//b", "l": [{"k": "/*"}, 1], "a": 2} // one',
+	],
+	["duplicate keys", '{"a": 1, "a": 2} // one', { a: 3 }, '{"a": 3, "a": 3} // one'],
+	["no comments", '{"a":1}', { a: 2 }, '{\n  "a": 2\n}\n'],
+])("changes only the differing members of a commented JSON text: %s", (_, text, data, expected) => {
+	expect(updateJsonText(text, data)).toBe(expected);
+});

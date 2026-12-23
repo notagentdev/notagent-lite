@@ -8,7 +8,7 @@ export {
 	isExperimentalFeature,
 	resolveExperimental,
 } from "./experimental.ts";
-export { formatJson, isRecord, parseJsonObject, readOptionalFile, withFileLock } from "./files.ts";
+export { formatJson, isRecord, linkedFile, parseJsonObject, readOptionalFile, withFileLock } from "./files.ts";
 export {
 	APP_NAME,
 	CONFIG_DIR_NAME,

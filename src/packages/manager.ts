@@ -16,7 +16,14 @@ import {
 	readPackageFilter,
 } from "./manifest.ts";
 import { type PackageSourceSpec, parsePackageSource } from "./source.ts";
-import { deletePackage, type InstalledPackage, installedPackage, stagePackage, withPackageLock } from "./store.ts";
+import {
+	deletePackage,
+	type InstalledPackage,
+	installedPackage,
+	type NpmOptions,
+	stagePackage,
+	withPackageLock,
+} from "./store.ts";
 
 export const PACKAGE_HELP =
 	"npm lifecycle scripts are disabled by default. Set allowPackageScripts to true in global settings.json to enable them.";
@@ -173,6 +180,10 @@ export class PackageManager {
 		await this.settings.flush();
 	}
 
+	private npmOptions(): NpmOptions {
+		return { scripts: this.allowScripts(), command: this.settings.getNpmCommand() };
+	}
+
 	private allowScripts(): boolean {
 		const settings = this.settings.getGlobalSettings();
 		return "allowPackageScripts" in settings && settings.allowPackageScripts === true;
@@ -231,7 +242,7 @@ export class PackageManager {
 				}
 				if (spec.kind === "local") throw new Error(`Package path is missing: ${spec.path}`);
 				if (this.offline) return { status: "offline", message: "Offline mode skipped installation" };
-				const staged = await stagePackage(root, spec, this.allowScripts(), persist);
+				const staged = await stagePackage(root, spec, this.npmOptions(), persist);
 				return { status: "installed", ...installationFields(staged) };
 			});
 		});
@@ -318,7 +329,7 @@ export class PackageManager {
 				}
 				if (this.offline)
 					return { status: "offline", ...installationFields(before), message: "Offline mode skipped update" };
-				const installed = await stagePackage(root, spec, this.allowScripts(), () => Promise.resolve(), before);
+				const installed = await stagePackage(root, spec, this.npmOptions(), () => Promise.resolve(), before);
 				return {
 					status: before?.revision === installed.revision ? "unchanged" : "updated",
 					...installationFields(installed),

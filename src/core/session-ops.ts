@@ -1,10 +1,12 @@
 import { access } from "node:fs/promises";
 import { resolve } from "node:path";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { ImageContent } from "@earendil-works/pi-ai";
 import { collectEntriesForBranchSummary, generateBranchSummary } from "../compaction/index.ts";
 import type { ExtensionCommandContextActions, ReplacedSessionContext } from "../extensions/index.ts";
 import { type SessionEntry, SessionManager } from "../session/index.ts";
 import { recordAttempts, summaryCallbacks } from "./compaction-control.ts";
-import { type Generation, userText } from "./generation.ts";
+import { type Generation, userImages, userText } from "./generation.ts";
 import { awaitPolicy } from "./policy.ts";
 import { isContextMessage, streamRequest } from "./request.ts";
 import type { SessionRuntime } from "./runtime.ts";
@@ -79,7 +81,7 @@ export class SessionOperations {
 
 	async fork(entryId: string, options?: ForkOptions) {
 		const position = options?.position ?? "before";
-		let editorText: string | undefined;
+		let draft: ReturnType<typeof editorDraft> | undefined;
 		const cancelled = await this.runtime.replace("fork", async (old, signal) => {
 			const entry = old.session.getEntry(entryId);
 			if (!entry) throw new Error(`Unknown session entry ${entryId}`);
@@ -96,7 +98,7 @@ export class SessionOperations {
 				entry.type === "message" &&
 				entry.message.role === "user"
 			)
-				editorText = userText(entry.message);
+				draft = editorDraft(entry.message);
 			const source = old.session.getSessionFile();
 			const dir = old.session.getSessionDir();
 			if (source && dir && leaf && old.session.isPersisted() && (await SessionManager.preview(source))) {
@@ -107,7 +109,7 @@ export class SessionOperations {
 		});
 		return {
 			...(await this.withSession(cancelled, options?.withSession)),
-			...(cancelled || editorText === undefined ? {} : { editorText }),
+			...(cancelled ? {} : draft),
 		};
 	}
 
@@ -201,9 +203,14 @@ export class SessionOperations {
 					summaryEntry,
 					fromExtension: !!result?.summary,
 				});
-				const editorText =
-					target.type === "message" && target.message.role === "user" ? userText(target.message) : undefined;
-				return { cancelled: false, editorText, summaryEntry };
+				const draft =
+					target.type === "message" && target.message.role === "user" ? editorDraft(target.message) : undefined;
+				return {
+					cancelled: false,
+					editorText: draft?.editorText,
+					editorImages: draft?.editorImages,
+					summaryEntry,
+				};
 			});
 		});
 
@@ -243,6 +250,12 @@ export class SessionOperations {
 			generation.machine.move("preflight");
 		}
 	}
+}
+
+/** The chosen prompt as it goes back into the editor. */
+function editorDraft(message: AgentMessage): { editorText: string; editorImages?: ImageContent[] } {
+	const images = userImages(message);
+	return { editorText: userText(message), ...(images.length ? { editorImages: images } : {}) };
 }
 
 function moveTo(session: SessionManager, target: string | null, signal?: AbortSignal): void {

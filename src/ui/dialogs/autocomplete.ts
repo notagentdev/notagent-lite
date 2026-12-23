@@ -115,7 +115,7 @@ const AT_TOKEN = /(?:^|\s)(@(?:"[^"]*|[^\s]*))$/;
 
 /**
  * Completes `@file` references anywhere in the message from the host's file search, fuzzy-ranked by path and bounded
- * to `maxResults`. Paths with spaces are quoted (`@"a b.txt"`).
+ * to `maxResults`. Paths with spaces are quoted (`@"a b.txt"`); the quote of a directory stays open for the next segment.
  */
 export class FileReferenceProvider implements AutocompleteProvider {
 	readonly triggerCharacters = ["@"];
@@ -141,7 +141,7 @@ export class FileReferenceProvider implements AutocompleteProvider {
 		if (options.signal.aborted) return null;
 		const ranked = query === "" ? [...candidates] : fuzzyFilter([...candidates], query, (path) => path);
 		const items = ranked.slice(0, this.maxResults).map((path) => ({
-			value: /\s/.test(path) ? `@"${path}"` : `@${path}`,
+			value: /\s/.test(path) ? `@"${path}${path.endsWith("/") ? "" : '"'}` : `@${path}`,
 			label: path,
 		}));
 		return items.length > 0 ? { items, prefix } : null;

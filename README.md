@@ -69,6 +69,11 @@ right after `/login`. A `baseUrl` in `models.json` moves Ollama or LM Studio to 
   The shell is bash. On Windows the agent uses Git Bash when Git for Windows is installed and gets
   `powershell` as a second tool for Windows-only tasks; without Git Bash it uses PowerShell 7 or Windows
   PowerShell 5.1. Set `shellPath` to choose another shell.
+- **Files and images in a prompt.** `@path` in a message or on the command line attaches a file; `@"my dir/a.png"`
+  quotes a path with spaces. An unquoted `@name` that names no file stays plain text. In the interactive mode an
+  image can also be pasted. Images are made smaller (2000x2000 at most by default) and converted to a format that
+  providers accept, the same as in `read`. `"images": { "autoResize": false }` keeps their size, and
+  `"images": { "blockImages": true }` sends no image from the session to the model.
 - **Shell deadlines and background tasks.** A shell command has a deadline (600 s by default). In the
   interactive and RPC modes a command that reaches it moves to the background instead of being killed,
   and `ctrl+b` moves the running command to the background by hand. The agent can also start a command
@@ -95,7 +100,8 @@ right after `/login`. A `baseUrl` in `models.json` moves Ollama or LM Studio to 
 - **MCP, code mode and tool search** as built-in extensions. Configure servers in
   `~/.notagent-lite/agent/mcp.json`; manage them with `/mcp` or `notagent-lite mcp`.
 - **Sessions.** An append-only JSONL tree in pi's format under `~/.notagent-lite/agent/sessions/`.
-  `/resume`, `/tree` and `/fork` navigate it.
+  `/resume`, `/tree` and `/fork` navigate it. `/fork` and `/tree` put the chosen prompt back into the editor with
+  its images.
 - **Run modes.** Interactive, print (`-p`), JSON event stream (`--mode json`) and JSON Lines RPC
   (`--mode rpc`).
 - **File changes of shell commands.** In a Git repository, a shell command that changes files lists them
@@ -117,6 +123,16 @@ right after `/login`. A `baseUrl` in `models.json` moves Ollama or LM Studio to 
   projects. `--approve` (`-a`) trusts the project for one run.
 
 notagent-lite never asks for tool approval. Run it in an environment where that is acceptable.
+
+## Settings
+
+`/settings` changes the common settings. All of them are in `~/.notagent-lite/agent/settings.json`, and in
+`.notagent-lite/settings.json` for a trusted project. The file may contain comments; a change made by the program
+keeps them. If the file is a symbolic link, the file it points to is changed and the link stays.
+
+- `npmCommand` runs npm for packages through another command, such as `["mise", "exec", "node@24", "--", "npm"]`.
+- `websocketConnectTimeoutMs` limits the time to open a WebSocket to a provider.
+- `httpProxy` and `httpIdleTimeoutMs` from pi are accepted but have no effect yet.
 
 ## Orchestration
 

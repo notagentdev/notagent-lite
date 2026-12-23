@@ -42,7 +42,7 @@ describe("bash tool", () => {
 		expect(rows.slice(1, 9)).toEqual([
 			"● Bash ($ x)",
 			"  ok",
-			"  Updated src/a.ts +1 -1",
+			`  Updated ${join("src", "a.ts")} +1 -1`,
 			"  -1 old",
 			"  +1 new",
 			"  Created ~/other.bin (binary)",

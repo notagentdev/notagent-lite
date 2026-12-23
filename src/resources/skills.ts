@@ -33,8 +33,11 @@ function posixRelative(root: string, path: string): string {
 
 function scopedPattern(line: string, prefix: string): string {
 	if (!prefix || !line.trim() || line.startsWith("#")) return line;
-	if (line.startsWith("!")) return `!${prefix}/${line.slice(1).replace(/^\//, "")}`;
-	return `${prefix}/${line.replace(/^(?:\/|\\(?=[!#]))/, "")}`;
+	const negated = line.startsWith("!");
+	const pattern = negated ? line.slice(1) : line.replace(/^\\(?=[!#])/, "");
+	// Without a slash at its start or inside, a pattern applies at every depth below its file.
+	const scope = /\/(?=\s*\S)/.test(pattern) ? prefix : `${prefix}/**`;
+	return `${negated ? "!" : ""}${scope}/${pattern.replace(/^\//, "")}`;
 }
 
 async function addIgnoreRules(dir: string, root: string, matcher: IgnoreMatcher, diagnostics: ResourceDiagnostic[]) {
@@ -274,14 +277,13 @@ export function parseSkillBlock(text: string): ParsedSkillBlock | null {
 }
 
 export async function expandSkillCommand(text: string, skills: Skill[]): Promise<string> {
-	if (!text.startsWith("/skill:")) return text;
-	const space = text.indexOf(" ");
-	const name = text.slice(7, space < 0 ? undefined : space);
+	const [, name, args] = /^\/skill:(\S+)(?:\s+([\s\S]*))?$/.exec(text) ?? [];
+	if (name === undefined) return text;
 	const skill = skills.find((item) => item.name === name);
 	if (!skill) return text;
 
 	const body = stripFrontmatter(await readFile(skill.filePath, "utf8")).trim();
 	const block = `<skill name="${escapeXml(name)}" location="${escapeXml(skill.filePath)}">\nReferences are relative to ${skill.baseDir}.\n\n${body}\n</skill>`;
-	const args = space < 0 ? "" : text.slice(space + 1).trim();
-	return args ? `${block}\n\n${args}` : block;
+	const message = args?.trim();
+	return message ? `${block}\n\n${message}` : block;
 }

@@ -43,11 +43,16 @@ export interface GoalCommandState {
 
 export function createGoalCommand(state: GoalCommandState, agentDir: string, select: GoalSelect, editor: GoalEditor) {
 	const confirmStatus = (status: "active" | "paused", ctx: ExtensionContext) => {
-		if (!state.current()) {
+		const current = state.current();
+		if (!current) {
 			ctx.ui.notify(
 				`Failed to update thread goal: cannot update goal for thread ${ctx.sessionManager.getSessionId()}: no goal exists`,
 				"error",
 			);
+			return;
+		}
+		if (current.goal.status === "complete") {
+			ctx.ui.notify("The goal is already complete. Use /goal edit to continue it or /goal <objective> for a new one.");
 			return;
 		}
 		const goal = state.changeStatus(status);

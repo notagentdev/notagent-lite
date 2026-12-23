@@ -967,3 +967,22 @@ it("does not repeat a journal entry when a stopped goal is paused again", async 
 	await runtime.dispose();
 	expect(session.getBranch().filter((e) => e.type === "custom" && e.customType === GOAL_ENTRY)).toHaveLength(count);
 });
+
+it("leaves a complete goal complete on pause, resume and later tool updates", async () => {
+	const { runtime, session, payloads, faux } = await goalFixture();
+	const goal = newGoal("Finished work");
+	await session.appendCustomEntry(
+		GOAL_ENTRY,
+		goalJournalEntry({ ...goal, goal: { ...goal.goal, status: "complete" } }),
+	);
+	await runtime.reload();
+	await runtime.prompt("/goal pause");
+	await runtime.prompt("/goal resume");
+	await runtime.waitForIdle();
+	expect(payloads).toHaveLength(0);
+	faux.setResponses([call("update_goal", { status: "blocked" }), fauxAssistantMessage("Done")]);
+	await runtime.prompt("Something else");
+	await runtime.waitForIdle();
+	expect(text(payloads[1]?.at(-1))).toContain("already complete");
+	expect(readGoal(runtime.sessionManager.getBranch())?.goal.status).toBe("complete");
+});

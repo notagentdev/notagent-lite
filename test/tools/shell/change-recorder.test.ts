@@ -46,7 +46,8 @@ beforeEach(() => {
 
 afterEach(() => {
 	vi.unstubAllEnvs();
-	rmSync(scratch, { recursive: true, force: true });
+	// On Windows a stopped git process can hold the directory for a moment.
+	rmSync(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 describe("ChangeRecorder", () => {
@@ -179,6 +180,16 @@ test.each([
 	["sed -n '1,5p' a.txt", true],
 	["git -C /x --no-pager log --oneline -3 && git status", true],
 	["find . -name '*.ts'", true],
+	["sed -n -e '/a/,/b/p' a.txt; echo '---'; sed 's/a/w b/g;$d' 'my file'", true],
+	["sed '1w out.txt' in.txt", false],
+	["sed -n 's/a/b/w out.txt' in.txt", false],
+	["sed 's/a/b/e' in.txt", false],
+	["sed '5p\nw out.txt' in.txt", false],
+	["sed 5p in.txt -e 'w out.txt'", false],
+	["echo it\\'s > f; echo 'a'", false],
+	['echo "a\\"b" > f; echo "c"', false],
+	["echo \"$name's\" > f; echo 'a'", false],
+	['find . "-delete"', false],
 	["cat > a.txt <<'EOF'\nx\nEOF", false],
 	["sed -i '' 's/a/b/' a.txt", false],
 	["sed -Ei s/a/b/ a.txt", false],

@@ -456,6 +456,20 @@ it("joins model shutdown for every disposal caller", async () => {
 	}
 });
 
+it("returns the images of the chosen prompt from a fork and from tree navigation", async () => {
+	const { runtime } = await fixture([fauxAssistantMessage("seen")], {
+		models: [{ id: "vision", input: ["text", "image"] }],
+	});
+	const image = { type: "image" as const, mimeType: "image/png", data: "aW1hZ2U=" };
+	await runtime.prompt("look", { images: [image] });
+	const { id } = required(
+		runtime.sessionManager.getEntries().find((entry) => entry.type === "message" && entry.message.role === "user"),
+	);
+	const draft = { cancelled: false, editorText: "look", editorImages: [image] };
+	expect(await runtime.navigateTree(id)).toEqual(draft);
+	expect(await runtime.fork(id)).toEqual(draft);
+});
+
 it("honours a fork handler's request to suppress editor restoration", async () => {
 	let suppress = false;
 	const { runtime } = await fixture([fauxAssistantMessage("first"), fauxAssistantMessage("second")], {

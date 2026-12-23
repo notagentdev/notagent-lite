@@ -20,6 +20,16 @@ export async function readOptionalFile(path: string, signal?: AbortSignal): Prom
 	}
 }
 
+/** The file behind a symlink, so an atomic write replaces that file and not the link. */
+export async function linkedFile(path: string): Promise<string> {
+	try {
+		return await realpath(path);
+	} catch (error) {
+		if (!hasErrorCode(error, "ENOENT")) throw error;
+		return path;
+	}
+}
+
 export function parseJsonObject(content: string): Record<string, unknown> {
 	const data: unknown = JSON.parse(content.replace(/^\uFEFF/, ""));
 	if (!isRecord(data)) throw new Error("Expected a JSON object");

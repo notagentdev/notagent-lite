@@ -65,6 +65,22 @@ export function convertToLlm(messages: readonly AgentMessage[]): Message[] {
 	});
 }
 
+const BLOCKED_IMAGE = { type: "text" as const, text: "Image reading is disabled." };
+
+/** The `images.blockImages` setting: no image reaches a provider, whether attached or read by a tool. */
+function withoutImages(context: Context): Context {
+	const messages = context.messages.map((message) => {
+		if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string")
+			return message;
+		if (!message.content.some(({ type }) => type === "image")) return message;
+		const content = message.content
+			.map((part) => (part.type === "image" ? BLOCKED_IMAGE : part))
+			.filter((part, index, parts) => part !== BLOCKED_IMAGE || parts[index - 1] !== BLOCKED_IMAGE);
+		return { ...message, content };
+	});
+	return { ...context, messages };
+}
+
 export function isContextMessage(message: AgentMessage): boolean {
 	return message.role !== "assistant" || (message.stopReason !== "error" && message.stopReason !== "aborted");
 }
@@ -119,8 +135,18 @@ export function streamRequest(
 ) {
 	if (scope === "isolated") return generation.models.streamSimple(model, context, options);
 	const runner = generation.extensions;
-	return generation.models.streamSimple(model, context, {
+	const { settings } = generation;
+	const outgoing = (request: Context) => (settings.getBlockImages() ? withoutImages(request) : request);
+	const { beforeDispatch } = options;
+	return generation.models.streamSimple(model, outgoing(context), {
 		...options,
+		websocketConnectTimeoutMs: options.websocketConnectTimeoutMs ?? settings.getWebSocketConnectTimeoutMs(),
+		beforeDispatch:
+			beforeDispatch &&
+			(async (route, request) => {
+				const replaced = await beforeDispatch(route, request);
+				return replaced && outgoing(replaced);
+			}),
 		onPayload: async (payload, physical) => {
 			const pinned = generation.folding ? pinFoldFrontier(payload, physical.api) : payload;
 			const changed = await options.onPayload?.(pinned, physical);

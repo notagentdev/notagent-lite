@@ -4,7 +4,7 @@ import { type FileToolDefinition, wrapFileTool } from "./fs/definition.ts";
 import { grepLocal } from "./fs/grep-lines.ts";
 import { checkAbort, hasCode, numericLimit, resolveToolPath } from "./fs/paths.ts";
 import { grepWithRipgrep } from "./fs/ripgrep.ts";
-import { searchOutput } from "./fs/search-output.ts";
+import { SKIPPED_NOTICE, searchOutput } from "./fs/search-output.ts";
 import { DEFAULT_MAX_BYTES, GREP_MAX_LINE_LENGTH, truncateLine } from "./output/index.ts";
 import type { GrepToolDetails, GrepToolOptions, TypeBoxAgentTool } from "./types.ts";
 
@@ -73,9 +73,13 @@ export function createGrepToolDefinition(
 			checkAbort(signal);
 			const context = Math.min(numericLimit(input.context, 0, 0), DEFAULT_MAX_BYTES);
 			const limit = numericLimit(input.limit, DEFAULT_LIMIT);
+			let skipped = false;
+			const onSkip = () => {
+				skipped = true;
+			};
 			const matches = ripgrep
-				? grepWithRipgrep(ripgrep, root, base, directory, input, context, env, signal)
-				: grepLocal(root, directory, input, context, signal);
+				? grepWithRipgrep(ripgrep, root, base, directory, input, context, env, signal, onSkip)
+				: grepLocal(root, directory, input, context, signal, onSkip);
 			const output = searchOutput(options?.searchPreview && input.limit === undefined);
 			const details: GrepToolDetails = {};
 			let count = 0;
@@ -104,6 +108,7 @@ export function createGrepToolDefinition(
 			const notices = details.matchLimitReached
 				? [`${limit} matches limit reached. Use limit=${limit * 2} for more, or refine pattern`]
 				: [];
+			if (skipped) notices.push(SKIPPED_NOTICE);
 			const lineNotice = details.linesTruncated
 				? `Some lines truncated to ${GREP_MAX_LINE_LENGTH} chars. Use read tool to see full lines`
 				: undefined;

@@ -192,3 +192,25 @@ test("Manual skill invocation expands instructions, resolves escaped attributes,
 	await unlink(physical);
 	await expect(expandSkillCommand("/skill:manual", skills)).rejects.toThrow(/ENOENT/);
 });
+
+test("A nested ignore file applies at every depth below it, and a pattern with a slash only at its place", async () => {
+	const skill = (name: string) => `---\nname: ${name}\ndescription: Help\n---\nBody`;
+	await file("skills/sub/.gitignore", "build\n/top\ncache/\n!keep/build\n");
+	for (const name of ["build/one", "deep/build/two", "top/three", "deep/cache/four"])
+		await file(`skills/sub/${name}/SKILL.md`, skill("hidden"));
+	await file("skills/sub/deep/top/five/SKILL.md", skill("five"));
+	await file("skills/sub/keep/build/six/SKILL.md", skill("six"));
+	await file("skills/other/build/seven/SKILL.md", skill("seven"));
+	const { skills } = await loadSkillsFromDir({ dir: path("skills"), source: "project" });
+	expect(skills.map(({ name }) => name).sort()).toEqual(["five", "seven", "six"]);
+});
+
+test("A skill command takes its message after any white space", async () => {
+	await file("skills/demo/SKILL.md", "---\nname: demo\ndescription: Help\n---\nBody");
+	const { skills } = await loadSkillsFromDir({ dir: path("skills"), source: "user" });
+	for (const separator of [" ", "\n", "\t"])
+		expect(parseSkillBlock(await expandSkillCommand(`/skill:demo${separator}do it`, skills))?.userMessage).toBe(
+			"do it",
+		);
+	expect(await expandSkillCommand("/skill:other\ndo it", skills)).toBe("/skill:other\ndo it");
+});

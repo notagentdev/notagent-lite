@@ -165,3 +165,26 @@ it("writes local CLI configuration and only connects it after saved trust", asyn
 	expect(await runMcpCommand(["list"], options)).toBe(0);
 	expect(launches).toBe(1);
 });
+
+it("passes the help flags of a server command through and answers its own", async () => {
+	const cwd = await tempMcpDir();
+	const logs: string[] = [];
+	const options = {
+		cwd,
+		agentDir: cwd,
+		log: (line: string) => logs.push(line),
+		error: (line: string) => logs.push(line),
+	};
+	const { runMcpCommand } = await loadMcpCommand();
+	expect(await runMcpCommand(["add", "db", "--", "psql-mcp", "-h", "localhost"], options)).toBe(0);
+	expect(await runMcpCommand(["add", "tool", "tool-mcp", "--help"], options)).toBe(0);
+	expect(JSON.parse(await readFile(getAgentPaths(cwd).mcp, "utf8")).mcpServers).toEqual({
+		db: { command: "psql-mcp", args: ["-h", "localhost"] },
+		tool: { command: "tool-mcp", args: ["--help"] },
+	});
+	for (const args of [["--help"], ["add", "-h"], ["add", "other", "--help"], ["list", "-h"]]) {
+		logs.length = 0;
+		expect(await runMcpCommand(args, options)).toBe(0);
+		expect(logs).toEqual([expect.stringContaining("Usage:")]);
+	}
+});

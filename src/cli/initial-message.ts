@@ -51,6 +51,7 @@ export async function prepareInitialMessage(
 	args: Pick<Args, "messages" | "fileArgs">,
 	cwd: string,
 	stdinText = "",
+	resizeImages = true,
 	signal?: AbortSignal,
 ): Promise<InitialMessages> {
 	const parts = stdinText.length ? [stdinText] : [];
@@ -61,10 +62,10 @@ export async function prepareInitialMessage(
 		const path = resolve(cwd, expandHome(filename));
 		try {
 			const { readAttachment } = await import("../tools/index.ts");
-			const data = await readAttachment(path, remaining, signal);
+			const data = await readAttachment(path, remaining, { resize: resizeImages }, signal);
 			remaining -= data.size;
 			if (data.image) images.push(data.image);
-			else if (data.text)
+			else
 				parts.push(
 					`<file name="${filename.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;")}">\n${data.text}\n</file>`,
 				);

@@ -3,7 +3,7 @@ import path from "node:path";
 import Type from "typebox";
 import { type FileToolDefinition, wrapFileTool } from "./fs/definition.ts";
 import { checkAbort, literalPath, localExists, numericLimit, resolveToolPath } from "./fs/paths.ts";
-import { searchOutput } from "./fs/search-output.ts";
+import { SKIPPED_NOTICE, searchOutput } from "./fs/search-output.ts";
 import { pathGlob, walkFiles } from "./fs/walk.ts";
 import { DEFAULT_MAX_BYTES } from "./output/index.ts";
 import type { FindToolDetails, FindToolOptions, TypeBoxAgentTool } from "./types.ts";
@@ -37,9 +37,9 @@ export function relativizeFindResultPath(
 	return trailing && !result.endsWith("/") ? `${result}/` : result;
 }
 
-async function* findLocal(root: string, pattern: string, signal?: AbortSignal) {
+async function* findLocal(root: string, pattern: string, onSkip: () => void, signal?: AbortSignal) {
 	const matcher = pathGlob(pattern, pattern.toLowerCase() === pattern);
-	for await (const { entry, relativePath } of walkFiles(root, signal)) {
+	for await (const { entry, relativePath } of walkFiles(root, signal, onSkip)) {
 		if (matcher(relativePath, literalPath(relativePath, root))) yield relativePath + (entry.isDirectory() ? "/" : "");
 	}
 }
@@ -65,12 +65,16 @@ export function createFindToolDefinition(
 			if (!ops && !(await stat(root)).isDirectory()) throw new Error(`Not a directory: ${root}`);
 			checkAbort(signal);
 			const countLimit = numericLimit(limit, DEFAULT_LIMIT);
+			let skipped = false;
+			const onSkip = () => {
+				skipped = true;
+			};
 			const rows = ops
 				? await ops.glob(pattern, root, {
 						ignore: ["**/node_modules/**", "**/.git/**"],
 						limit: Math.min(countLimit + 1, Number.MAX_SAFE_INTEGER),
 					})
-				: findLocal(root, pattern, signal);
+				: findLocal(root, pattern, onSkip, signal);
 			checkAbort(signal);
 			const output = searchOutput(options?.searchPreview && limit === undefined);
 			const paths: string[] = [];
@@ -90,9 +94,11 @@ export function createFindToolDefinition(
 			const limitNotice = ops
 				? `${countLimit} results limit reached`
 				: `${countLimit} results limit reached. Use limit=${countLimit * 2} for more, or refine pattern`;
+			const notices = countReached ? [limitNotice] : [];
+			if (skipped) notices.push(SKIPPED_NOTICE);
 			const result = await output.finish<FindToolDetails>(
 				"No files found matching pattern",
-				countReached ? [limitNotice] : [],
+				notices,
 				countReached ? { resultLimitReached: countLimit } : {},
 			);
 			return { ...result, structuredContent: { paths } };

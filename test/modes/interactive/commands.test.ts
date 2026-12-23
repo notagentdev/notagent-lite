@@ -242,7 +242,7 @@ it.each(["summarize", "skip", "custom"] as const)("navigates the tree with the %
 	await runtime.prompt("Second prompt");
 	const navigate = vi
 		.spyOn(runtime, "navigateTree")
-		.mockResolvedValue({ cancelled: false, editorText: undefined, summaryEntry: undefined });
+		.mockResolvedValue({ cancelled: false, editorText: undefined, editorImages: undefined, summaryEntry: undefined });
 	const ui = await run(runtime);
 	ui.terminal.enter("/tree");
 	await ui.see("Session tree");
@@ -531,5 +531,25 @@ it("warns about an invalid keybindings.json at startup and on /reload and keeps 
 	// The invalid file no longer stops the reload of everything else.
 	await ui.see("Configuration and resources reloaded.");
 	expect(reloads).toHaveBeenCalledTimes(1);
+	await ui.quit();
+});
+
+it("puts the image of the forked prompt back into the draft", async () => {
+	const { runtime } = await fixture([fauxAssistantMessage("First answer"), fauxAssistantMessage("Second answer")], {
+		models: [{ id: "vision", input: ["text", "image"] }],
+	});
+	const image = { type: "image" as const, mimeType: "image/png", data: "aW1hZ2U=" };
+	await runtime.prompt("look here", { images: [image] });
+	const ui = await run(runtime);
+	ui.terminal.enter("/fork");
+	await ui.see("Fork from message");
+	ui.terminal.key("\r");
+	await ui.see("Image attached (1 pending)");
+	await ui.see(/\n❯ look here\s*\n/);
+	ui.terminal.key("\r");
+	await ui.see("Second answer");
+	const submitted = runtime.messages.find(({ role }) => role === "user");
+	if (submitted?.role !== "user") throw new Error("Expected the resubmitted prompt");
+	expect(submitted.content).toContainEqual(image);
 	await ui.quit();
 });

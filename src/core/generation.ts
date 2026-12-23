@@ -3,6 +3,7 @@ import {
 	getCurrentSystemMessage,
 	getSystemMessageText,
 	getToolStateChanges,
+	type ImageContent,
 	type Model,
 	type SystemMessage,
 	type Tool,
@@ -55,6 +56,11 @@ export function userText(message: AgentMessage): string {
 	return typeof message.content === "string"
 		? message.content
 		: message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+}
+
+export function userImages(message: AgentMessage): ImageContent[] {
+	if ((message.role !== "user" && message.role !== "custom") || typeof message.content === "string") return [];
+	return message.content.flatMap((part) => (part.type === "image" ? [{ ...part }] : []));
 }
 
 export class Generation {
@@ -190,6 +196,7 @@ export class Generation {
 			tools: options.customTools,
 			builtInOptions: {
 				...toolOptions,
+				read: { autoResizeImages: this.settings.getImageAutoResize(), ...toolOptions?.read },
 				find: { searchPreview, ...toolOptions?.find },
 				ls: { searchPreview, ...toolOptions?.ls },
 				grep: { searchPreview, ...toolOptions?.grep },
@@ -609,11 +616,7 @@ export class Generation {
 		const result: QueueSnapshot = { steering: [], followUp: [] };
 		for (const { kind, message } of items) {
 			if (message.role === "custom" && message.customType === TASK_NOTIFICATION_TYPE) continue;
-			const images =
-				(message.role === "user" || message.role === "custom") && typeof message.content !== "string"
-					? message.content.flatMap((part) => (part.type === "image" ? [{ ...part }] : []))
-					: [];
-			result[kind === "steer" ? "steering" : "followUp"].push({ text: userText(message), images });
+			result[kind === "steer" ? "steering" : "followUp"].push({ text: userText(message), images: userImages(message) });
 		}
 		return result;
 	}

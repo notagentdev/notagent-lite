@@ -79,7 +79,15 @@ async function command(file: string, args: string[], cwd: string, env: NodeJS.Pr
 	);
 }
 
-async function npmExecutable(): Promise<[string, ...string[]]> {
+/** How npm runs for a package: with its lifecycle scripts or not, and by which command. */
+export interface NpmOptions {
+	scripts: boolean;
+	command?: readonly string[];
+}
+
+async function npmExecutable(configured: readonly string[] = []): Promise<[string, ...string[]]> {
+	const [file, ...prefix] = configured;
+	if (file) return [file, ...prefix];
 	if (process.platform !== "win32") return ["npm"];
 	// Windows npm.cmd requires a shell. Resolve the JS entrypoint of the matching PATH installation.
 	const paths = Object.entries(process.env).find(([key]) => key.toLowerCase() === "path")?.[1];
@@ -94,12 +102,12 @@ async function npmExecutable(): Promise<[string, ...string[]]> {
 	throw new Error("Could not find npm-cli.js next to a Windows PATH entry");
 }
 
-async function npm(cwd: string, args: string[]): Promise<string> {
-	const [file, ...prefix] = await npmExecutable();
+async function npm(cwd: string, args: string[], options: NpmOptions): Promise<string> {
+	const [file, ...prefix] = await npmExecutable(options.command);
 	return command(file, [...prefix, ...args], cwd);
 }
 
-async function npmInstall(cwd: string, scripts: boolean, spec?: string): Promise<void> {
+async function npmInstall(cwd: string, options: NpmOptions, spec?: string): Promise<void> {
 	const args = [
 		"install",
 		"--prefix",
@@ -112,10 +120,10 @@ async function npmInstall(cwd: string, scripts: boolean, spec?: string): Promise
 		"--install-links",
 		"--prefer-online",
 		spec === undefined ? "--no-save" : "--save",
-		`--ignore-scripts=${!scripts}`,
+		`--ignore-scripts=${!options.scripts}`,
 	];
 	if (spec !== undefined) args.push("--", spec);
-	await npm(cwd, args);
+	await npm(cwd, args, options);
 }
 
 const gitLocalVariables = new Set([
@@ -144,11 +152,15 @@ function git(args: string[], cwd: string, stage: string, allowFile: boolean) {
 	});
 }
 
-async function npmInstallSpec(stage: string, source: Exclude<ManagedSource, { kind: "git" }>): Promise<string> {
+async function npmInstallSpec(
+	stage: string,
+	source: Exclude<ManagedSource, { kind: "git" }>,
+	options: NpmOptions,
+): Promise<string> {
 	if (source.kind === "tarball" || !isNpmRange(source.selector)) return source.spec;
 	// npm install can prefer the latest dist-tag even when a higher version satisfies a range.
 	const lookup = source.selector === "*" ? `${source.name}@>=0.0.0` : source.spec;
-	const versions: unknown = JSON.parse(await npm(stage, ["view", "--json", "--", lookup, "version"]));
+	const versions: unknown = JSON.parse(await npm(stage, ["view", "--json", "--", lookup, "version"], options));
 	return `${source.name}@${newestVersion(versions)}`;
 }
 
@@ -226,7 +238,7 @@ export async function installedPackage(root: string, source: PackageSourceSpec):
 async function prepareGit(
 	stage: string,
 	source: Extract<ManagedSource, { kind: "git" }>,
-	scripts: boolean,
+	npmOptions: NpmOptions,
 	before: InstalledPackage | undefined,
 ): Promise<string> {
 	const path = join(stage, "repo");
@@ -249,13 +261,13 @@ async function prepareGit(
 	const manifest = await readManifest(join(path, "package.json"));
 	if (
 		manifest &&
-		(scripts ||
+		(npmOptions.scripts ||
 			["dependencies", "optionalDependencies"].some((key) => {
 				const value = manifest[key];
 				return isRecord(value) && Object.keys(value).length > 0;
 			}))
 	) {
-		await npmInstall(path, scripts);
+		await npmInstall(path, npmOptions);
 	}
 	return revision;
 }
@@ -263,17 +275,17 @@ async function prepareGit(
 async function prepare(
 	stage: string,
 	source: ManagedSource,
-	scripts: boolean,
+	npmOptions: NpmOptions,
 	before?: InstalledPackage,
 ): Promise<void> {
 	let name: string | undefined;
 	let revision: string | undefined;
 	if (source.kind === "git") {
-		revision = await prepareGit(stage, source, scripts, before);
+		revision = await prepareGit(stage, source, npmOptions, before);
 	} else {
 		// An explicit project boundary keeps npm from using an ancestor workspace or lockfile.
 		await writeFile(join(stage, "package.json"), '{"private":true}\n');
-		await npmInstall(stage, scripts, await npmInstallSpec(stage, source));
+		await npmInstall(stage, npmOptions, await npmInstallSpec(stage, source, npmOptions));
 		if (source.kind === "npm") {
 			name = source.name;
 		} else {
@@ -301,7 +313,7 @@ async function removeEmptyDirectory(path: string) {
 export async function stagePackage(
 	root: string,
 	source: ManagedSource,
-	scripts: boolean,
+	npmOptions: NpmOptions,
 	persist: () => Promise<void>,
 	before?: InstalledPackage,
 ): Promise<InstalledPackage> {
@@ -311,7 +323,7 @@ export async function stagePackage(
 	const pointer = join(destination, versionPointer);
 	let published = false;
 	try {
-		await prepare(stage, source, scripts, before);
+		await prepare(stage, source, npmOptions, before);
 		const installed = await atInstallDirectory(stage, source);
 		if (!installed) throw new Error("Package installation did not produce a resource directory");
 		const previous = await readText(pointer);

@@ -17,6 +17,15 @@ describe("write", () => {
 		expect(await readFile(join(dir, "report\u00a0a"), "utf8")).toBe("new");
 	});
 
+	it("keeps a leading @ in the name of a new file", async () => {
+		const dir = root();
+		await mkdir(join(dir, "types"));
+		await writeFile(join(dir, "types", "a.d.ts"), "original");
+		await createWriteTool(dir).execute("1", { path: "@types/a.d.ts", content: "new" });
+		expect(await readFile(join(dir, "types", "a.d.ts"), "utf8")).toBe("original");
+		expect(await readFile(join(dir, "@types", "a.d.ts"), "utf8")).toBe("new");
+	});
+
 	it("Cancelling a queued write settles before the active write finishes", async () => {
 		const started = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();

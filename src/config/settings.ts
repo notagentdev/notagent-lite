@@ -7,7 +7,8 @@ import { DEFAULT_MAX_AGENT_RETRY_DELAY_MS } from "@earendil-works/pi-ai/utils/re
 import type { ScrollViewScrollbar, TerminalCapabilities, WheelScrollLines } from "@notagent-lite/tui";
 import { writeFileAtomic } from "../fs/index.ts";
 import { type ExperimentalFeature, isExperimentalFeature, resolveExperimental } from "./experimental.ts";
-import { formatJson, isRecord, parseJsonObject, readOptionalFile, withFileLock } from "./files.ts";
+import { formatJson, isRecord, linkedFile, parseJsonObject, readOptionalFile, withFileLock } from "./files.ts";
+import { blankComments, updateJsonText } from "./json-text.ts";
 import { expandHome, getAgentDir, getAgentPaths, getProjectPaths } from "./paths.ts";
 import { validateSettings } from "./settings-validation.ts";
 import type {
@@ -96,14 +97,7 @@ function mergeLayers(base: StoredSettings, overlay: StoredSettings): StoredSetti
 
 function parseSettings(content: string | undefined): StoredSettings {
 	if (content === undefined) return {};
-	// Match strings first so comment markers inside URLs and other values survive.
-	const json = content.replace(/"(?:[^"\\]|\\[\s\S])*"|\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)/g, (token) => {
-		if (token.startsWith('"')) return token;
-		if (token.startsWith("/*") && !token.slice(2).endsWith("*/"))
-			throw new SyntaxError("Unterminated settings comment");
-		return token.replace(/[^\r\n]/g, " ");
-	});
-	const data = parseJsonObject(json);
+	const data = parseJsonObject(blankComments(content));
 	if (!Object.hasOwn(data, "steeringMode") && Object.hasOwn(data, "queueMode")) {
 		data.steeringMode = data.queueMode;
 		delete data.queueMode;
@@ -151,9 +145,10 @@ function fileBackend(path: string): Backend {
 		read: () => readOptionalFile(path),
 		async write(update) {
 			await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-			await withFileLock(path, async () => {
-				const next = update(await readOptionalFile(path));
-				await writeFileAtomic(path, next, { mode: 0o600 });
+			const file = await linkedFile(path);
+			await withFileLock(file, async () => {
+				const next = update(await readOptionalFile(file));
+				await writeFileAtomic(file, next, { mode: 0o600 });
 			});
 		},
 	};
@@ -301,7 +296,7 @@ export class SettingsManager implements SettingsManagerContract {
 					}
 					saved = update(parseSettings(content));
 					validateSettings({ ...saved });
-					return formatJson(saved);
+					return content === undefined ? formatJson(saved) : updateJsonText(content, saved);
 				});
 				if (saved && (scope === "global" || revision === this.trustRevision)) this.snapshots[scope] = saved;
 			} finally {

@@ -2,6 +2,8 @@ import { writeOutputFile } from "../output/files.ts";
 import { DEFAULT_MAX_BYTES, formatSize, sliceHead, sliceTail, truncateHead } from "../output/index.ts";
 import type { TruncationResult } from "../types.ts";
 
+export const SKIPPED_NOTICE = "Some files or directories could not be read and were skipped";
+
 export function textOutput<Details>(text: string, details?: Details) {
 	return { content: [{ type: "text" as const, text }], details };
 }
@@ -25,7 +27,7 @@ export function searchOutput(compact = false) {
 			details: Details,
 			afterBytes?: string,
 		) {
-			if (!lines) return textOutput<Details>(empty);
+			if (!lines) return textOutput<Details>(notices.length ? `${empty}\n\n[${notices.join(". ")}]` : empty);
 			const truncation = truncateHead(rows.join("\n"), { maxLines: Number.MAX_SAFE_INTEGER });
 			if (truncation.truncated) {
 				// The caller stops at the first omitted row; these totals describe the observed prefix.

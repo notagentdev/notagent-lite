@@ -15,4 +15,5 @@ export const BAD_STATUS =
 	"update_goal can only mark the existing goal complete, blocked, or paused at the user's explicit request; resume, budget-limited, and usage-limited status changes are controlled by the user or system";
 export const UNFINISHED =
 	"cannot create a new goal because this thread has an unfinished goal; complete the existing goal first";
+export const ALREADY_COMPLETE = "cannot update goal because it is already complete";
 export const NO_GOAL = "cannot update goal because this thread has no goal";

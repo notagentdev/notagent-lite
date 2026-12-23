@@ -137,13 +137,18 @@ export function matchEdits(original: string, edits: Edit[], path: string) {
 			const text = normalizeLineEndings(newText);
 			const exact = findUnique(base, anchor, path, index, edits.length);
 			if (exact >= 0) return { start: exact, end: exact + anchor.length, text, index };
-			const folded = fold(anchor)
-				.split("\n")
-				.map((line) => line.trimEnd())
-				.join("\n");
-			if (!folded) throw new Error(`${label} must not be empty in ${path}.`);
+			const lines = fold(anchor).split("\n");
+			const lastLine = lines.pop() ?? "";
+			const head = lines.map((line) => `${line.trimEnd()}\n`).join("");
+			let folded = head + lastLine;
+			if (!folded.trimEnd()) throw new Error(`${label} must not be empty in ${path}.`);
 			fuzzy ??= fuzzyView(base);
-			const match = findUnique(fuzzy.text, folded, path, index, edits.length);
+			let match = findUnique(fuzzy.text, folded, path, index, edits.length);
+			if (match < 0 && lastLine !== lastLine.trimEnd()) {
+				// Blanks at the end of the anchor may be missing in the file only where its line ends.
+				folded = head + lastLine.trimEnd();
+				match = findUnique(`${fuzzy.text}\n`, `${folded}\n`, path, index, edits.length);
+			}
 			if (match < 0) {
 				const target = edits.length === 1 ? "the exact text" : `edits[${index}]`;
 				const subject = edits.length === 1 ? "old text" : "oldText";

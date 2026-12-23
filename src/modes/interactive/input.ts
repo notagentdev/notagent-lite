@@ -38,13 +38,20 @@ export function createInput(host: InputHost) {
 			})
 			.finally(host.changed);
 	};
+	const imageOptions = () => ({
+		resize: runtime.settingsManager.getImageAutoResize(),
+		options: runtime.model?.inputLimits?.images?.resize,
+	});
+	const attach = (images: ImageContent[]) => {
+		if (!images.length) return;
+		attachments = [...images, ...attachments];
+		host.notices.show(`Image attached (${attachments.length} pending).`);
+	};
 	const restore = (messages: QueuedInput[]) => {
 		if (!messages.length) return;
 		const editor = host.editor();
 		const draft = editor.getExpandedText?.() ?? editor.getText();
-		const restoredImages = messages.flatMap(({ images }) => images);
-		attachments = [...restoredImages, ...attachments];
-		if (restoredImages.length) host.notices.show(`Image attached (${attachments.length} pending).`);
+		attach(messages.flatMap(({ images }) => images));
 		editor.setText([...messages.map(({ text }) => text), draft].filter(Boolean).join("\n\n"));
 	};
 	const dequeue = () => {
@@ -75,7 +82,7 @@ export function createInput(host: InputHost) {
 			}
 			try {
 				const resolved = /(?:^|\s)@\S/.test(text)
-					? await resolveAttachments(text, runtime.sessionManager.getCwd(), signal)
+					? await resolveAttachments(text, runtime.sessionManager.getCwd(), imageOptions(), signal)
 					: { text, images: [] };
 				if (signal.aborted) return;
 				let accepted = false;
@@ -118,7 +125,11 @@ export function createInput(host: InputHost) {
 			return;
 		}
 		const rawImage = host.pasteImage ? undefined : await clipboard?.getImage();
-		const image = host.pasteImage ? await host.pasteImage() : rawImage ? imageAttachment(rawImage) : undefined;
+		const image = host.pasteImage
+			? await host.pasteImage()
+			: rawImage
+				? await imageAttachment(rawImage, imageOptions(), signal)
+				: undefined;
 		if (!current(signal)) return;
 		if (image) {
 			if (attachments.length >= 16) throw new Error("At most 16 clipboard images can be attached per message");
@@ -207,6 +218,7 @@ export function createInput(host: InputHost) {
 	const pasteImage = () => launch(paste);
 	return {
 		history,
+		attach,
 		reset(preserveDraft: boolean) {
 			generation.abort();
 			generation = new AbortController();

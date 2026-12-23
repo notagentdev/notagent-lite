@@ -1,3 +1,4 @@
+import { access, constants } from "node:fs/promises";
 import { basename, posix, win32 } from "node:path";
 import { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
@@ -18,6 +19,9 @@ import { pathGlob } from "./walk.ts";
 const MAX_STDERR_BYTES = 8192;
 const MAX_PATH_BYTES = 64 * 1024;
 const MAX_ROW_BYTES = GREP_MAX_LINE_LENGTH * 4 + 32;
+/** The line that ripgrep prints between the records after a file with a NUL byte. */
+const BINARY_NOTICE =
+	/^[^\0]*?: (?:WARNING: stopped searching binary file after match|binary file matches) \(found "[^\n]*" byte around offset \d+\)\n/;
 const PROBE_TIMEOUT_MS = 3000;
 const PROBE_DRAIN_MS = 250;
 const PROBE_MAX_BYTES = 4096;
@@ -109,7 +113,7 @@ async function* records(stdout: NodeJS.ReadableStream, signal?: AbortSignal): As
 			length = 0;
 			cursor = separator + 1;
 			if (field === "path") {
-				path = value;
+				path = value.replace(BINARY_NOTICE, "");
 				field = "row";
 			} else {
 				field = "path";
@@ -119,7 +123,9 @@ async function* records(stdout: NodeJS.ReadableStream, signal?: AbortSignal): As
 			}
 		}
 	}
-	if (field !== "path" || length > 0) throw new Error("Ripgrep returned an incomplete search record");
+	const rest = Buffer.concat(parts, length).toString("utf8");
+	if (field !== "path" || rest.replace(BINARY_NOTICE, ""))
+		throw new Error("Ripgrep returned an incomplete search record");
 }
 
 function checkOutcome(outcome: ProcessOutcome, stderr: string): void {
@@ -151,12 +157,14 @@ export async function* grepWithRipgrep(
 	context: number,
 	env: NodeJS.ProcessEnv,
 	signal?: AbortSignal,
+	onSkip?: () => void,
 ): AsyncGenerator<GrepLine> {
 	if (input.pattern.includes("\0")) {
 		throw new Error("Invalid ripgrep pattern (Rust regex engine): NUL bytes cannot be passed in a search pattern.");
 	}
 	const args = [
 		"--no-config",
+		"--no-messages",
 		"--null",
 		"--line-number",
 		"--with-filename",
@@ -178,6 +186,7 @@ export async function* grepWithRipgrep(
 	if (context) args.push("--context", String(context));
 	args.push("--", input.pattern, directory ? "." : root);
 	const matcher = input.glob && directory ? pathGlob(input.glob, false, true) : undefined;
+	await access(root, directory ? constants.R_OK | constants.X_OK : constants.R_OK);
 	checkAbort(signal);
 	const child = spawnOwned(executable, args, { cwd: directory ? root : cwd, env, signal, timeoutMs: 60_000 });
 	const stderr = stderrText(child.stderr);
@@ -200,6 +209,9 @@ export async function* grepWithRipgrep(
 		const outcome = await child.done;
 		checkAbort(signal);
 		const errorText = await stderr;
-		if (complete || outcome.kind !== "aborted") checkOutcome(outcome, errorText);
+		if (outcome.kind === "exited" && outcome.code === 2 && !errorText) {
+			// Without messages, ripgrep reports paths it could not read with the exit code alone.
+			onSkip?.();
+		} else if (complete || outcome.kind !== "aborted") checkOutcome(outcome, errorText);
 	}
 }
