@@ -125,7 +125,7 @@ export function createMcpToolDefinition(options: {
 	listedIn?: string;
 }): ToolDefinition<TSchema, McpToolDetails> {
 	const { tool, connection } = options;
-	const { name: server, config } = connection.entry;
+	const { name: server, config, scope } = connection.entry;
 	const annotations: ToolAnnotations = {};
 	for (const hint of ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] as const) {
 		const value = tool.annotations?.[hint];
@@ -151,6 +151,7 @@ export function createMcpToolDefinition(options: {
 			...(options.listedIn ? { listedIn: options.listedIn } : {}),
 		},
 		annotations,
+		mcpServer: { name: server, source: scope === "global" ? "user" : scope === "project" ? "project" : "plugin" },
 		async execute(...[, params, signal, onUpdate]) {
 			const { result, repeated } = await connection.callTool(tool.name, isRecord(params) ? params : {}, {
 				signal,

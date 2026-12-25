@@ -12,6 +12,9 @@ export type RuntimeEvent =
 	| { type: "hook_load_diagnostic"; diagnostic: HookLoadDiagnostic }
 	| { type: "extension_error"; error: ExtensionError }
 	| { type: "hook_diagnostic"; diagnostic: HookRunDiagnostic }
+	| { type: "hook_message"; level: "info" | "warning"; message: string; label?: string }
+	| { type: "hook_status"; message: string | undefined }
+	| { type: "terminal_sequence"; sequence: string }
 	| { type: "observer_error"; error: unknown }
 	| { type: "queue_changed"; change: InputQueueUpdate }
 	| { type: "background_tasks_changed" }

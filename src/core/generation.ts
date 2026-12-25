@@ -28,11 +28,13 @@ import {
 	type ResourceLoader,
 } from "../resources/index.ts";
 import { type CustomMessage, estimateTokens, type SessionManager } from "../session/index.ts";
-import { ChangeRecorder, ShellTaskManager, TASK_NOTIFICATION_TYPE, taskNotification } from "../tools/index.ts";
+import { ChangeRecorder, ShellTaskManager, taskNotification } from "../tools/index.ts";
+import { ClaudeHooks } from "./claude-hooks.ts";
 import type { CreateSessionRuntimeOptions, SessionDependencies } from "./create.ts";
 import type { RuntimeEvent, SessionEvents } from "./events.ts";
 import { foldHost } from "./fold-host.ts";
 import { SessionFoldIndex } from "./fold-index.ts";
+import { isNotice } from "./input.ts";
 import { awaitPolicy } from "./policy.ts";
 import { prunableEntries } from "./pruned-outputs.ts";
 import { forcedSystemHead, projectSystemMessage } from "./request.ts";
@@ -94,6 +96,8 @@ export class Generation {
 	readonly nextTurn: AgentMessage[] = [];
 	beforeNextRequest?: CustomMessage[];
 	readonly hooks?: HookDispatcher;
+	/** The hooks in Claude Code format. */
+	readonly claude: ClaudeHooks;
 	private readonly foldIndex: SessionFoldIndex;
 	private readonly requestProjection: RequestProjection;
 	private rawProjection?: RequestProjection;
@@ -174,6 +178,7 @@ export class Generation {
 					transcriptPath: session.getSessionFile(),
 				})
 			: undefined;
+		this.claude = new ClaudeHooks(this, options.mode);
 		this.queue = new InputQueue((change) => {
 			if (this.acceptActions) this.events.emit({ type: "queue_changed", change });
 		});
@@ -207,6 +212,7 @@ export class Generation {
 			},
 			shellPolicy: {
 				tasks: this.shellTasks,
+				environment: (dialect) => this.claude.shellEnvironment(dialect),
 				// Only a user interface shows the changes; print and JSON runs keep the full speed.
 				trackChanges:
 					options.mode === "tui" || options.mode === "rpc"
@@ -615,7 +621,7 @@ export class Generation {
 	queueInputs(items: readonly { kind: "steer" | "followUp"; message: AgentMessage }[]): QueueSnapshot {
 		const result: QueueSnapshot = { steering: [], followUp: [] };
 		for (const { kind, message } of items) {
-			if (message.role === "custom" && message.customType === TASK_NOTIFICATION_TYPE) continue;
+			if (isNotice(message)) continue;
 			result[kind === "steer" ? "steering" : "followUp"].push({ text: userText(message), images: userImages(message) });
 		}
 		return result;
@@ -675,6 +681,7 @@ export class Generation {
 	}
 
 	publishMessage(event: MessageEvent): void {
+		if (event.type === "message_end" && !("uncommitted" in event)) this.claude.messageCompleted(event.message);
 		this.events.emit(event);
 	}
 

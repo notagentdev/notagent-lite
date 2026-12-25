@@ -18,6 +18,7 @@ import type {
 	TranscriptItem,
 } from "../../ui/index.ts";
 import { taskMessageRenderer, taskToolRenderer } from "../../ui/index.ts";
+import { MessageDisplay } from "./message-display.ts";
 
 type ToolEvent = Extract<
 	RuntimeEvent,
@@ -61,6 +62,9 @@ export class TranscriptFeed {
 	private readonly dirtyGroups = new Set<LiveExplore>();
 	private openGroup?: LiveExplore;
 	private assistant?: AssistantItem;
+	/** Shows the current message through the MessageDisplay hooks. */
+	private display?: MessageDisplay;
+	private readonly onDisplay: () => void;
 	private pendingAssistant?: AssistantMessage;
 	private assistantBlocks: AssistantMessage["content"] = [];
 	private readonly changedBlocks = new Map<number, AssistantMessage["content"][number]>();
@@ -78,14 +82,16 @@ export class TranscriptFeed {
 	private revision = 0;
 	private serial = 0;
 	private replaying = false;
+	private replays = 0;
 	private totals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
 	latestPrompt?: FooterPrompt;
 	contextTokens?: number;
 	lastAnswer = "";
 
-	constructor(view: Transcript, runtime: SessionRuntime) {
+	constructor(view: Transcript, runtime: SessionRuntime, onDisplay: () => void = () => undefined) {
 		this.view = view;
 		this.runtime = runtime;
+		this.onDisplay = onDisplay;
 	}
 
 	get usage(): FooterUsage {
@@ -102,6 +108,21 @@ export class TranscriptFeed {
 
 	upsert(item: TranscriptItem): void {
 		this.view.upsert({ ...item, revision: ++this.revision });
+	}
+
+	private showAssistant(item: AssistantItem): void {
+		this.upsert(this.display?.update(item) ?? item);
+	}
+
+	private startDisplay(): MessageDisplay | undefined {
+		if (!this.runtime.hasMessageDisplay) return undefined;
+		const { replays } = this;
+		return new MessageDisplay(this.runtime.displayText, (item) => {
+			// A replay shows the original messages under new rows.
+			if (this.replays !== replays) return;
+			this.upsert(item);
+			this.onDisplay();
+		});
 	}
 
 	replay(): void {
@@ -123,6 +144,8 @@ export class TranscriptFeed {
 		this.lastAnswer = "";
 		this.totals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
 		const session = this.runtime.sessionManager;
+		this.replays++;
+		this.display = undefined;
 		this.replaying = true;
 		try {
 			for (const entry of session.getBranch()) this.entry(entry);
@@ -142,6 +165,7 @@ export class TranscriptFeed {
 					this.pendingAssistant = event.message;
 					this.assistantBlocks = event.message.content.map((part) => ({ ...part }));
 					this.changedBlocks.clear();
+					this.display = this.startDisplay();
 					this.assistant = {
 						id: this.id("assistant"),
 						kind: "assistant",
@@ -201,7 +225,7 @@ export class TranscriptFeed {
 				this.groups.clear();
 				this.heldReads.clear();
 				if (this.assistant) {
-					this.upsert({ ...this.assistant, streaming: false });
+					this.showAssistant({ ...this.assistant, streaming: false });
 					this.assistant = undefined;
 					this.assistantVisible = false;
 				}
@@ -389,8 +413,9 @@ export class TranscriptFeed {
 		this.assistant = streaming ? item : undefined;
 		this.assistantVisible = streaming && visible;
 		if (hasBody || hasThinking || active || message.stopReason === "error" || message.stopReason === "aborted") {
-			this.upsert(item);
+			this.showAssistant(item);
 		}
+		if (!streaming) this.display = undefined;
 	}
 
 	resetPreviews(): void {

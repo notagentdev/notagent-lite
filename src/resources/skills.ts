@@ -177,6 +177,7 @@ async function loadSkillFile(
 		baseDir,
 		sourceInfo: source,
 		disableModelInvocation: fields["disable-model-invocation"] === true,
+		...(fields.hooks === undefined || fields.hooks === null ? {} : { hooks: fields.hooks }),
 	};
 }
 

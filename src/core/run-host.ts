@@ -40,6 +40,10 @@ export class SessionRunHost implements RunHost {
 	private physicalThinkingLevel?: ThinkingLevel;
 	private exposedTools = new Set<string>();
 	private sentForcedTokens?: number;
+	/** Whether the last attempt ran tools. */
+	receivedToolResults = false;
+	/** Whether a hook ended the last attempt. */
+	endedByHook = false;
 
 	constructor(
 		generation: Generation,
@@ -61,6 +65,8 @@ export class SessionRunHost implements RunHost {
 		this.turnMessages.length = 0;
 		this.failed = failed;
 		this.turnIndex = -1;
+		this.receivedToolResults = false;
+		this.endedByHook = false;
 	}
 
 	private startTurn(): void {
@@ -367,7 +373,7 @@ export class SessionRunHost implements RunHost {
 		}
 	}
 
-	async finishTurn(turn: RunTurn, signal: AbortSignal): Promise<"continue" | undefined> {
+	async finishTurn(turn: RunTurn, signal: AbortSignal): Promise<"continue" | "end" | undefined> {
 		const generation = this.generation;
 		const messageEntryId = generation.messageIds.get(turn.message);
 		if (!messageEntryId) throw new Error("Turn message was not committed");
@@ -378,6 +384,9 @@ export class SessionRunHost implements RunHost {
 		});
 		const outcome =
 			turn.message.stopReason === "error" ? "error" : turn.message.stopReason === "aborted" ? "aborted" : "completed";
+		if (turn.toolResults.length) this.receivedToolResults = true;
+		await this.ownMaintenance(generation.claude.postToolBatch(turn.message, turn.toolResults, signal));
+		this.endedByHook = generation.claude.takeTurnStop();
 		await this.ownMaintenance(this.flushDeferred(signal));
 		if (signal.aborted || outcome === "aborted") return;
 		this.boundaryDispatched = true;
@@ -386,7 +395,7 @@ export class SessionRunHost implements RunHost {
 			{ type: "turn_end", turnIndex: this.turnIndex, ...turn, messageEntryId, toolResultEntryIds, outcome },
 			signal,
 		);
-		return continued ? "continue" : undefined;
+		return this.endedByHook ? "end" : continued ? "continue" : undefined;
 	}
 
 	emit(event: RunEvent): void {

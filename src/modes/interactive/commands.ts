@@ -64,17 +64,17 @@ export function createCommands(host: CommandHost) {
 		if (draft.editorImages) host.attachImages(draft.editorImages);
 	};
 	// The last model the user picks becomes the global default, so the next start opens with it.
-	const setModel = async (selected: ModelOption) => {
+	const setModel = async (selected: ModelOption, source: "command" | "picker") => {
 		const model = runtime.modelRuntime.getModel(selected.provider, selected.id);
 		if (!model) throw new Error(`Unknown model ${selected.provider}/${selected.id}`);
-		await runtime.setModel(model, { persist: true });
+		await runtime.setModel(model, { persist: true, source });
 	};
 	const model = async (query: string) => {
 		const available = await runtime.modelRuntime.getAvailable(undefined, { signal: host.signal });
 		const exact =
 			available.find(({ provider, id }) => `${provider}/${id}` === query) ??
 			(available.filter(({ id }) => id === query).length === 1 ? available.find(({ id }) => id === query) : undefined);
-		if (exact) return setModel(exact);
+		if (exact) return setModel(exact, "command");
 		const choice = await choose<ModelOption>(
 			(done) =>
 				new ModelSelector(host.context(), {
@@ -86,7 +86,7 @@ export function createCommands(host: CommandHost) {
 					onCancel: () => done(),
 				}),
 		);
-		if (choice) await setModel(choice);
+		if (choice) await setModel(choice, "picker");
 	};
 
 	const thinking = async (args: string) => {
@@ -331,6 +331,14 @@ export function createCommands(host: CommandHost) {
 							value: manager.getShellEdits(),
 						},
 						{
+							kind: "boolean",
+							id: "claude-hooks",
+							label: "Hooks of Claude Code",
+							description:
+								"Also run the hooks in the Claude Code settings of the user and of trusted projects; applies after /new or /reload",
+							value: manager.getClaudeHooks().user === true && manager.getClaudeHooks().project === true,
+						},
+						{
 							kind: "enum",
 							id: "steering",
 							label: "Steering mode",
@@ -372,6 +380,9 @@ export function createCommands(host: CommandHost) {
 								break;
 							case "shell-edits":
 								manager.setShellEdits(value === true);
+								break;
+							case "claude-hooks":
+								manager.setClaudeHooks(value === true);
 								break;
 							case "prompt-history":
 								manager.setHistoryPersistence(value === true ? "save-all" : "none");
@@ -489,7 +500,10 @@ export function createCommands(host: CommandHost) {
 			theme: { description: "Select a theme", run: theme },
 			login: { description: "Add provider credentials", run: auth.login },
 			logout: { description: "Remove stored provider credentials", run: auth.logout },
-			hooks: { description: "Show loaded hooks and recent faults", run: () => notices.hooks(host.hooks()) },
+			hooks: {
+				description: "Show loaded hooks and recent faults",
+				run: () => notices.hooks(host.hooks(), runtime.claudeHooks),
+			},
 			reload: { description: "Reload configuration and project resources", run: host.reload },
 			copy: { description: "Copy the last assistant answer", run: host.copy },
 			hotkeys: {

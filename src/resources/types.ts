@@ -84,6 +84,8 @@ export interface Skill {
 	baseDir: string;
 	sourceInfo: SourceInfo;
 	disableModelInvocation: boolean;
+	/** Hooks in Claude Code format, as the frontmatter holds them. They run once the skill is invoked. */
+	hooks?: unknown;
 }
 
 export interface LoadSkillsResult {

@@ -1,5 +1,6 @@
 import type { Provider } from "@earendil-works/pi-ai";
 import type { ModelRegistryContract as ModelRegistry, VirtualModelDefinition } from "../models/index.ts";
+import type { ElicitationPolicy } from "./elicitation.ts";
 import { createEventBus } from "./event-bus.ts";
 import { McpServers } from "./mcp-servers.ts";
 import type { EventBus, ExtensionActions, ExtensionError, ExtensionRuntime, ProviderConfig } from "./types.ts";
@@ -111,6 +112,7 @@ export interface HostedExtensionRuntime extends ExtensionRuntime {
 	createContext(owner?: string): ReturnType<ExtensionRuntime["createContext"]>;
 	modelRegistryFor(owner?: string): ModelRegistry;
 	modelPreparers: Map<string, () => Promise<void>>;
+	elicitationPolicy?: ElicitationPolicy;
 	toolChanged(owner: string, name: string): void;
 }
 

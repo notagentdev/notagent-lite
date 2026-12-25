@@ -122,6 +122,7 @@ const fields = {
 	autoSessionName: boolean,
 	shellFileChanges: boolean,
 	shellEdits: boolean,
+	claudeHooks: shape({ user: boolean, project: boolean, plugins: strings }),
 	sessionDir: string,
 	httpProxy: string,
 	httpIdleTimeoutMs: timeout,

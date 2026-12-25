@@ -16,14 +16,16 @@ import type {
 	ToolDefinition,
 	ToolRendererResolver,
 } from "../extensions/index.ts";
+import { openBrowser } from "../process/index.ts";
 import { loadMcpConfig, type McpServerConfigPatch, type McpServerEntry, updateMcpServerConfig } from "./config.ts";
+import { askUser } from "./elicitation.ts";
 import { getMcpToolExposure, possibleExposures } from "./exposure.ts";
 import { untilAborted } from "./network.ts";
 import type { McpSignInPrompt } from "./oauth.ts";
 import { createMcpOutputStore } from "./output.ts";
 import type { McpResourceServer } from "./resources.ts";
 import { loadMcpRuntime } from "./runtime.lazy.ts";
-import type { McpCredentialEnvironment, McpServerConnection, McpTransportFactory } from "./runtime.ts";
+import type { McpCredentialEnvironment, McpElicitation, McpServerConnection, McpTransportFactory } from "./runtime.ts";
 import type { McpToolDetails } from "./tools.ts";
 import { type McpManager, type McpMenuView, showMcpManager } from "./ui.ts";
 
@@ -49,6 +51,7 @@ export interface McpExtensionOptions {
 	suppressPromptSection?: boolean;
 	toolRenderer?: (...args: [...Parameters<ToolRendererResolver>, label?: string]) => ReturnType<ToolRendererResolver>;
 	managerView?: McpMenuView;
+	openBrowser?: (url: string) => Promise<boolean>;
 	login?: (
 		context: ExtensionContext,
 		name: string,
@@ -121,7 +124,9 @@ function hasHostRegistration(pi: Parameters<ExtensionFactory>[0]): pi is HostedT
 		"replaceRegisteredTools" in pi &&
 		typeof pi.replaceRegisteredTools === "function" &&
 		"prepareModelRequests" in pi &&
-		typeof pi.prepareModelRequests === "function"
+		typeof pi.prepareModelRequests === "function" &&
+		"elicitationPolicy" in pi &&
+		typeof pi.elicitationPolicy === "function"
 	);
 }
 
@@ -139,7 +144,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 	return (pi) => {
 		if (options.disabled) return;
 		if (!hasHostRegistration(pi)) throw new Error("MCP requires the notagent-lite extension host");
-		const { replaceRegisteredTools, prepareModelRequests } = pi;
+		const { replaceRegisteredTools, prepareModelRequests, elicitationPolicy } = pi;
 		let current: Generation | undefined;
 		const allowTool = options.allowTool ?? (() => true);
 		if (options.disabled === undefined)
@@ -208,6 +213,17 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				{ createMcpToolDefinition },
 				{ createMcpResourceToolDefinitions },
 			] = await Promise.all([loadMcpRuntime(), import("./tools.ts"), import("./resources.ts")]);
+			const elicitation: McpElicitation = {
+				available: () => context.hasUI || elicitationPolicy()?.canAnswer() === true,
+				answer: async (request, signal) => {
+					const open = options.openBrowser ?? openBrowser;
+					const ask = context.hasUI ? () => askUser(request, context.ui, open, signal) : undefined;
+					const policy = elicitationPolicy();
+					if (policy) return policy.resolve(request, ask, signal);
+					return (await ask?.()) ?? { action: "cancel" };
+				},
+				completed: (server) => elicitationPolicy()?.completed(server),
+			};
 			const credentials = new McpOAuthCredentialStore(agentDir);
 			const log = createMcpLog(agentDir);
 			const closing = new AbortController();
@@ -467,6 +483,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 								: undefined),
 						credentialEnvironment: options.credentialEnvironment,
 						providerToken: (provider) => context.modelRegistry.getApiKeyForProvider(provider),
+						elicitation,
 					});
 					connections.set(entry.name, connection);
 					if (entry.config.enabled !== false) launch(connection);

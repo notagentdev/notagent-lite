@@ -25,6 +25,8 @@ export async function getProjectTrustPaths(cwd: string, agentDir = getAgentDir()
 		...Object.values(SYSTEM_PROMPT_FILES).map((name) => join(notagentLite.dir, name)),
 		pi.skills,
 		pi.prompts,
+		join(resolve(cwd), ".claude", "settings.json"),
+		join(resolve(cwd), ".claude", "settings.local.json"),
 		...agentSkills,
 		...context,
 	];

@@ -123,8 +123,16 @@ export type ShellDefinition = Omit<Definition, "execute"> & {
 	): ReturnType<Execute>;
 };
 
+/** What a command gets before it runs: shell code in front of it, or variables. */
+export interface ShellEnvironment {
+	script?: string;
+	env?: Readonly<Record<string, string>>;
+}
+
 export interface ShellSessionPolicy {
 	tasks?: ShellTaskManager;
+	/** The environment that hooks of this session set up. */
+	environment?: (dialect: ToolName) => Promise<ShellEnvironment | undefined>;
 	/** Starts recording the files that a foreground command changes; undefined when there is nothing to record. */
 	trackChanges?: (command: string, cwd: string, signal?: AbortSignal) => Promise<ChangeTracker | undefined>;
 }
@@ -385,7 +393,12 @@ function define(
 	return {
 		...metadata(name, cwd, options, backend),
 		async execute(...[, input, signal, onUpdate, ctx]) {
-			const spawn = spawnContext(input.command, cwd, options, ctx);
+			const prepare = options.operations ? undefined : options.session?.environment;
+			const dialect = (backend?.dialect ?? name) === "bash" ? "bash" : "powershell";
+			const prepared = prepare ? await prepare(dialect) : undefined;
+			const command = prepared?.script ? `${prepared.script}\n${input.command}` : input.command;
+			const base = spawnContext(command, cwd, options, ctx);
+			const spawn = prepared?.env ? { ...base, env: { ...base.env, ...prepared.env } } : base;
 			const tracked = input.run_in_background || options.operations ? undefined : options.session?.trackChanges;
 			const tracker = tracked ? await tracked(input.command, spawn.cwd, signal) : undefined;
 			try {

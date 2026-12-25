@@ -43,6 +43,9 @@ export async function runInitialPrompts(
 		exitCode = Math.max(exitCode, status, Number(failed));
 	};
 	try {
+		// A SessionStart hook can supply the first prompt. The prompts of the command line follow it.
+		const supplied = await runtime.sessionReady(signal);
+		if (supplied !== undefined) await run(supplied);
 		if (initialMessage !== undefined || initialImages?.length) await run(initialMessage ?? "", initialImages);
 		for (const message of messages) await run(message);
 		signal?.throwIfAborted();
@@ -74,7 +77,9 @@ export async function runPrintMode(runtime: SessionRuntime, options: OneShotOpti
 	const outcome = await runInitialPrompts(runtime, options);
 	const { last } = outcome;
 	if (!outcome.aborted && last && last.stopReason !== "error" && last.stopReason !== "aborted") {
-		const text = last.content.flatMap((block) => (block.type === "text" ? [`${block.text}\n`] : [])).join("");
+		const original = last.content.flatMap((block) => (block.type === "text" ? [`${block.text}\n`] : [])).join("");
+		const displayed = await runtime.displayedText(last);
+		const text = displayed === undefined ? original : `${displayed}\n`;
 		await Promise.all([options.output.write(text), options.output.drain()]);
 	}
 	return outcome.exitCode;

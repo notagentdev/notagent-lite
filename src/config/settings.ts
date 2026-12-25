@@ -13,6 +13,7 @@ import { expandHome, getAgentDir, getAgentPaths, getProjectPaths } from "./paths
 import { validateSettings } from "./settings-validation.ts";
 import type {
 	CacheWarmingMode,
+	ClaudeHookSettings,
 	CodemodeSettings,
 	CompactionModelOverride,
 	DefaultProjectTrust,
@@ -759,6 +760,14 @@ export class SettingsManager implements SettingsManagerContract {
 
 	setShellFileChanges(enabled: boolean): void {
 		this.update("global", { shellFileChanges: enabled });
+	}
+
+	getClaudeHooks(): ClaudeHookSettings {
+		return this.settings.claudeHooks ?? {};
+	}
+
+	setClaudeHooks(enabled: boolean): void {
+		this.update("global", { claudeHooks: { ...this.settings.claudeHooks, user: enabled, project: enabled } });
 	}
 
 	getShellEdits(): boolean {

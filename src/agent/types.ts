@@ -77,6 +77,8 @@ interface ToolCallContext {
 export interface AfterToolContext extends ToolCallContext {
 	result: Awaited<ReturnType<ExecutableTool["execute"]>>;
 	isError: boolean;
+	/** The run time of the tool without its policies. */
+	durationMs?: number;
 }
 
 type MessageEndEvent = Extract<AgentEvent, { type: "message_end" }>;

@@ -203,6 +203,8 @@ export interface PromptOptions {
 export interface ModelMutationOptions {
 	/** Persist the new value to global defaults. Defaults to session-only. */
 	persist?: boolean;
+	/** Where a model switch comes from. Default: `"sdk"`. */
+	source?: "command" | "picker" | "sdk";
 }
 
 /** Result from cycleModel() */

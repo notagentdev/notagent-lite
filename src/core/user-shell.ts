@@ -71,7 +71,12 @@ export async function userShell(
 			backend: {
 				...backend,
 				async run(command, options) {
-					const child = await backend.run(command, options);
+					const dialect = backend.dialect === "bash" ? "bash" : "powershell";
+					const prepared = await generation.claude.shellEnvironment(dialect);
+					const child = await backend.run(prepared?.script ? `${prepared.script}\n${command}` : command, {
+						...options,
+						env: prepared?.env ? { ...options.env, ...prepared.env } : options.env,
+					});
 					void child.done.then(
 						(outcome) => {
 							localOutcome = outcome;

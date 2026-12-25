@@ -10,3 +10,4 @@ export { convertToLlm } from "./request.ts";
 export { SessionRuntime } from "./runtime.ts";
 export type { RequestUsage } from "./stats.ts";
 export type * from "./types.ts";
+export { loadConfiguredClaudeHooks } from "./workspace.ts";

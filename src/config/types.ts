@@ -94,6 +94,16 @@ export type PackageSource =
 			themes?: string[];
 	  };
 
+/** Must match `ClaudeHookSources` in `src/hooks`. */
+export interface ClaudeHookSettings {
+	/** Hooks in `settings.json` of the Claude Code configuration directory. */
+	user?: boolean;
+	/** Hooks in `.claude/settings.json` and `.claude/settings.local.json` of a trusted project. */
+	project?: boolean;
+	/** Directories of Claude Code plugins whose hooks run. */
+	plugins?: string[];
+}
+
 export type CodemodeMode = "on" | "only";
 
 export interface CodemodeSettings {
@@ -125,6 +135,12 @@ export interface Settings {
 
 	/** Guide the model to make small, mechanical file changes in the shell. Default: false. */
 	shellEdits?: boolean;
+
+	/**
+	 * Which hooks of a Claude Code installation run here too: those of the user's and the project's Claude Code
+	 * settings, and those of the plugins in the listed directories. Default: none.
+	 */
+	claudeHooks?: ClaudeHookSettings;
 
 	/** JSON Schema reference. */
 	$schema?: string;
@@ -639,6 +655,11 @@ export interface SettingsManager {
 	getShellFileChanges(): boolean;
 
 	setShellFileChanges(enabled: boolean): void;
+
+	getClaudeHooks(): ClaudeHookSettings;
+
+	/** Turns the hooks of the user's and the project's Claude Code settings on or off. */
+	setClaudeHooks(enabled: boolean): void;
 
 	getShellEdits(): boolean;
 

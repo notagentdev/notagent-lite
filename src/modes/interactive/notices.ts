@@ -1,5 +1,11 @@
 import type { RuntimeEvent } from "../../core/index.ts";
-import type { HookDeclaration, HookLoadDiagnostic } from "../../hooks/index.ts";
+import {
+	type ClaudeHook,
+	describeHandler,
+	type HookDeclaration,
+	type HookLoadDiagnostic,
+	UNTRIGGERED_CLAUDE_EVENTS,
+} from "../../hooks/index.ts";
 import { SessionBusyError } from "../../session/index.ts";
 import { type NoticeItem, sanitizeText, type Transcript } from "../../ui/index.ts";
 
@@ -56,18 +62,22 @@ export class Notices {
 		return text;
 	}
 
-	hooks(declarations: readonly HookDeclaration[] | undefined): void {
-		if (!declarations) this.show("The runtime did not provide its loaded hook declarations.");
-		else if (!declarations.length) this.show("No hook declarations loaded.");
-		else
-			this.show(
-				declarations
-					.map(
-						({ event, source, command, matcher, timeout_ms }) =>
-							`${event} · ${source} · ${command}${matcher ? ` · ${matcher}` : ""} · ${timeout_ms}ms`,
-					)
-					.join("\n"),
-			);
+	hooks(declarations: readonly HookDeclaration[] | undefined, claude: readonly ClaudeHook[] = []): void {
+		const lines = [
+			...(declarations ?? []).map(
+				({ event, source, command, matcher, timeout_ms }) =>
+					`${event} · ${source} · ${command}${matcher ? ` · ${matcher}` : ""} · ${timeout_ms}ms`,
+			),
+			...claude.map((hook) => {
+				const { event, matcher, handler, origin } = hook;
+				const details = [event, origin.source, handler.type, describeHandler(hook), matcher, handler.if];
+				if (UNTRIGGERED_CLAUDE_EVENTS.has(event)) details.push("this event does not occur here");
+				return details.filter(Boolean).join(" · ");
+			}),
+		];
+		if (lines.length) this.show(lines.join("\n"));
+		else if (!declarations) this.show("The runtime did not provide its loaded hook declarations.");
+		else this.show("No hook declarations loaded.");
 		if (this.loadDiagnostics.size) this.show([...this.loadDiagnostics].join("\n"), "warning");
 		if (this.faults.length) this.show(this.faults.join("\n"), "warning");
 	}
@@ -84,6 +94,16 @@ export class Notices {
 				this.show(text, "warning");
 				break;
 			}
+			case "hook_message":
+				if (event.level === "warning") {
+					this.faults.push(event.message);
+					if (this.faults.length > 20) this.faults.shift();
+				}
+				this.show(
+					event.label ? `${event.label} says: ${event.message}` : event.message,
+					event.level === "warning" ? "warning" : "status",
+				);
+				break;
 			case "hook_load_diagnostic":
 				this.hookDeclaration(event.diagnostic);
 				break;

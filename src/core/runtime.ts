@@ -10,7 +10,7 @@ import { type RuntimeEvent, SessionEvents } from "./events.ts";
 import { bindExtensionActions } from "./extension-bindings.ts";
 import { measureContext } from "./fold-host.ts";
 import { Generation } from "./generation.ts";
-import { isTaskNotification, PromptInput, type PromptPreflight } from "./input.ts";
+import { isNotice, PromptInput, type PromptPreflight } from "./input.ts";
 import { awaitPolicy, ExtensionPolicyTimeout } from "./policy.ts";
 import { runPromptLoop } from "./prompt-run.ts";
 import { discoverResources } from "./resources.ts";
@@ -56,6 +56,8 @@ export class SessionRuntime {
 					await this.shell?.completion;
 					await generation.recoverInterruptedTools(signal);
 					await this.flushBash(generation, signal);
+					generation.claude.cancelIdleNotice();
+					await generation.claude.ready(signal);
 				},
 			},
 			options,
@@ -71,6 +73,8 @@ export class SessionRuntime {
 			this.whenReady(generation, () =>
 				this.sendCustomMessage(message, { deliverAs: "followUp", triggerTurn: true, onlyIfIdle: true }),
 			);
+		generation.claude.wake = (message) =>
+			this.whenReady(generation, () => this.sendCustomMessage(message, { triggerTurn: true }));
 		bindExtensionActions(this, generation, sharesModels);
 		if (this.bindings) this.bindMode(generation, this.bindings);
 	}
@@ -168,13 +172,16 @@ export class SessionRuntime {
 			);
 		for (const diagnostic of generation.resources.getDiagnostics())
 			this.events.emit({ type: "resource_diagnostic", diagnostic });
-		generation.observeHook({
-			event: "SessionStart",
-			source:
-				reason === "startup"
-					? (this.options.startSource ?? (generation.session.getEntryCount() > featureEntries ? "resume" : "new"))
-					: reason,
-		});
+		const source =
+			reason === "startup"
+				? (this.options.startSource ?? (generation.session.getEntryCount() > featureEntries ? "resume" : "new"))
+				: reason;
+		generation.observeHook({ event: "SessionStart", source });
+		if (reason === "reload") return;
+		const launch = reason === "startup";
+		// Claude Code calls a new session after the launch "clear".
+		const claudeSource = source === "new" ? (launch ? "startup" : "clear") : source;
+		generation.claude.start(claudeSource, launch, launch ? this.options.setup : undefined);
 	}
 
 	get phase() {
@@ -344,7 +351,7 @@ export class SessionRuntime {
 	clearQueue() {
 		const generation = this.generation;
 		generation.pausedQueue = false;
-		return generation.queueInputs(generation.queue.clear(isTaskNotification));
+		return generation.queueInputs(generation.queue.clear(isNotice));
 	}
 	getContextUsage() {
 		const generation = this.generation;
@@ -447,6 +454,7 @@ export class SessionRuntime {
 			(aborted) => {
 				const interrupted = aborted || outcome?.status === "aborted";
 				if (started) this.observeStop(generation, interrupted, outcome);
+				if (!this.disposed) generation.claude.settled(started && interrupted, outcome);
 				const event: AgentSettledEvent = {
 					type: "agent_settled",
 					aborted: interrupted,
@@ -527,6 +535,36 @@ export class SessionRuntime {
 		}
 	}
 
+	/** The hooks in Claude Code format that are active now, with those of invoked skills. */
+	get claudeHooks() {
+		return this.generation.claude.hooks;
+	}
+
+	/** Waits for the SessionStart hooks. Returns the first prompt when one supplied it. */
+	async sessionReady(signal?: AbortSignal): Promise<string | undefined> {
+		const { claude } = this.generation;
+		await claude.ready(signal);
+		return claude.initialUserMessage;
+	}
+
+	/** The user typed something, so the session does not wait for them. */
+	noteInput(): void {
+		this.generation.claude.userInput();
+	}
+
+	get hasMessageDisplay(): boolean {
+		return this.generation.claude.has("MessageDisplay");
+	}
+
+	/** Runs the MessageDisplay hooks for the next lines of a streaming message. */
+	displayText = (messageId: string, index: number, final: boolean, delta: string): Promise<string> =>
+		this.generation.claude.displayText(messageId, index, final, delta);
+
+	/** What the MessageDisplay hooks made of a completed message, outside the terminal interface. */
+	displayedText(message: AgentMessage): Promise<string> | undefined {
+		return this.generation.claude.displayed(message);
+	}
+
 	get sessionTitlePreview(): string | undefined {
 		return this.generation.sessionTitlePreview;
 	}
@@ -597,6 +635,8 @@ export class SessionRuntime {
 	): Promise<boolean> {
 		this.checkActive();
 		const generation = this.generation;
+		const switchSource = options?.source ?? (source === "cycle" ? "command" : "sdk");
+		await generation.claude.preModelSwitch(model, switchSource);
 		return generation.writes.run(async () => {
 			const auth =
 				model.api === VIRTUAL_MODEL_API
@@ -620,6 +660,7 @@ export class SessionRuntime {
 				generation.settings.setDefaultModel(model.id);
 			}
 			generation.notifyExtension({ type: "model_select", model, previousModel, source });
+			generation.claude.postModelSwitch(previousModel, model, switchSource);
 			return true;
 		});
 	}
@@ -735,6 +776,9 @@ export class SessionRuntime {
 							this.stopShellTasks(old),
 						]);
 						old.observeHook({ event: "SessionEnd", reason });
+						await old.claude.end(reason);
+						if (reason === "reload") next.claude.inherit(old.claude);
+						await old.claude.close();
 					} finally {
 						old.acceptJournalActions = false;
 						await old.writes.flush();
@@ -914,10 +958,12 @@ export class SessionRuntime {
 			if (wasActive) {
 				await this.shutdownExtensions(generation, "quit");
 				await generation.hook({ event: "SessionEnd", reason: "quit" });
+				await generation.claude.end("quit");
 			}
 		} catch (error) {
 			errors.push(error);
 		}
+		await generation.claude.close();
 		generation.acceptJournalActions = false;
 		await generation.writes.flush();
 		generation.extensions.invalidate();

@@ -9,6 +9,7 @@ export {
 	resolveExperimental,
 } from "./experimental.ts";
 export { formatJson, isRecord, linkedFile, parseJsonObject, readOptionalFile, withFileLock } from "./files.ts";
+export { blankComments } from "./json-text.ts";
 export {
 	APP_NAME,
 	CONFIG_DIR_NAME,

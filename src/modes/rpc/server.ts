@@ -396,6 +396,7 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 			const record = wireEvent(event);
 			if (record) send(record);
 			else if (event.type === "observer_error") report(event.error);
+			else if (event.type === "hook_message") report(event.label ? `${event.label}: ${event.message}` : event.message);
 			else if ("diagnostic" in event) report(diagnosticText(event));
 			else if (event.type === "session_recovered") {
 				report(

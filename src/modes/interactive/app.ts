@@ -259,7 +259,7 @@ export class InteractiveApp {
 		this.transcript = new Transcript({ ...transcriptOptions, trackScrollback: mode === "regular" });
 		this.startupRows = new Transcript(transcriptOptions);
 		this.startupNotices = new Notices(this.startupRows);
-		this.feed = new TranscriptFeed(this.transcript, runtime);
+		this.feed = new TranscriptFeed(this.transcript, runtime, () => this.changed());
 		this.notices = new Notices(this.transcript);
 		this.shells = new ShellPreview(
 			runtime,
@@ -519,7 +519,10 @@ export class InteractiveApp {
 			this.focused = focused;
 			this.scheduler.setBlinkAllowed(focused && !this.dialogs.active);
 		});
-		this.tui.addInputListener(() => (!this.acceptingInput && !this.dialogs.active ? { consume: true } : undefined));
+		this.tui.addInputListener(() => {
+			this.runtime.noteInput();
+			return !this.acceptingInput && !this.dialogs.active ? { consume: true } : undefined;
+		});
 	}
 
 	/** Asks the terminal for its background. A terminal that never answers leaves the fallback fade (black or white). */
@@ -993,6 +996,13 @@ export class InteractiveApp {
 			case "queue_update":
 			case "queue_changed":
 				this.refreshPending();
+				break;
+			case "hook_status":
+				if (event.message === undefined) this.restoreWorking();
+				else this.status.setState({ kind: "working", startedAt: this.runStartedAt ?? now, message: event.message });
+				break;
+			case "terminal_sequence":
+				if (this.terminalSession.started) this.tui.terminal.write(event.sequence);
 				break;
 		}
 		if (event.type === "message_end" || event.type === "entry_appended" || event.type === "compaction_end")

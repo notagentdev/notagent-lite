@@ -4,6 +4,7 @@ import type { ResourceDiagnostic } from "../resources/index.ts";
 import type { ReadonlySessionManager } from "../session/index.ts";
 import type { KeybindingsConfig, ThemeContract as Theme } from "../ui/index.ts";
 import { bindModelRegistry, createContexts, withRegistryOwner } from "./context.ts";
+import type { ElicitationPolicy } from "./elicitation.ts";
 import { errorMessage } from "./helpers.ts";
 import { createEventReducers } from "./reducers.ts";
 import { collectFirst, resolveCommands, resolveShortcuts } from "./registrations.ts";
@@ -296,6 +297,10 @@ export class ExtensionRunner implements RunnerContract {
 
 	getExtensionPaths(): string[] {
 		return this.extensions.filter((extension) => !extension.hidden).map((extension) => extension.path);
+	}
+
+	setElicitationPolicy(policy: ElicitationPolicy): void {
+		this.runtime.elicitationPolicy = policy;
 	}
 
 	prepareModelRequests(): Promise<void> {

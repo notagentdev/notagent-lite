@@ -1,4 +1,7 @@
-# Lifecycle hooks
+# Lifecycle hooks (native format)
+
+This is the older format, an array of declarations. notagent-lite also runs hooks in the format of Claude Code, which has
+more events and handler types: see [hooks in Claude Code format](claude-hooks.md).
 
 Source citations beginning with `core/`, `modes/`, `config.rs` or `main_app.rs` are relative to notagent's `crates/notagent/src/`. Other notagent paths are relative to its repository root. Pi citations are relative to the root of the [pi repository](https://github.com/earendil-works/pi) at commit `c11a73b`.
 

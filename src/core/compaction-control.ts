@@ -111,10 +111,16 @@ export async function runCompaction(
 		}
 		await generation.hook({ event: "PreCompact", reason, custom_instructions: customInstructions }, signal);
 		signal.throwIfAborted();
+		const verdict = await generation.claude.preCompact(reason, customInstructions, signal);
+		signal.throwIfAborted();
+		if (verdict.blocked) {
+			aborted = true;
+			return undefined;
+		}
 		fromExtension = override?.compaction !== undefined;
 		const summarized = {
 			...(override?.compaction ??
-				(await summarize(generation, model, preparation, reason, signal, customInstructions))),
+				(await summarize(generation, model, preparation, reason, signal, verdict.instructions))),
 			tokensBefore: override?.compaction?.tokensBefore ?? tokensBefore,
 		};
 		const extensionUsage = override?.compaction?.usage;
@@ -148,6 +154,7 @@ export async function runCompaction(
 		result = summarized;
 		generation.notifyExtension({ type: "session_compact", compactionEntry, fromExtension, reason, willRetry });
 		generation.observeHook({ event: "PostCompact", reason }, signal);
+		await generation.claude.compacted(reason, summarized.summary, signal);
 		return result;
 	} catch (error) {
 		aborted = signal.aborted || (error instanceof SummarizationError && error.aborted);

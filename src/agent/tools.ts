@@ -145,7 +145,10 @@ async function executeCall(batch: Batch, toolCall: AgentToolCall, tool: Executab
 	if (!signal.aborted && host.afterToolCall) {
 		try {
 			const overrides = await batch.grace.wait(() =>
-				host.afterToolCall?.({ assistantMessage, toolCall, args, result, isError: result.isError === true }, signal),
+				host.afterToolCall?.(
+					{ assistantMessage, toolCall, args, result, isError: result.isError === true, durationMs },
+					signal,
+				),
 			);
 			if (!signal.aborted && overrides) result = applyOverrides(result, overrides);
 		} catch (error) {

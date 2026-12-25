@@ -43,6 +43,9 @@ export function createJsonEventMapper(runtime: Pick<SessionRuntime, "getQueueSna
 			case "extension_error":
 			case "observer_error":
 			case "background_tasks_changed":
+			case "hook_message":
+			case "hook_status":
+			case "terminal_sequence":
 			case "session_recovered":
 				return;
 			case "queue_changed":

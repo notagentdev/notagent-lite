@@ -318,12 +318,14 @@ export async function buildServices(options: GenerationOptions) {
 	signal.addEventListener("abort", abortLoad, { once: true });
 	try {
 		signal.throwIfAborted();
-		const [{ ResourceLoader }, { loadHooks }, { ExtensionRunner }, { ModelRegistry }] = await Promise.all([
-			import("../resources/index.ts"),
-			import("../hooks/index.ts"),
-			import("../extensions/index.ts"),
-			import("../models/index.ts"),
-		]);
+		const [{ ResourceLoader }, { loadHooks }, { ExtensionRunner }, { ModelRegistry }, { loadConfiguredClaudeHooks }] =
+			await Promise.all([
+				import("../resources/index.ts"),
+				import("../hooks/index.ts"),
+				import("../extensions/index.ts"),
+				import("../models/index.ts"),
+				import("../core/index.ts"),
+			]);
 		reportSettings(settings, report);
 		if (args.useTheme) settings.applyOverrides({ theme: args.useTheme });
 		if (args.tuiMode) settings.applyOverrides({ tuiMode: args.tuiMode });
@@ -363,8 +365,9 @@ export async function buildServices(options: GenerationOptions) {
 						.filter(({ kind }) => kind === "prompts")
 						.map(({ path, sourceInfo }) => ({ path, metadata: sourceInfo })),
 		};
-		const [hookConfig] = await Promise.all([
+		const [hookConfig, claudeConfig] = await Promise.all([
 			loadHooks({ agentDir, cwd, projectTrusted }),
+			loadConfiguredClaudeHooks({ agentDir, cwd, projectTrusted, settings, env: options.env }),
 			packagePaths.skillPaths.length || packagePaths.promptPaths.length
 				? resources.reload({ extensionPaths: packagePaths })
 				: undefined,
@@ -380,7 +383,8 @@ export async function buildServices(options: GenerationOptions) {
 			resources,
 			shell,
 			hookShell,
-			hooks: hookConfig.hooks,
+			hooks: claudeConfig.config.disabled ? [] : hookConfig.hooks,
+			claudeHooks: claudeConfig.config,
 			agentDir,
 			projectTrusted,
 			extensions,
@@ -388,7 +392,7 @@ export async function buildServices(options: GenerationOptions) {
 		return {
 			dependencies,
 			parsed,
-			hookDiagnostics: hookConfig.diagnostics,
+			hookDiagnostics: [...hookConfig.diagnostics, ...claudeConfig.diagnostics],
 			themePaths: [
 				...(absolutePaths(args.themes, options.cwd) ?? []),
 				...(args.noThemes ? [] : packages.filter(({ kind }) => kind === "themes").map(({ path }) => path)),

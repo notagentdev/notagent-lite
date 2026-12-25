@@ -110,6 +110,8 @@ async function readEntries(source: string, diagnostics: HookLoadDiagnostic[]): P
 
 	const entries = isObject(parsed) ? parsed.hooks : parsed;
 	if (Array.isArray(entries)) return entries;
+	// Hooks in Claude Code format, which loadClaudeHooks reads.
+	if (isObject(entries) || (isObject(parsed) && parsed.disableAllHooks !== undefined)) return [];
 	diagnostics.push(declarationWarning(source, "expected an array of hooks, or an object with a hooks array"));
 	return [];
 }

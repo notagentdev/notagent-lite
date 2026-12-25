@@ -2,6 +2,7 @@ import type { Provider } from "@earendil-works/pi-ai";
 import type { TSchema } from "typebox";
 import type { ModelRouteRequest, VirtualModelDefinition } from "../models/index.ts";
 import { withRegistryOwner } from "./context.ts";
+import type { ElicitationPolicy } from "./elicitation.ts";
 import { createEventBus, subscribeOwned } from "./event-bus.ts";
 import { execExtensionCommand } from "./exec.ts";
 import { errorMessage, isRecord } from "./helpers.ts";
@@ -25,6 +26,8 @@ export interface HostedToolRegistration extends ExtensionAPI {
 		tools: readonly ToolDefinition<TParams, TDetails, TState>[],
 	): void;
 	prepareModelRequests(prepare: () => Promise<void>): void;
+	/** The hooks around requests of MCP servers for user input. */
+	elicitationPolicy(): ElicitationPolicy | undefined;
 }
 
 const markdownDefaults = ["user", "assistant", "assistant-thinking"] as const;
@@ -118,6 +121,10 @@ export function createExtensionAPI(
 			assertActive();
 			if (state !== "active") throw new Error("Model request preparation requires an active extension");
 			runtime.modelPreparers.set(owner, prepare);
+		},
+		elicitationPolicy() {
+			assertActive();
+			return runtime.elicitationPolicy;
 		},
 		registerCommand(name, options) {
 			assertActive();

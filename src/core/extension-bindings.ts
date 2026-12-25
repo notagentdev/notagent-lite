@@ -113,6 +113,7 @@ export function bindExtensionActions(runtime: SessionRuntime, generation: Genera
 		registerVirtualModel: (definition) => changeProvider(() => models.registerVirtualModel(definition)),
 		unregisterVirtualModel: (provider, id) => changeProvider(() => models.unregisterVirtualModel(provider, id)),
 	});
+	extensions.setElicitationPolicy(generation.claude.elicitationPolicy);
 	binding = false;
 	if (stagedRegistrationError) throw stagedRegistrationError;
 	extensions.bindCommandContext({

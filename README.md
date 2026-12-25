@@ -89,16 +89,19 @@ right after `/login`. A `baseUrl` in `models.json` moves Ollama or LM Studio to 
 - **Problem reports in unattended runs.** In print, JSON and RPC mode the agent can report a problem with
   its task or environment (a missing file, a rejected credential, a tool that fails silently) with
   `report_problem`. Reports go to stderr and into the session file; the run continues.
-- **Hooks.** Shell commands in `~/.notagent-lite/agent/hooks.json` (and `.notagent-lite/hooks.json` in
-  trusted projects) run at lifecycle events. `PreToolUse` and `UserPromptSubmit` can refuse. See
-  [hooks](docs/spec/hooks.md).
+- **Hooks in Claude Code format.** Commands, HTTP requests, MCP tools, prompts and small agents run at lifecycle
+  events and can refuse, change or continue the work. Declare them in `~/.notagent-lite/agent/hooks.json` or in the
+  `hooks` key of `settings.json` (in a trusted project also under `.notagent-lite/`). "Hooks of Claude Code" in
+  `/settings`, off by default, also runs those of your Claude Code settings. `/hooks` lists them. See
+  [hooks in Claude Code format](docs/spec/claude-hooks.md) and the older [native format](docs/spec/hooks.md).
 - **Extensions, skills and prompt templates** in pi's formats. Skills follow the
   [Agent Skills](https://agentskills.io/specification) format. Extensions load only from
   `~/.notagent-lite/agent/extensions`, `.notagent-lite/extensions` in trusted projects, `-e <path>` and
   pi packages (`notagent-lite install npm:<package>`), not from pi's own directories. What is supported is
   listed in [COMPATIBILITY.md](COMPATIBILITY.md).
 - **MCP, code mode and tool search** as built-in extensions. Configure servers in
-  `~/.notagent-lite/agent/mcp.json`; manage them with `/mcp` or `notagent-lite mcp`.
+  `~/.notagent-lite/agent/mcp.json`; manage them with `/mcp` or `notagent-lite mcp`. A server can ask you for
+  input in a form or send you to a web page.
 - **Sessions.** An append-only JSONL tree in pi's format under `~/.notagent-lite/agent/sessions/`.
   `/resume`, `/tree` and `/fork` navigate it. `/fork` and `/tree` put the chosen prompt back into the editor with
   its images.
@@ -122,7 +125,8 @@ right after `/login`. A `baseUrl` in `models.json` moves Ollama or LM Studio to 
 - **Project trust.** Project settings, hooks, extensions, skills and context files load only in trusted
   projects. `--approve` (`-a`) trusts the project for one run.
 
-notagent-lite never asks for tool approval. Run it in an environment where that is acceptable.
+notagent-lite never asks for tool approval by itself; only a hook or an extension can ask or refuse. Run it in an
+environment where that is acceptable.
 
 ## Settings
 
@@ -131,6 +135,9 @@ notagent-lite never asks for tool approval. Run it in an environment where that 
 keeps them. If the file is a symbolic link, the file it points to is changed and the link stays.
 
 - `npmCommand` runs npm for packages through another command, such as `["mise", "exec", "node@24", "--", "npm"]`.
+- `claudeHooks` chooses which hooks of a Claude Code installation run here too: `{"user": true}` for `~/.claude`,
+  `{"project": true}` for `.claude` in a trusted project, `{"plugins": ["<directory>"]}` for plugins. Default: none.
+- `disableAllHooks` turns off every hook.
 - `websocketConnectTimeoutMs` limits the time to open a WebSocket to a provider.
 - `httpProxy` and `httpIdleTimeoutMs` from pi are accepted but have no effect yet.
 
@@ -147,6 +154,15 @@ notagent-lite --approve --session-id <uuid> --append-system-prompt brief.md "Rea
 - `--session-id` opens or creates the session with that exact ID; `--session <id>` resumes it later.
 - `--append-system-prompt` takes text or a file path.
 - Hooks report the agent's state (turn started, stopped, interrupted) to the multiplexer.
+- A `Stop` hook can keep a worker going until its work is done, up to eight times in a row. This one runs the tests and
+  gives their output back to the model when they fail:
+
+  ```json
+  { "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "npm test >&2 || exit 2", "timeout": 300 }] }] } }
+  ```
+
+- `--init-only` runs the `Setup` and `SessionStart` hooks and exits; `--init` and `--maintenance` run the `Setup` hooks
+  before a print run.
 
 ## How it differs from pi
 

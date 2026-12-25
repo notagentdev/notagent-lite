@@ -7,6 +7,7 @@ import { VIRTUAL_MODEL_API } from "../models/index.ts";
 import { expandPromptTemplate, expandSkillCommand } from "../resources/index.ts";
 import type { CustomMessage } from "../session/index.ts";
 import { TASK_NOTIFICATION_TYPE } from "../tools/index.ts";
+import { type Expansion, HOOK_CONTEXT_TYPE, hookContext } from "./claude-hooks.ts";
 import { runCompaction } from "./compaction-control.ts";
 import type { CreateSessionRuntimeOptions } from "./create.ts";
 import { measureContext } from "./fold-host.ts";
@@ -18,8 +19,12 @@ type CustomContent = Pick<CustomMessage, "customType" | "content" | "display" | 
 type IdleOffer = { message: CustomContent; signal?: AbortSignal };
 type RunInput = Extract<AgentMessage, { role: "user" | "custom" }>;
 
-export function isTaskNotification(message: AgentMessage): boolean {
-	return message.role === "custom" && message.customType === TASK_NOTIFICATION_TYPE;
+/** A queued message that the user did not write: the result of a background task or of a background hook. */
+export function isNotice(message: AgentMessage): boolean {
+	return (
+		message.role === "custom" &&
+		(message.customType === TASK_NOTIFICATION_TYPE || message.customType === HOOK_CONTEXT_TYPE)
+	);
 }
 
 function customMessage(message: CustomContent): CustomMessage {
@@ -28,6 +33,14 @@ function customMessage(message: CustomContent): CustomMessage {
 
 function userMessage(text: string, images?: ImageContent[]): RunInput {
 	return { role: "user", content: [{ type: "text", text }, ...(images ?? [])], timestamp: Date.now() };
+}
+
+interface PreparedInput {
+	text: string;
+	/** The prompt before templates and skill commands were expanded. */
+	typed: string;
+	expansion?: Expansion;
+	images?: ImageContent[];
 }
 
 export type PromptPreflight = (generation: Generation, signal: AbortSignal) => Promise<AgentMessage[] | undefined>;
@@ -64,11 +77,28 @@ export class PromptInput {
 		return command ? { command, args: match?.[2] ?? "" } : undefined;
 	}
 
-	private async expand(generation: Generation, text: string): Promise<string> {
-		const template = expandPromptTemplate(text, generation.resources.getPrompts().prompts);
-		return generation.settings.getEnableSkillCommands()
-			? expandSkillCommand(template, generation.resources.getSkills().skills)
+	private async expand(generation: Generation, text: string): Promise<Pick<PreparedInput, "text" | "expansion">> {
+		const { prompts } = generation.resources.getPrompts();
+		const { skills } = generation.resources.getSkills();
+		const template = expandPromptTemplate(text, prompts);
+		const expanded = generation.settings.getEnableSkillCommands()
+			? await expandSkillCommand(template, skills)
 			: template;
+		const [, command, args = ""] = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text) ?? [];
+		if (command === undefined || expanded === text) return { text: expanded };
+		const skill = command.startsWith("skill:")
+			? skills.find(({ name }) => name === command.slice("skill:".length))
+			: undefined;
+		const source = (skill ?? prompts.find(({ name }) => name === command))?.sourceInfo;
+		return {
+			text: expanded,
+			expansion: {
+				name: skill?.name ?? command,
+				args,
+				source: source?.origin === "package" ? "plugin" : (source?.scope ?? "user"),
+				skill,
+			},
+		};
 	}
 
 	private async input(
@@ -76,7 +106,7 @@ export class PromptInput {
 		text: string,
 		options: PromptOptions,
 		signal?: AbortSignal,
-	): Promise<{ text: string; images?: ImageContent[] } | undefined> {
+	): Promise<PreparedInput | undefined> {
 		const { images, source = "interactive", streamingBehavior, expandPromptTemplates = true } = options;
 		const result = await awaitPolicy(
 			() => generation.extensions.emitInput(text, images, source, streamingBehavior),
@@ -85,7 +115,8 @@ export class PromptInput {
 		if (result.action === "handled") return undefined;
 		const body = result.action === "transform" ? result.text : text;
 		return {
-			text: expandPromptTemplates ? await this.expand(generation, body) : body,
+			...(expandPromptTemplates ? await this.expand(generation, body) : { text: body }),
+			typed: body,
 			images: result.action === "transform" ? (result.images ?? images) : images,
 		};
 	}
@@ -130,6 +161,7 @@ export class PromptInput {
 				{ messageType: "user", prompt: input.text, images: input.images },
 				signal,
 				options.preflightResult,
+				input,
 			);
 		});
 	};
@@ -162,7 +194,7 @@ export class PromptInput {
 		const kind = options.streamingBehavior;
 		if (!kind) throw new Error("Delivery mode is required during agent activity");
 		const message = userMessage(input.text, input.images);
-		const context = await submit(generation, input.text, signal);
+		const context = await submit(generation, input, signal);
 		this.ports.checkActive();
 		if (generation !== this.ports.current() || !generation.acceptActions)
 			throw new Error("Input belongs to an inactive session");
@@ -267,7 +299,7 @@ export class PromptInput {
 			retryTasks &&
 			this.ports.isIdle() &&
 			!this.admitting.has(generation) &&
-			generation.queue.snapshot().some(({ message }) => isTaskNotification(message)) &&
+			generation.queue.snapshot().some(({ message }) => isNotice(message)) &&
 			this.ports.drain(generation)
 		)
 			return;
@@ -305,6 +337,7 @@ export class PromptInput {
 		trigger: BeforeAgentStartTrigger | undefined,
 		signal: AbortSignal,
 		disposition?: PromptOptions["preflightResult"],
+		typed?: PreparedInput,
 	): Promise<AgentMessage[] | undefined> {
 		await this.ports.beforePrompt(generation, signal);
 		generation.applyPendingFolding();
@@ -320,7 +353,7 @@ export class PromptInput {
 				throw new Error(`No API key found for "${model.provider}"`);
 		}
 		if (!trigger && !generation.queue.pendingCount) return;
-		const context = trigger?.messageType === "user" ? await submit(generation, trigger.prompt, signal) : undefined;
+		const context = typed ? await submit(generation, typed, signal) : undefined;
 		await generation.prepareModelRequests(signal);
 		if (
 			model &&
@@ -368,18 +401,16 @@ export class PromptInput {
 
 async function submit(
 	generation: Generation,
-	prompt: string,
+	input: PreparedInput,
 	signal?: AbortSignal,
 ): Promise<CustomMessage | undefined> {
 	signal?.throwIfAborted();
-	const result = await generation.hook({ event: "UserPromptSubmit", prompt }, signal);
+	const result = await generation.hook({ event: "UserPromptSubmit", prompt: input.text }, signal);
 	signal?.throwIfAborted();
 	if (result?.status === "cancelled") throw new Error("Prompt hook was cancelled");
 	if (result?.decision === "deny") throw new Error(result.reason);
-	if (result?.context)
-		return customMessage({
-			customType: "hook_context",
-			content: [{ type: "text", text: result.context }],
-			display: false,
-		});
+	const native = result?.context ? [{ type: "text" as const, text: result.context }] : [];
+	const texts = await generation.claude.submitPrompt(input, signal);
+	const content = [...native, ...hookContext(texts).content];
+	return content.length ? customMessage({ customType: HOOK_CONTEXT_TYPE, content, display: false }) : undefined;
 }

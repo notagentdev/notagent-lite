@@ -1,5 +1,5 @@
-import { getAgentDir } from "../config/index.ts";
-import { loadHooks } from "../hooks/index.ts";
+import { blankComments, getAgentDir } from "../config/index.ts";
+import { loadClaudeHooks, loadHooks } from "../hooks/index.ts";
 import {
 	createMutationCoordinator,
 	resolveSearchBackend,
@@ -8,6 +8,15 @@ import {
 } from "../tools/index.ts";
 import type { SessionDependencies } from "./create.ts";
 import type { SessionEvents } from "./events.ts";
+
+/** Loads the hooks in Claude Code format from the sources that the settings enable. */
+export function loadConfiguredClaudeHooks({
+	settings,
+	...options
+}: Pick<Parameters<typeof loadClaudeHooks>[0], "agentDir" | "cwd" | "projectTrusted" | "env"> &
+	Pick<SessionDependencies, "settings">) {
+	return loadClaudeHooks({ ...options, sources: settings.getClaudeHooks(), cleanSettings: blankComments });
+}
 
 export async function prepareWorkspace(
 	dependencies: SessionDependencies,
@@ -26,12 +35,19 @@ export async function prepareWorkspace(
 		await settings.reload();
 	}
 	if (reloadResources) await resources.reload({ projectTrusted });
-	const hookConfig = !dependencies.hooks && agentDir ? await loadHooks({ agentDir, cwd, projectTrusted }) : undefined;
-	for (const diagnostic of hookConfig?.diagnostics ?? []) report({ type: "hook_load_diagnostic", diagnostic });
-	const hooks = dependencies.hooks ?? hookConfig?.hooks;
+	const [hookConfig, claudeConfig] = await Promise.all([
+		!dependencies.hooks && agentDir ? loadHooks({ agentDir, cwd, projectTrusted }) : undefined,
+		!dependencies.claudeHooks && agentDir
+			? loadConfiguredClaudeHooks({ agentDir, cwd, projectTrusted, settings })
+			: undefined,
+	]);
+	for (const diagnostic of [...(hookConfig?.diagnostics ?? []), ...(claudeConfig?.diagnostics ?? [])])
+		report({ type: "hook_load_diagnostic", diagnostic });
+	const claudeHooks = dependencies.claudeHooks ?? claudeConfig?.config;
+	const hooks = claudeHooks?.disabled ? [] : (dependencies.hooks ?? hookConfig?.hooks);
 	const hookShell =
 		dependencies.hookShell ??
-		(hooks?.length && settings.getShellCommandPrefix() && shell.executable
+		((hooks?.length || claudeHooks?.hooks.length) && settings.getShellCommandPrefix() && shell.executable
 			? await resolveShellBackend({ shell: shell.dialect, shellPath: shell.executable })
 			: shell);
 	const searchBackend = toolOptions?.searchBackend ?? (await resolveSearchBackend({ cwd, signal }));
@@ -41,6 +57,7 @@ export async function prepareWorkspace(
 		projectTrusted,
 		hookShell,
 		hooks,
+		claudeHooks,
 		toolOptions: {
 			...toolOptions,
 			agentDir: toolAgentDir,

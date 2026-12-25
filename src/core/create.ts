@@ -8,7 +8,7 @@ import type {
 	SessionStartEvent,
 	ToolDefinition,
 } from "../extensions/index.ts";
-import type { HookDeclaration } from "../hooks/index.ts";
+import type { ClaudeHookConfig, HookDeclaration } from "../hooks/index.ts";
 import type { ModelRuntime, ScopedModel, StreamOptions } from "../models/index.ts";
 import type { ResourceExtensionPaths, ResourceLoader } from "../resources/index.ts";
 import type { SessionManager } from "../session/index.ts";
@@ -28,6 +28,8 @@ export interface SessionDependencies {
 	/** A backend invocation for hooks that omits the interactive shell prefix. */
 	hookShell?: ShellRunner;
 	hooks?: readonly HookDeclaration[];
+	/** Hooks in Claude Code format. */
+	claudeHooks?: ClaudeHookConfig;
 	projectTrusted?: boolean;
 	extensions?: ExtensionRunner;
 	/** Agent directory for tool subprocesses and automatic hook discovery. */
@@ -70,6 +72,8 @@ export interface CreateSessionRuntimeOptions extends SessionDependencies {
 	ui?: ExtensionUIContext;
 	mode?: ExtensionMode;
 	startSource?: string;
+	/** Runs the Setup hooks before the first SessionStart hooks. */
+	setup?: "init" | "maintenance";
 	onShutdown?: () => void;
 	reportStartup?: ConstructorParameters<typeof SessionRuntime>[1];
 	streamOptions?: RequestOptions;

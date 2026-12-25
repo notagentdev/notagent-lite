@@ -21,6 +21,8 @@ export async function runPromptLoop(
 	);
 	let failed: AssistantMessage | undefined;
 	let overflowTried = false;
+	/** How often Stop hooks continued the turn without a tool call in between. */
+	let stopContinuations = 0;
 	let admission: Parameters<SessionRunHost["admitStartup"]>[1] = queueOnly ? "queue" : "initial";
 	let outcome: RunOutcome = { status: "aborted", messages: [] };
 	while (!signal.aborted) {
@@ -73,10 +75,19 @@ export async function runPromptLoop(
 		await host.flushDeferred();
 		if (emptyDrain) return outcome;
 		const boundary = outcome.status === "failed" ? "error" : outcome.status;
+		if (host.receivedToolResults) stopContinuations = 0;
+		// A turn that a hook ended runs no Stop hooks. Queued prompts continue the turn on their own.
+		const hooksContinue: boolean =
+			outcome.status === "completed" &&
+			!host.endedByHook &&
+			!generation.queue.pendingCount &&
+			(await generation.claude.stop(outcome.messages, stopContinuations, signal));
+		if (hooksContinue) stopContinuations++;
 		const resumed = await applyBoundary(generation, { type: "agent_before_settle", outcome: boundary }, signal);
-		if (!resumed && (outcome.status !== "completed" || !generation.queue.pendingCount)) return outcome;
+		if (!resumed && !hooksContinue && (outcome.status !== "completed" || !generation.queue.pendingCount))
+			return outcome;
 		failed = undefined;
-		admission = resumed ? "continue" : "queue";
+		admission = resumed || hooksContinue ? "continue" : "queue";
 	}
 	if (signal.aborted) outcome = { status: "aborted", messages: outcome.messages };
 	retry.finish(outcome, generation.events);

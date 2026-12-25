@@ -646,6 +646,9 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	/** Group the tool belongs to, for example its MCP server. */
 	namespace?: ToolNamespace;
 
+	/** The MCP server that provides the tool, and where its definition comes from. */
+	mcpServer?: { name: string; source: "user" | "project" | "plugin" };
+
 	/**
 	 * For tools that reach other tools (such as `codemode`, which calls them, and `tool_search`, which
 	 * loads them): which tools a call with `input` may reach. `"all"`, or the words of the input that

@@ -45,6 +45,9 @@ export interface Args {
 	noContextFiles?: boolean;
 	verbose?: boolean;
 	offline?: boolean;
+	init?: boolean;
+	initOnly?: boolean;
+	maintenance?: boolean;
 	listModels?: string | true;
 	help?: boolean;
 	version?: boolean;
@@ -80,6 +83,9 @@ function toggle(
 		| "noContextFiles"
 		| "verbose"
 		| "offline"
+		| "init"
+		| "initOnly"
+		| "maintenance"
 		| "help"
 		| "version"
 	>,
@@ -312,6 +318,9 @@ const options: Option[] = [
 	toggle("noContextFiles", "--no-context-files, -nc", "Skip project context files"),
 	toggle("verbose", "--verbose", "Show verbose startup information"),
 	toggle("offline", "--offline", "Use local package and model catalog data"),
+	toggle("init", "--init", "Run the Setup hooks for init before the prompts of a print run"),
+	toggle("maintenance", "--maintenance", "Run the Setup hooks for maintenance before the prompts of a print run"),
+	toggle("initOnly", "--init-only", "Run the Setup and SessionStart hooks, then exit"),
 	{
 		names: "--list-models",
 		value: "[search]",

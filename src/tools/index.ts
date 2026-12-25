@@ -39,6 +39,7 @@ export { type FileChange, type FileChanges, fileChangesOf } from "./shell/file-c
 export * from "./shell/index.ts";
 export {
 	type ShellDefinition,
+	type ShellEnvironment,
 	type ShellOperationsOptions,
 	type ShellSessionPolicy,
 	ShellToolError,

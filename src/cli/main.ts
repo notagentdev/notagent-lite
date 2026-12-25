@@ -60,7 +60,12 @@ interface StartOptions {
 	onModeHandoff: () => void;
 }
 
-export function resolveMode(args: Pick<Args, "mode" | "print">, stdinIsTTY?: boolean, stdoutIsTTY?: boolean): AppMode {
+export function resolveMode(
+	args: Pick<Args, "mode" | "print" | "initOnly">,
+	stdinIsTTY?: boolean,
+	stdoutIsTTY?: boolean,
+): AppMode {
+	if (args.initOnly) return "print";
 	if (args.mode === "rpc" || args.mode === "json") return args.mode;
 	return args.print || !stdinIsTTY || !stdoutIsTTY ? "print" : "interactive";
 }
@@ -79,6 +84,9 @@ function eventDiagnostics(event: RuntimeEvent, report: (message: string) => void
 		return;
 	}
 	switch (event.type) {
+		case "hook_message":
+			report(event.label ? `${event.label}: ${event.message}` : event.message);
+			return;
 		case "extension_error":
 			report(`Extension ${event.error.extensionPath} (${event.error.event}): ${event.error.error}`);
 			return;
@@ -162,7 +170,7 @@ export async function main(argv: readonly string[], options: MainOptions = {}): 
 				watching = watchSignals(streams.signals, controller, abortRuntime, options.platform, options.ipcOnly);
 			}
 			const stdinText =
-				!args.help && !listing && mode !== "rpc" && !streams.stdin.isTTY
+				!args.help && !args.initOnly && !listing && mode !== "rpc" && !streams.stdin.isTTY
 					? readPipedStdin(streams.stdin, controller.signal).catch((error: unknown) => {
 							controller.abort(error);
 							return "";
@@ -401,7 +409,7 @@ async function start({
 			signal,
 			reportStartupWarning,
 		);
-		if (mode !== "interactive") {
+		if (mode !== "interactive" && !args.initOnly) {
 			const model = selection.model;
 			if (!model) throw new Error("No available model. Use --model or --list-models.");
 			if (model.api !== VIRTUAL_MODEL_API && !(await dependencies.models.checkAuth(model.provider, { signal })))
@@ -428,6 +436,12 @@ async function start({
 			activeTools,
 			folding: settings.getContextFolding(),
 			startSource,
+			setup:
+				args.initOnly || (args.init && mode !== "interactive")
+					? "init"
+					: args.maintenance && mode !== "interactive"
+						? "maintenance"
+						: undefined,
 			onShutdown: () => {
 				extensionRequestedShutdown = true;
 				controller.abort();
@@ -556,6 +570,10 @@ async function start({
 		if (activeTools) runtime.setActiveTools(activeTools);
 		await runtime.initialize();
 		signal.throwIfAborted();
+		if (args.initOnly) {
+			await runtime.sessionReady(signal);
+			return 0;
+		}
 		if (!output) throw new Error("Headless mode requires an output channel.");
 		const oneShot = { ...initial, output, signal, reportError: report };
 		return mode === "json"

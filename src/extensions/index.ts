@@ -8,6 +8,7 @@ export type {
 	ExtensionLocation,
 } from "./discovery.ts";
 export { createExtensionDiscovery } from "./discovery.ts";
+export type * from "./elicitation.ts";
 export { createEventBus } from "./event-bus.ts";
 export {
 	defineTool,

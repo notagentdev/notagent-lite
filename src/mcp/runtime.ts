@@ -21,8 +21,10 @@ import {
 	parseWwwAuthenticate,
 } from "@earendil-works/pi-mcp/oauth";
 import { APP_NAME, ConfigValueResolver, expandHome, isRecord, VERSION } from "../config/index.ts";
+import type { ElicitationAnswer, ElicitationRequest } from "../extensions/index.ts";
 import { type OwnedStdioProcess, spawnOwnedStdio } from "../process/index.ts";
 import type { McpServerEntry } from "./config.ts";
+import { readElicitation } from "./elicitation.ts";
 import { inheritedMcpEnvironment } from "./environment.ts";
 import type { createMcpLog } from "./log.ts";
 import { isCredentialHeader, secureFetch, untilAborted } from "./network.ts";
@@ -63,6 +65,43 @@ interface ConnectionOptions {
 	fetch?: McpFetch;
 	startTimeoutMs?: number;
 	credentialEnvironment?: McpCredentialEnvironment;
+	elicitation?: McpElicitation;
+}
+
+/** Answers requests of a server for input from the user. */
+export interface McpElicitation {
+	/** Whether somebody can answer. Servers learn it when they connect. */
+	available(): boolean;
+	answer(request: ElicitationRequest, signal: AbortSignal): Promise<ElicitationAnswer>;
+	completed(server: string): void;
+}
+
+/** A time limit that stands still while the server waits for the user. */
+class Deadline {
+	readonly #controller = new AbortController();
+	#timer?: NodeJS.Timeout;
+	#left: number;
+	#since = 0;
+	readonly signal = this.#controller.signal;
+
+	constructor(ms: number) {
+		this.#left = ms;
+		this.resume();
+	}
+
+	resume(): void {
+		clearTimeout(this.#timer);
+		this.#since = performance.now();
+		this.#timer = setTimeout(() => {
+			this.#controller.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+		}, this.#left);
+		this.#timer.unref();
+	}
+
+	pause(): void {
+		clearTimeout(this.#timer);
+		this.#left = Math.max(0, this.#left - (performance.now() - this.#since));
+	}
 }
 
 export function errorMessage(error: unknown): string {
@@ -132,6 +171,8 @@ export class McpServerConnection {
 	#challenge?: OAuthChallenge;
 	#stderr?: PipeTransport;
 	#cleanup?: Promise<void>;
+	readonly #deadlines = new Set<Deadline>();
+	#dialogs = 0;
 	#secrets = new Set<string>();
 	state: State;
 	error?: string;
@@ -378,10 +419,12 @@ export class McpServerConnection {
 		const owner = new AbortController();
 		const signal = AbortSignal.any([startSignal, owner.signal]);
 		const config = this.entry.config;
+		const { elicitation } = this.#options;
 		const client = new McpClient({
 			name: APP_NAME,
 			version: VERSION,
 			requestTimeoutMs: this.timeoutMs,
+			...(elicitation?.available() ? { capabilities: { elicitation: { form: {}, url: {} } } } : {}),
 			...("command" in config ? { roots: [{ uri: pathToFileURL(this.#options.cwd).href, name: "Workspace" }] } : {}),
 		});
 		let open: Awaited<ReturnType<McpServerConnection["transport"]>> | undefined;
@@ -412,6 +455,12 @@ export class McpServerConnection {
 					this.changed();
 				}
 			});
+			if (elicitation) {
+				client.setRequestHandler("elicitation/create", (params, context) =>
+					this.elicit(elicitation, params, AbortSignal.any([context.signal, owner.signal])),
+				);
+				client.onNotification("notifications/elicitation/complete", () => elicitation.completed(this.entry.name));
+			}
 			client.onNotification("notifications/message", (params) => this.log("server", params));
 			client.onNotification("notifications/tools/list_changed", () => {
 				this.#refreshRequested = true;
@@ -450,6 +499,16 @@ export class McpServerConnection {
 			}
 			this.#cleanup = close();
 			throw error;
+		}
+	}
+
+	private async elicit(elicitation: McpElicitation, params: unknown, signal: AbortSignal): Promise<ElicitationAnswer> {
+		const request = readElicitation(this.entry.name, params);
+		if (this.#dialogs++ === 0) for (const deadline of this.#deadlines) deadline.pause();
+		try {
+			return await elicitation.answer(request, signal);
+		} finally {
+			if (--this.#dialogs === 0) for (const deadline of this.#deadlines) deadline.resume();
 		}
 	}
 
@@ -561,20 +620,39 @@ export class McpServerConnection {
 		options: McpRequestOptions,
 		toolCall = false,
 	): Promise<T> {
+		const deadline = new Deadline(options.timeoutMs ?? this.timeoutMs);
+		if (this.#dialogs) deadline.pause();
+		this.#deadlines.add(deadline);
 		const signal = AbortSignal.any([
 			this.#lifetime.signal,
-			AbortSignal.timeout(options.timeoutMs ?? this.timeoutMs),
+			deadline.signal,
 			...(options.signal ? [options.signal] : []),
 		]);
+		// The client would count the time that the user takes to answer a request of the server.
+		const request = { ...options, signal, timeoutMs: Number.POSITIVE_INFINITY };
+		try {
+			return await this.runWithClient(operation, request, signal, toolCall);
+		} finally {
+			deadline.pause();
+			this.#deadlines.delete(deadline);
+		}
+	}
+
+	private async runWithClient<T>(
+		operation: (client: McpClient, options: McpRequestOptions) => Promise<T>,
+		request: McpRequestOptions,
+		signal: AbortSignal,
+		toolCall: boolean,
+	): Promise<T> {
 		const client = await untilAborted(this.open(), signal);
 		try {
-			return await operation(client, { ...options, signal });
+			return await operation(client, request);
 		} catch (error) {
 			signal.throwIfAborted();
 			if (error instanceof McpSessionExpiredError) {
 				await untilAborted(this.retire(client), signal);
 				const next = await untilAborted(this.open(), signal);
-				return operation(next, { ...options, signal });
+				return await operation(next, request);
 			}
 			if (
 				this.oauthUrl &&
@@ -584,7 +662,7 @@ export class McpServerConnection {
 				this.error = this.redact(errorMessage(error));
 				this.changed();
 			}
-			if (!toolCall && transient(error)) return operation(client, { ...options, signal });
+			if (!toolCall && transient(error)) return await operation(client, request);
 			throw error;
 		}
 	}

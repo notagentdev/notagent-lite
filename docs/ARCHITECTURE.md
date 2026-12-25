@@ -37,7 +37,7 @@ src/
   fold/         context folding: planning, projection step, the context_fold tool, reminders
   compaction/   compaction and branch summaries
   tools/        file and shell tools; shell task manager; output limits
-  hooks/        shell-command lifecycle hooks
+  hooks/        lifecycle hooks: native format, and claude/ for the format of Claude Code
   config/       paths, settings, project trust, credentials
   models/       model runtime on pi-ai: providers, custom providers, model resolution, thinking levels
   resources/    system prompt, context files, skills, prompt templates
@@ -242,7 +242,9 @@ is the step to take if one of them matters in practice.
 - **Extension API** — `src/extensions/types.ts`: pi's `ExtensionAPI`, contexts, events, `ToolDefinition`.
   Built-in tools are `ToolDefinition`s; their terminal rendering lives in `ui/`, not in `tools/`.
 - **Hooks and extensions** see the same lifecycle points. Order at a blocking point: extension handlers
-  first, then hooks; the first denial wins.
+  first, then hooks in Claude Code format, then native hooks; the first denial wins. `hooks/claude/` reads the
+  declarations, runs the handlers and merges their answers; `core/claude-hooks.ts` builds the input of each event and
+  applies the answers to the run. See [hooks in Claude Code format](spec/claude-hooks.md).
 - **Tests** drive the model through pi-ai's faux provider; no test needs a network or a key.
 
 ## What is deliberately not in the core

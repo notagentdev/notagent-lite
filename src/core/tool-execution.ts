@@ -31,6 +31,13 @@ function hookFields(toolCall: Pick<AgentToolCall, "id" | "name">, args: unknown)
 	return { tool_call_id: toolCall.id, tool_name: toolCall.name, tool_input: args };
 }
 
+/** Policies change the arguments in place, because the caller runs the tool with the same object. */
+function replaceArguments(args: unknown, next: unknown): void {
+	if (typeof args !== "object" || args === null || typeof next !== "object" || next === null) return;
+	for (const name of Object.keys(args)) if (!Object.hasOwn(next, name)) Reflect.deleteProperty(args, name);
+	Object.assign(args, next);
+}
+
 export async function beforeTool(
 	generation: Generation,
 	toolCall: AgentToolCall,
@@ -41,23 +48,23 @@ export async function beforeTool(
 	const event: ToolCallEvent = { type: "tool_call", ...fields(toolCall, args, parent) };
 	const policy = await awaitPolicy(() => generation.extensions.emitToolCall(event), signal);
 	if (policy?.block) return { block: true, reason: policy.reason, terminate: policy.terminate };
-	if (typeof args === "object" && args !== null) {
-		for (const name of Object.keys(args)) if (!Object.hasOwn(event.input, name)) Reflect.deleteProperty(args, name);
-		Object.assign(args, event.input);
-	}
+	replaceArguments(args, event.input);
 	signal.throwIfAborted();
+	const claude = await generation.claude.preToolUse(toolCall, args, signal);
+	if (claude?.deny !== undefined) return { block: true, reason: claude.deny };
+	replaceArguments(args, claude?.args);
 	const verdict = await generation.hook({ event: "PreToolUse", ...hookFields(toolCall, args) }, signal);
 	if (verdict?.status === "completed" && verdict.decision === "deny")
 		return { block: true, reason: verdict.reason, terminate: true };
-	if (verdict?.status === "completed" && verdict.decision === "ask") {
-		const reason = verdict.reason ?? `Approval needed: ${toolCall.name}`;
-		const approved =
-			generation.extensions.hasUI() &&
-			(await awaitPolicy(
-				() => generation.extensions.getUIContext().confirm("Allow tool execution?", reason, { signal }),
-				signal,
-			));
-		if (!approved) return { block: true, reason, terminate: true };
+	const asked =
+		verdict?.status === "completed" && verdict.decision === "ask"
+			? (verdict.reason ?? `Approval needed: ${toolCall.name}`)
+			: undefined;
+	const reason = [claude?.ask, asked].filter(Boolean).join("\n");
+	if (reason) {
+		const answer = await generation.claude.requestPermission(toolCall, args, reason, signal);
+		if (answer.deny !== undefined) return { block: true, reason: answer.deny, terminate: answer.terminate };
+		replaceArguments(args, answer.args);
 	}
 	if ((toolCall.name === "write" || toolCall.name === "edit") && !isDeepStrictEqual(args, toolCall.arguments))
 		generation.events.emit({ type: "tool_execution_args", toolCallId: toolCall.id, toolName: toolCall.name, args });
@@ -71,6 +78,7 @@ export async function afterTool(
 	result: Result,
 	signal: AbortSignal,
 	parent?: string,
+	durationMs?: number,
 ): Promise<Awaited<ReturnType<NonNullable<RunHost["afterToolCall"]>>>> {
 	const event: ToolResultEvent = {
 		type: "tool_result",
@@ -90,7 +98,9 @@ export async function afterTool(
 		},
 		generation.signal,
 	);
-	return changed;
+	const current = { ...result, ...changed, content: changed?.content ?? result.content };
+	const replaced = await generation.claude.postToolUse(toolCall, args, current, durationMs, signal);
+	return replaced ? { ...changed, ...replaced } : changed;
 }
 
 function failure(error: unknown): Result {
@@ -149,7 +159,7 @@ async function nestedTool(
 				durationMs = Math.round(performance.now() - started);
 			}
 			if (!signal.aborted) {
-				const changed = await afterTool(generation, toolCall, input, result, signal, parent);
+				const changed = await afterTool(generation, toolCall, input, result, signal, parent, durationMs);
 				if (changed) {
 					result = { ...result, ...changed, content: changed.content ?? result.content };
 					if (changed.content !== undefined && !("structuredContent" in changed)) delete result.structuredContent;
@@ -167,8 +177,8 @@ async function nestedTool(
 export function toolHooks(generation: Generation): Pick<RunHost, "beforeToolCall" | "afterToolCall"> {
 	return {
 		beforeToolCall: ({ toolCall, args }, signal) => beforeTool(generation, toolCall, args, signal),
-		afterToolCall: ({ toolCall, args, result, isError }: AfterToolContext, signal) =>
-			afterTool(generation, toolCall, args, { ...result, isError }, signal),
+		afterToolCall: ({ toolCall, args, result, isError, durationMs }: AfterToolContext, signal) =>
+			afterTool(generation, toolCall, args, { ...result, isError }, signal, undefined, durationMs),
 	};
 }
 
