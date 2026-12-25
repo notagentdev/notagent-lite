@@ -63,6 +63,7 @@ const fields = {
 	followUpMode: queueMode,
 	theme: string,
 	contextFolding: boolean,
+	automaticFolding: boolean,
 	experimental: (value) =>
 		isRecord(value) && Object.entries(value).every(([name, v]) => !isExperimentalFeature(name) || boolean(v)),
 	compaction: shape({ enabled: boolean, ...compactionTokens, modelOverrides: record(shape(compactionTokens)) }),

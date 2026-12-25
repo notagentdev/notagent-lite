@@ -6,6 +6,8 @@ export {
 	experimentalFeatures,
 	experimentalNames,
 	isExperimentalFeature,
+	isOnByDefault,
+	onlyExperiments,
 	resolveExperimental,
 } from "./experimental.ts";
 export { formatJson, isRecord, linkedFile, parseJsonObject, readOptionalFile, withFileLock } from "./files.ts";

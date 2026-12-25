@@ -555,6 +555,10 @@ Frame (pinned by `a_written_file_previews_as_an_added_lines_diff`,
 (`+1`, `+2` in `toolDiffAdded`; both rows washed with `toolDiffAddedBg`; `+2` suffix
 `toolDiffAdded`; `Added 2 lines` muted.)
 
+**notagent-lite addition.** With the experiment `thenRun`, a `write` or `edit` call that has a `then_run`
+command shows `$ command` below its diff, then the output of the command as in the `bash` block (4.5). A
+failed change shows no command, because it did not run.
+
 ### 4.7 `edit` tool (notagent `patch`)
 
 `na/core/tools/edit.rs:327-468`, `519-648`. notagent's tool is called `patch` and is displayed as
@@ -842,6 +846,8 @@ custom message (`display: false`). The `context_fold` tool shows as an ordinary 
 **notagent-lite difference.** With both bounds omitted, the header is `● Context_fold (fold default range)`.
 With one bound, the call text is `(fold from <from>)` or `(fold through <to>)`.
 File recovery shows `● Context_fold (restore_to_file <id>)`, with the saved path in the ordinary result.
+Reading one folded result shows `● Context_fold (read <entry_id>)`. A fold the runtime made on its own shows
+as a status notice: `Folded <n> finished step(s) automatically, about <tokens> tokens`.
 
 ### 4.14 Compaction in progress
 

@@ -81,6 +81,34 @@ lookups toward the saved transcript and avoid a cache rewrite.
 unknown action `{other}`; use status, fold, restore_to_file, unfold or search
 ```
 
+**notagent-lite difference.** A fold carries a list of the tool results it hides, so the model can fetch
+exactly the one its summary left out. The planner builds the list when it accepts the fold and stores it
+as `index` in the fold record. The summary message shows it below the summary. A record without `index`
+keeps its earlier bytes.
+
+```text
+Folded results (id, tool, arguments, ~tokens). context_fold with action "read" and entry_id returns one:
+- {entryId} {tool} {arguments} ~{tokens}[ error]
+{count} more, smaller result(s) are not listed; action "search" finds them.
+```
+
+- A line names the entry id of the result, the tool, and the scalar arguments of its call in one line of at
+  most 80 characters.
+- Results below 200 estimated tokens are not listed. Above 40 results, the list keeps the 40 largest in
+  their order. The last line counts what is missing and is absent when nothing is.
+- Results a context edit removed and the exchanges of `context_fold` itself are not listed.
+- The list counts as part of the summary in the cache-saving check.
+- `read` takes the `entry_id` of any entry inside a fold in force, also one that `search` named. It returns
+  the call with its full arguments and the result. A text above 16,384 characters goes to a file, and the
+  result names the path. The fold stays in force.
+
+```text
+- read: returns one folded result by its `entry_id` from that list or from a search match. A long result is saved to a file instead. The fold stays in force and the prompt cache is preserved.
+Saved {entry_id} ({count} characters) to {path}. Use read or grep on this path.
+{entry_id} is not inside a fold in force. Use an id from the list below a fold's summary or from action "search".
+unknown action `{other}`; use status, fold, read, restore_to_file, unfold or search
+```
+
 **notagent-lite difference.** Summary guidance preserves the current task, exact evidence and lessons
 that later work can use. It drops material already accounted for.
 
@@ -205,6 +233,30 @@ endpoint so its text leaves the prompt with the work it describes. The hidden jo
 growth watermark stay independent of that additional step. If a context edit hides the newest step,
 the reminder waits until it can name a visible endpoint.
 
+**notagent-lite difference.** The runtime folds on its own when a reminder goes unanswered. The global
+setting `automaticFolding` controls this and is on by default; `/settings` shows it as "Automatic folding".
+A project value has no effect.
+
+- It is due where a second reminder would be: a reminder stands, no fold or unfold was accepted after it,
+  and the unfolded work grew by the threshold once more. After an unfold the model gets a reminder first.
+- It starts at the oldest unfolded step. The newest steps that together reach a fifth of the threshold stay
+  verbatim. The oldest-first and cache-saving checks apply; when they refuse, the reminder comes instead.
+- It takes no model request. In place of a summary it keeps the summaries of folds inside the range, the
+  text the model wrote in each step (500 characters per step, the newest 12,000 in total), the paths that
+  successful `edit` and `write` calls changed, and the list of folded results. Files a shell command
+  changed are not named.
+- The record carries `"automatic": true`. The chat shows one dim line for it, because no tool call does.
+- It does not happen when the model cannot call `context_fold`, because the originals would be out of reach.
+
+```text
+Folded automatically because the context reminder went unanswered. No summary was written.
+
+What you wrote during these steps, oldest first:
+- {text}
+
+Files changed with edit or write: {paths}
+```
+
 **notagent-lite difference.** Reminder template.
 
 ```text
@@ -212,6 +264,31 @@ the reminder waits until it can name a visible endpoint.
 ```
 
 A fold takes effect before the fullness check and needs no separate summarization request. Compaction preparation summarizes the same fold-enabled/disabled conversation projection, while selecting retained user input from raw entries. Successful compaction writes the ordinary checkpoint and rebuilds context. Older fold records stay on disk and cease applying beyond that checkpoint. Branching to before a fold, unfold, or checkpoint changes which operations are ancestors and replays the corresponding state. Resume rebuilds from entries and the current folding setting; disabling folding reveals history within the compaction window. [`core/agent_session.rs:3810–3852,4213–4267`; `core/compaction/compaction.rs:630–699`; `core/context_fold.rs:107–135`; `core/session_manager.rs:693–729,1936–1978,2064–2072`; `core/agent_session.rs:5018–5051`; `core/sdk.rs:67–72`; `crates/notagent/tests/context_fold_resume.rs:62–86`]
+
+## Packed results
+
+**notagent-lite addition.** With the experiment `packOutputs`, which is on by default, a large result does not stay in the context
+in full until the next fold.
+
+- Two requests carry the result in full. After that it becomes due if it has at least 8,192 characters, holds
+  only text and carries no `<system_reminder>`. The tool does not matter.
+- The context keeps the first and last 500 characters, cut at line ends, and a note with the entry ID.
+  `context_fold` with action `read` and that ID returns the original.
+- The change is an ordinary `context_edit` entry. The session file keeps the original, and folding,
+  compaction, branching and resume see the same context. A fold lists a packed result with its original size.
+- Packing re-sends what follows the first packed result without the prompt cache. It therefore waits until the
+  removed tokens are at least twice the re-sent ones. The newest step does not count, because no cache holds it
+  yet. At Anthropic's prices the rewrite is paid back after six requests.
+- It does not happen in a request that carries a new fold or reminder, when the model cannot call
+  `context_fold`, or when a payload hook can change the request.
+- The extra cache breakpoint sits on the newest fold summary or packed result, whichever comes last.
+
+```text
+[Packed {tool} result: {count} characters, start and end below. context_fold with action "read" and entry_id "{entry}" returns all of it.]
+{start}
+[...]
+{end}
+```
 
 ## Prompt cache
 

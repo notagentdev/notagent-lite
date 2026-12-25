@@ -34,6 +34,7 @@ export interface SimulatedSessionOptions {
 	script: Script;
 	cwd?: string;
 	folding: boolean;
+	automaticFolding?: boolean;
 	experimental?: Settings["experimental"];
 	/** Files the scripted model reads, written into the session's working directory. */
 	files: Record<string, string>;
@@ -84,7 +85,9 @@ export async function simulatedSession(options: SimulatedSessionOptions) {
 	const settings = SettingsManager.inMemory({
 		compaction: { enabled: false },
 		contextFolding: options.folding,
-		experimental: options.experimental,
+		automaticFolding: options.automaticFolding,
+		// Every scenario measures only what it names.
+		experimental: { thenRun: false, packOutputs: false, ...options.experimental },
 	});
 	const shell: SessionShell = options.shell ?? {
 		dialect: "bash",

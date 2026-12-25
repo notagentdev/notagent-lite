@@ -1,6 +1,7 @@
 import { type FoldAnalysis, type FoldInput, type IndexRange, type Step, toAnalysis } from "./folds.ts";
 import { foldMessageTokenBound } from "./message.ts";
 import { defaultEnd, foldBalance, paysOff, WAIT_FOR_REMINDER } from "./plan.ts";
+import { resultIndex } from "./result-index.ts";
 
 function startLine(analysis: FoldAnalysis, oldest: Step): string {
 	const preceding = analysis.foldBefore(oldest.start);
@@ -8,20 +9,21 @@ function startLine(analysis: FoldAnalysis, oldest: Step): string {
 	return `The next fold starts at ${oldest.id}.`;
 }
 
-/** The bound of a summary message over `range` with an empty summary: the room the header alone takes. */
-function headerTokens(analysis: FoldAnalysis, range: IndexRange): number {
+/** The bound of a summary message over `range` with an empty summary: the header and the list of results. */
+function frameTokens(analysis: FoldAnalysis, range: IndexRange): number {
 	return foldMessageTokenBound({
 		firstEntryId: "",
 		lastEntryId: "",
 		summary: "",
 		steps: analysis.steps.length,
 		foldedTokens: analysis.rawTokens(range.start, range.end),
+		index: resultIndex(analysis, range),
 	});
 }
 
 function defaultLine(analysis: FoldAnalysis, oldest: Step, newest: Step): string {
 	const range = { start: oldest.start, end: defaultEnd(newest).index };
-	const balance = foldBalance(analysis, range, headerTokens(analysis, range));
+	const balance = foldBalance(analysis, range, frameTokens(analysis, range));
 	const target = `The default fold ends at ${newest.id}, the newest finished step.`;
 	if (
 		analysis.crossingAt(range.start) !== undefined ||

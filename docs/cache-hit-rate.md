@@ -1,9 +1,8 @@
 # Prompt-cache hit rate of context folding (simulated)
 
-Scenarios A–G were measured on 2026-11-25 by `test/cache/chr.test.ts` (`npx vitest run test/cache`).
-Scenario H was measured on 2026-11-26 by the same test with the file recovery declaration. The new
-declaration increases the frame size, and status exchanges are slightly shorter without the window and
-percentage. The recovery row includes the path returned by the tool.
+All scenarios were measured on 2026-12-25 by `test/cache/chr.test.ts` (`npx vitest run test/cache`), with the
+list of folded results, the `read` action and automatic folding in place. I and J are new. The section
+"List of folded results" compares the others with the version before.
 
 ## Method
 
@@ -12,6 +11,8 @@ percentage. The recovery row includes the path returned by the tool.
   model `claude-sonnet-4-6`) sends real HTTP requests and parses real SSE. The provider is redirected the
   supported way: a `models.json` entry for the built-in `anthropic` provider with `baseUrl` and `apiKey`.
   pi-ai is not patched.
+- **Experiments are off** unless a scenario names one. A default session also has `thenRun` and `packOutputs` on;
+  K shows the effect of `packOutputs`.
 - **The endpoint is a simulation** (`test/cache/anthropic-simulator.ts`). It is a loopback server that
   answers from a scripted model and bills each request by Anthropic's published prompt-cache rules
   (<https://platform.claude.com/docs/en/build-with-claude/prompt-caching>, read 2026-11-25). Each rule is
@@ -57,37 +58,42 @@ Only one model's minimum length (1,024 tokens) is exercised.
 
 | Scenario | Requests | Cache read | Cache write | Uncached | Hit rate | Cost | Cost change |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| A, 34 reads, no folding | 35 | 1,262,929 | 75,766 | 0 | 94.3 % | 221,000 | – |
-| B, 34 reads, explicit fold at the old reminder endpoint | 36 | 787,288 | 79,075 | 0 | 90.9 % | 177,573 | −19.7 % |
-| A, 80 reads | 81 | 7,037,585 | 177,518 | 0 | 97.5 % | 925,656 | – |
-| C, 80 reads, 3 consecutive explicit folds | 84 | 2,115,528 | 186,091 | 0 | 91.9 % | 444,167 | −52.0 % |
-| A, 34 reads, 6-minute pause after read 22 | 36 | 1,263,061 | 124,999 | 0 | 91.0 % | 282,555 | – |
-| D, same pause, fold on return | 38 | 767,623 | 127,394 | 0 | 85.8 % | 236,005 | −16.5 % |
-| A, 48 reads | 49 | 2,524,945 | 106,734 | 0 | 95.9 % | 385,912 | – |
-| E, 48 reads, fold, extend, unfold 5.7 min later | 53 | 1,136,460 | 162,598 | 0 | 87.5 % | 316,894 | −17.9 % |
-| A, 40 reads | 41 | 1,750,705 | 89,038 | 0 | 95.2 % | 286,368 | – |
-| E, 40 reads, fold, extend, unfold 1.3 min later | 45 | 974,028 | 100,060 | 0 | 90.7 % | 222,478 | −22.3 % |
-| G1, 34 reads, summary-only fold at reminder | 36 | 764,378 | 76,784 | 0 | 90.9 % | 172,418 | −22.0 % |
-| G2, 12 reads, 5 early summary-only attempts | 18 | 110,830 | 28,292 | 0 | 79.7 % | 46,448 | −6.1 % |
-| G3, 34 reads, fold with next read | 35 | 762,341 | 76,784 | 0 | 90.8 % | 172,214 | −0.1 % |
-| A, 12 reads | 13 | 155,713 | 27,102 | 0 | 85.2 % | 49,449 | – |
-| F1, 5 small folds, refused (each attempt ends the turn) | 28 | 410,249 | 29,820 | 0 | 93.2 % | 78,300 | +58.3 % |
-| F1, the same 5 small folds forced past the guard | 28 | 250,521 | 71,360 | 0 | 77.8 % | 114,252 | +131.1 % |
-| F2, out-of-order and short fold refused, then fold to newest step (vs A, 34 reads) | 40 | 985,473 | 77,705 | 0 | 92.7 % | 195,679 | −11.5 % |
-| F2, the same, then fold to the old guard minimum | 40 | 1,234,913 | 102,649 | 0 | 92.3 % | 251,803 | +13.9 % |
-| F2, the short fold forced past the guard | 39 | 1,396,233 | 124,300 | 0 | 91.8 % | 294,998 | +33.5 % |
-| H, 42 reads, fold, unfold after 16 reads | 45 | 1,131,717 | 182,842 | 0 | 86.1 % | 341,724 | – |
-| H, same session, restore to file after 16 reads | 45 | 1,062,429 | 94,675 | 0 | 91.8 % | 224,587 | −34.3 % |
+| A, 34 reads, no folding | 35 | 1,265,241 | 75,834 | 0 | 94.3 % | 221,317 | – |
+| B, 34 reads, explicit fold at the old reminder endpoint | 36 | 799,173 | 79,581 | 0 | 90.9 % | 179,394 | −18.9 % |
+| A, 80 reads | 81 | 7,043,025 | 177,586 | 0 | 97.5 % | 926,285 | – |
+| C, 80 reads, 3 consecutive explicit folds | 84 | 2,161,953 | 187,063 | 0 | 92.0 % | 450,024 | −51.4 % |
+| A, 34 reads, 6-minute pause after read 22 | 36 | 1,265,373 | 125,135 | 0 | 91.0 % | 282,956 | – |
+| D, same pause, fold on return | 38 | 780,091 | 128,156 | 0 | 85.9 % | 238,204 | −15.8 % |
+| A, 48 reads | 49 | 2,528,209 | 106,802 | 0 | 95.9 % | 386,323 | – |
+| E, 48 reads, fold, extend, unfold 5.7 min later | 53 | 1,157,417 | 163,621 | 0 | 87.6 % | 320,268 | −17.1 % |
+| A, 40 reads | 41 | 1,753,425 | 89,106 | 0 | 95.2 % | 286,725 | – |
+| E, 40 reads, fold, extend, unfold 1.3 min later | 45 | 990,379 | 100,854 | 0 | 90.8 % | 225,105 | −21.5 % |
+| G1, 34 reads, summary-only fold at reminder | 36 | 776,353 | 77,299 | 0 | 90.9 % | 174,259 | −21.3 % |
+| G2, 12 reads, 5 early summary-only attempts | 18 | 116,659 | 28,673 | 0 | 80.3 % | 47,507 | −4.2 % |
+| G3, 34 reads, fold with next read | 35 | 773,801 | 77,299 | 0 | 90.9 % | 174,004 | −0.1 % |
+| A, 12 reads | 13 | 156,529 | 27,170 | 0 | 85.2 % | 49,615 | – |
+| F1, 5 small folds, refused (each attempt ends the turn) | 28 | 417,340 | 30,073 | 0 | 93.3 % | 79,325 | +59.9 % |
+| F1, the same 5 small folds forced past the guard | 28 | 257,688 | 71,557 | 0 | 78.3 % | 115,215 | +132.2 % |
+| F2, out-of-order and short fold refused, then fold to newest step (vs A, 34 reads) | 40 | 998,528 | 78,216 | 0 | 92.7 % | 197,623 | −10.7 % |
+| F2, the same, then fold to the old guard minimum | 40 | 1,246,938 | 103,057 | 0 | 92.4 % | 253,515 | +14.5 % |
+| F2, the short fold forced past the guard | 39 | 1,406,559 | 124,565 | 0 | 91.9 % | 296,362 | +33.9 % |
+| H, 42 reads, fold, unfold after 16 reads | 45 | 1,142,321 | 183,237 | 0 | 86.2 % | 343,278 | – |
+| H, same session, restore to file after 16 reads | 45 | 1,073,759 | 95,070 | 0 | 91.9 % | 226,213 | −34.1 % |
+| I, 80 reads, every reminder ignored, automatic folding off | 81 | 7,118,995 | 178,659 | 0 | 97.6 % | 935,223 | +1.0 % |
+| I, same session, automatic folding on | 81 | 4,062,772 | 190,396 | 0 | 95.5 % | 644,272 | −30.4 % |
+| J, 42 reads, fold, one folded result looked up through the saved transcript | 46 | 1,116,192 | 97,277 | 0 | 92.0 % | 233,215 | – |
+| J, same session, the result read by its listed id | 45 | 1,077,961 | 97,171 | 0 | 91.7 % | 229,260 | −1.7 % |
+| K, 80 reads, large results packed (`packOutputs`), no fold | 81 | 1,380,765 | 242,195 | 0 | 85.1 % | 440,820 | −52.4 % |
 
-Cost changes are against the matching A row, except G3, which is compared with G1.
+Cost changes are against the matching A row. G3 is compared with G1, H and J with their first row.
 B, C and E retain the old reminder policy and explicitly stop one step short of the new default.
 
 B around its fold (request 24 calls `context_fold`):
 
 | Request | 23 | 24 (fold call) | 25 (after the fold) | 26 | 27 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Cache read | 49,880 | 52,092 | 1,747 | 4,328 | 6,540 |
-| Cache write | 2,212 | 2,282 | 2,581 | 2,212 | 2,212 |
+| Cache read | 50,153 | 52,365 | 2,020 | 4,834 | 7,046 |
+| Cache write | 2,212 | 2,282 | 2,814 | 2,212 | 2,212 |
 | Uncached | 0 | 0 | 0 | 0 | 0 |
 
 ## What the assertions establish
@@ -98,23 +104,23 @@ B around its fold (request 24 calls `context_fold`):
 - **The request right after a legal fold.**
   - For a fold after an earlier one (C), the cache read reaches exactly up to the pinned summary of the
     previous fold. Only the replacement and the tail are written.
-  - For the first fold, the read covers tools and system (1,747 tokens). Only the 19-token first user
+  - For the first fold, the read covers tools and system (2,020 tokens). Only the 19-token first user
     prompt in front of the fold is written again: its entry was written once, more than 5 minutes earlier.
 - **Recovery.** From the next request on, each request again reads the whole previous request from cache.
   This is the baseline's steady state; in A it holds for every request. Only the request after each fold
   (and, in D, after the pause) misses.
 - **File recovery.** H folds at the first reminder and recovers the fold after 16 more reads, when the
-  pre-fold checkpoint has expired. The request after file recovery reads all 37,549 tokens of the prior
+  pre-fold checkpoint has expired. The request after file recovery reads all 37,944 tokens of the prior
   prompt from cache and writes 75 tokens for the new tool exchange. The request after `unfold` reads
-  1,867 tokens from cache and writes 88,242 tokens.
-- **Totals.** B costs 19.7 % less than A, C costs 52.0 % less, and D costs 16.5 % less than A with the same
+  2,020 tokens from cache and writes 88,242 tokens.
+- **Totals.** B costs 18.9 % less than A, C costs 51.4 % less, and D costs 15.8 % less than A with the same
   pause. B pays back after 3 reads, including the request for the fold itself.
-- **Default range.** G1 succeeds on its only fold call. The cache write drops from 2,581 tokens in B to
-  290 in G1 after the fold. G1 sends the summary and the fold exchange after the first user prompt. The
+- **Default range.** G1 succeeds on its only fold call. The cache write drops from 2,814 tokens in B to
+  532 in G1 after the fold. G1 sends the summary and the fold exchange after the first user prompt. The
   extra finished read in B is gone.
 - **Early summary-only calls.** In G2 the initial call has no finished step to fold. Folding the first
   refusal exchange would not shrink the context, so the second call is refused as well. The next three
-  calls pass. All five add a request each, and the simulated input cost is 6.1 % below A.
+  calls pass. All five add a request each, and the simulated input cost is 4.2 % below A.
 - **Batching.** G3 applies the fold and carries both paired tool exchanges in the next request. It completes
   in 35 requests, the same as A and one fewer than G1.
 - **The hit rate falls while the cost falls.** Folding makes the cached part of each request smaller, so a
@@ -124,23 +130,66 @@ B around its fold (request 24 calls `context_fold`):
 
   | Case | Reported | Billed |
   | --- | ---: | ---: |
-  | Extension | 338 | 357 |
-  | Cold unfold | 51,654 | 51,673 |
-  | Refused short fold, forced (F2) | 46,784 | 46,803 |
-  | Refused small folds, forced (F1) | 6,711 … 8,116 | equal to the token |
+  | Extension | 334 | 353 |
+  | Cold unfold | 51,883 | 51,902 |
+  | Refused short fold, forced (F2) | 46,780 | 46,799 |
+  | Refused small folds, forced (F1) | 6,707 … 8,100 | equal to the token |
 
   The only deviation is the 19-token first prompt whose entry had expired. The asserted tolerance is
   1 token per re-sent block plus 40 tokens.
 
+## List of folded results
+
+Each fold carries one line per large result behind it (`docs/spec/context-folding.md`). The version before
+this change ran the same scenarios on the same day:
+
+| Scenario | Cost without the list | Cost with the list | Change |
+| --- | ---: | ---: | ---: |
+| B, one fold | 178,456 | 179,394 | +0.5 % |
+| C, three folds | 445,943 | 450,024 | +0.9 % |
+| G1, one summary-only fold | 173,301 | 174,259 | +0.6 % |
+
+The difference includes 87 tokens for the longer tool declaration. In G1 the request after the fold writes
+242 tokens more. The scripted model reads the same files either way, so these rows show the price of the
+list and none of its use.
+
+J shows the use. After a fold, the model needs one earlier result again. Through the saved transcript this
+takes two calls (`restore_to_file`, then a search in the file). By its listed id it takes one, and the session
+costs 1.7 % less. How often a real model needs a folded result again was not measured.
+
+## Automatic folding
+
+In I the model ignores every reminder for 80 reads. One automatic fold cuts the cost from 935,223 to 644,272
+(−31.1 %) and the largest request from 178,659 to 103,311 tokens. It adds no request, and only the request
+right after it misses the cache. A model that folds when reminded still pays less (C: 450,024).
+
+The simulation measures cost. It does not show how well a model continues with its own notes in place of a
+written summary.
+
+## Packed results
+
+In K the experiment `packOutputs` replaces 76 of the 80 results by their start and end. That takes 19 rewrites
+of the cached prefix, hence the lower hit rate. The largest request has 33,775 tokens (177,586 without). The
+context stays below the first reminder, so no fold happens, and the cost is close to C with three folds.
+
+The factor between removed and re-sent tokens was chosen in this scenario:
+
+| Removed tokens per re-sent token | 2 | 3 | 4 | 5 |
+| --- | ---: | ---: | ---: | ---: |
+| Cost change against the same session with folding on and every reminder ignored | −52.9 % | −39.1 % | −44.0 % | −39.7 % |
+
+The cache breakpoint on the last packed result matters: without it, factor 2 saved 28.7 % in place of 52.9 %.
+A session that ends less than six requests after a packing pays for a rewrite it never recovers.
+
 ## Findings and changes
 
 1. **The unfold message overstated its cost when the unfold is recent.** Unfolding 1.3 minutes after the
-   extension, the tool reported 22,898 tokens re-sent, but 6,831 were billed. The restored context is
+   extension, the tool reported 23,127 tokens re-sent, but 6,831 were billed. The restored context is
    byte-identical to the one sent before the fold, and its cache entries were still alive.
 
    `src/fold/tool.ts` now says "up to about N tokens …, fewer if <fold> is only minutes old, because the
    provider may still hold the restored context from before it." After the TTL, the bill matches N
-   (51,654 reported, 51,673 billed).
+   (51,883 reported, 51,902 billed).
 2. **A fold at the guard's minimum barely pays off.** The guard requires that the tail a fold leaves behind
    is no larger than what it saves. That tail is written at 1.25, and each later request saves 0.1 per
    removed token. So a fold at the minimum pays back only after about 12 later requests: in F2 it did not
@@ -149,16 +198,16 @@ B around its fold (request 24 calls `context_fold`):
    The tail limit remains the contract in D3. The default range, status and retry guidance now use the
    newest finished step as the endpoint.
 
-3. **What the guard prevents.** Forcing the five F1 folds drove simulated input cost to 114,252 token
-   equivalents, compared with 78,300 when refused and 49,449 without folding. In F2 the old minimum
+3. **What the guard prevents.** Forcing the five F1 folds drove simulated input cost to 115,215 token
+   equivalents, compared with 79,325 when refused and 49,615 without folding. In F2 the old minimum
    failed to pay back over the remaining reads. The newest-step fold paid back after 7 reads, including the
    requests spent on the two refusals.
 
    F1's original +61.3 % was the cost of five refused attempts in a 13-request baseline session. Each
    attempt added three requests: one for `status`, one for `fold`, and one for the text reply after the error.
-   The same 15 additional requests now cost +58.3 % with the revised tool messages. The extra input cost
-   averaged 5,770.2 token equivalents per attempt. The post-refusal request alone cost 1,270, 1,523, 1,780,
-   2,041 and 2,307 token equivalents in order. The model's summary output is billed separately and is
+   The same 15 additional requests now cost +59.9 % with the revised tool messages. The extra input cost
+   averaged 5,942.0 token equivalents per attempt. The post-refusal request alone cost 1,297, 1,549, 1,806,
+   2,067 and 2,333 token equivalents in order. The model's summary output is billed separately and is
    outside the simulation's input totals.
 
 ## What follows for the user

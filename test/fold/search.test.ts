@@ -26,9 +26,9 @@ describe("searching folds", () => {
 	it("searches tool arguments and names but not ids, timestamps or tool call ids", () => {
 		const log = foldedLog("plain");
 		const branch = branchOf(log);
-		expect(searchFolds(branch, "call-a1")).toEqual([
-			// The tool call's arguments carry the pattern "call-a1"; its id and the result's toolCallId do not count.
-			{ foldId: "f1", entryId: "a1", snippet: expect.stringContaining("call-a1") },
+		expect(searchFolds(branch, "term-a1")).toEqual([
+			// The tool call's arguments carry the pattern "term-a1"; its id and the result's toolCallId do not count.
+			{ foldId: "f1", entryId: "a1", snippet: expect.stringContaining("term-a1") },
 		]);
 		expect(searchFolds(branch, "r-a1")).toEqual([]);
 		expect(searchFolds(branch, "2026-01-01")).toEqual([]);

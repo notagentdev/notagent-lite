@@ -313,7 +313,8 @@ it.each([false, true])(
 				description: expect.stringContaining("restore_to_file"),
 				input_schema: {
 					properties: {
-						action: { enum: ["status", "fold", "restore_to_file", "unfold", "search"] },
+						action: { enum: ["status", "fold", "read", "restore_to_file", "unfold", "search"] },
+						entry_id: { description: "read: id of a folded result." },
 						fold_id: { description: "restore_to_file or unfold: id of an active fold." },
 					},
 				},

@@ -84,7 +84,12 @@ export async function fixture(responses: FauxResponseStep[] = [], options: Fixtu
 			: faux.provider;
 	const models = await ModelRuntime.create({ providerFactories: { [provider.id]: () => provider } });
 	const model = required(models.getModel(provider.id, faux.getModel().id));
-	const settings = SettingsManager.inMemory({ compaction: { enabled: false }, ...options.settings });
+	const settings = SettingsManager.inMemory({
+		compaction: { enabled: false },
+		...options.settings,
+		// Off unless a test names them: they record a choice in the journal and shorten results.
+		experimental: { thenRun: false, packOutputs: false, ...options.settings?.experimental },
+	});
 	const shell: ShellBackend = {
 		dialect: "bash",
 		executable: process.execPath,

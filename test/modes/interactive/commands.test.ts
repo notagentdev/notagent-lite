@@ -491,7 +491,7 @@ it("saves experimental choices immediately and updates the footer only for a new
 	await ui.see(/compactPrompt\s+on/);
 	await ui.see("Use /new");
 	await settings.flush();
-	expect(settings.getGlobalSettings().experimental).toEqual({ compactPrompt: true });
+	expect(settings.getGlobalSettings().experimental).toMatchObject({ compactPrompt: true });
 	ui.terminal.key("\x1b[B");
 	ui.terminal.key("\r");
 	ui.terminal.key("\x1b");

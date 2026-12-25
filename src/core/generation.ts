@@ -9,7 +9,12 @@ import {
 	type Tool,
 } from "@earendil-works/pi-ai";
 import { InputQueue, RepeatBreaker } from "../agent/index.ts";
-import type { ExperimentalSettings, SettingsManagerContract } from "../config/index.ts";
+import {
+	type ExperimentalSettings,
+	experimentalNames,
+	isOnByDefault,
+	type SettingsManagerContract,
+} from "../config/index.ts";
 import { createExtensionRuntime, ExtensionRunner } from "../extensions/index.ts";
 import { createContextFoldToolDefinition } from "../fold/index.ts";
 import { HookDispatcher, type HookEvent, type HookInvocation } from "../hooks/index.ts";
@@ -131,6 +136,7 @@ export class Generation {
 	extensionResourcePaths: ResourceExtensionPaths = {};
 	pendingBash: AgentMessage[] = [];
 	allowPrunedRecovery = false;
+	/** Active features that are off by default; the footer shows them. */
 	readonly experimentalFeatureCount: number;
 	readonly repeatBreaker?: RepeatBreaker;
 	readonly experimental: Readonly<ExperimentalSettings>;
@@ -151,7 +157,9 @@ export class Generation {
 		this.settings = dependencies.settings;
 		this.experimental = Object.freeze({ ...(options.experimental ?? this.settings.getExperimentalSettings()) });
 		if (this.experimental.repeatBreaker) this.repeatBreaker = new RepeatBreaker();
-		this.experimentalFeatureCount = Object.values(this.experimental).filter(Boolean).length;
+		this.experimentalFeatureCount = experimentalNames.filter(
+			(name) => this.experimental[name] && !isOnByDefault(name),
+		).length;
 		this.requestProjection = new RequestProjection(this.experimental.unchangedReads);
 		this.resources = dependencies.resources;
 		this.events = events;
@@ -193,7 +201,7 @@ export class Generation {
 			);
 		}
 		const { toolOptions } = options;
-		const { shellPreview, searchPreview, leanMutations, quietShell } = this.experimental;
+		const { shellPreview, searchPreview, leanMutations, quietShell, thenRun } = this.experimental;
 		const shellEdits = this.settings.getShellEdits();
 		this.inventory = new ToolCatalog(this.extensions, session.getCwd(), dependencies.shell, {
 			active: options.activeTools,
@@ -205,8 +213,8 @@ export class Generation {
 				find: { searchPreview, ...toolOptions?.find },
 				ls: { searchPreview, ...toolOptions?.ls },
 				grep: { searchPreview, ...toolOptions?.grep },
-				edit: { leanResult: leanMutations, ...toolOptions?.edit },
-				write: { leanResult: leanMutations, ...toolOptions?.write },
+				edit: { leanResult: leanMutations, thenRun, ...toolOptions?.edit },
+				write: { leanResult: leanMutations, thenRun, ...toolOptions?.write },
 				bash: { shellPreview, quietShell, shellEdits, ...toolOptions?.bash },
 				powershell: { shellPreview, quietShell, shellEdits, ...toolOptions?.powershell },
 			},

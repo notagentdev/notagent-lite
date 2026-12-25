@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, AssistantMessageEvent, Usage } from "@earendil-works/pi-ai";
 import type { RuntimeEvent, SessionRuntime } from "../../core/index.ts";
+import { readFoldRecord } from "../../fold/index.ts";
 import { estimateTokens, type SessionEntry } from "../../session/index.ts";
 import { previewEdit, TASK_NOTIFICATION_TYPE, writePreviewLines } from "../../tools/index.ts";
 import type {
@@ -279,6 +280,18 @@ export class TranscriptFeed {
 				},
 				`entry:${entry.id}`,
 			);
+		const fold = readFoldRecord(entry);
+		// A fold the model made shows as its tool call; this one has no other row.
+		if (fold?.automatic) {
+			this.closeGroup();
+			this.upsert({
+				kind: "notice",
+				id: `entry:${entry.id}`,
+				revision: 0,
+				level: "status",
+				text: `Folded ${fold.steps} finished step(s) automatically, about ${fold.foldedTokens} tokens`,
+			});
+		}
 		if (entry.type === "compaction" || entry.type === "branch_summary") {
 			this.closeGroup();
 			this.contextTokens = undefined;

@@ -122,7 +122,7 @@ export function assistant(text: string, calls: CallSpec[] = []): AssistantMessag
 					type: "toolCall",
 					id: call.id,
 					name: call.name ?? "grep",
-					arguments: call.arguments ?? { pattern: call.id },
+					arguments: call.arguments ?? { pattern: call.id.replace(/^call-/, "term-") },
 				}),
 			),
 		],

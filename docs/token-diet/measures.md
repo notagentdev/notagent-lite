@@ -4,7 +4,7 @@ The three cache-guarded switches matched or improved on `main` for both total to
 
 ## Isolated measurements
 
-All eight experiments default to off. Toggle features in `/experimental` and start a session with `/new`, or set individual booleans in settings, for example `{"experimental":{"shellPreview":true}}`. For an isolated process, pass `--experimental shellPreview` or a comma-separated list. Use `--experimental=` to disable every feature for that process. A new session records the effective selection, including a CLI override, for later resume. [Command and feature reference](../spec/experimental.md)
+`thenRun` and `packOutputs` are on by default, the other eight experiments are off. Toggle features in `/experimental` and start a session with `/new`, or set individual booleans in settings, for example `{"experimental":{"shellPreview":true}}`. For an isolated process, pass `--experimental shellPreview` or a comma-separated list. Use `--experimental=` to disable every feature for that process. A new session records the effective selection, including a CLI override, for later resume. [Command and feature reference](../spec/experimental.md)
 
 Each on run enables only the named switch. Both runs use the real session runtime, tools and Anthropic adapter against the local simulator. Tokens sum uncached input, cache writes, cache reads and output across every request. Input cost weights the first three categories at 1, 1.25 and 0.1. Temporary path lengths can shift the estimates slightly. [Scenarios](../../test/cache/phase3.test.ts) · [Billing model](../../test/cache/anthropic-simulator.ts)
 
@@ -36,6 +36,44 @@ Earlier isolated simulations measured the following savings when the task could 
 | `searchPreview` · Three wide listings | 4 → 4 | 8,067 → 6,334 | 5,459.90 → 3,211.90 |
 | `repeatBreaker` · Retry a missing file until the eighth-call reminder | 19 → 9 | 29,598 → 14,354 | 5,185.95 → 3,918.10 |
 | `pruneOutputs` · Partially fold a session with older large results | 15 → 15 | 397,437 → 359,609 | 135,502.10 → 120,831.10 |
+
+Two later experiments, measured the same way on 2026-12-25:
+
+| Switch and workload | Requests off → on | Tokens off → on | Input cost off → on |
+| --- | ---: | ---: | ---: |
+| `thenRun` · Ten changes, each checked by a command | 21 → 11 | 50,541 → 29,351 | 9,318.00 → 7,435.75 |
+| `packOutputs` · Four large reads, each followed by five small steps | 25 → 25 | 339,258 → 105,622 | 58,388.95 → 36,368.55 |
+| `packOutputs` · One large result, needed in full again after it was packed | 9 → 10 | 56,742 → 32,322 | 13,556.60 → 11,515.80 |
+
+The scripted model uses `then_run` for every check. A model that ignores the parameter pays only for its
+declaration. [Packing in a long session](../cache-hit-rate.md#packed-results)
+
+### Live runs with DeepSeek
+
+`cline-pass/deepseek-v4.1-flash-1017` ran three tasks on 2026-12-25, two valid runs per configuration. All 20 valid
+runs passed the acceptance check. Three further runs ended early on the provider's rate limit (429) and were
+repeated. Values are means of two runs. Requests exclude the ones the provider refused. Input cost uses the weights above.
+
+| Task | Configuration | Requests (each run) | Tokens | Input cost |
+| --- | --- | ---: | ---: | ---: |
+| review | off | 35, 34 | 651,376 | 96,268 |
+| review | `thenRun` | 25, 24 | 508,236 (−22 %) | 83,533 (−13 %) |
+| review | `packOutputs` | 24, 34 | 285,050 (−56 %) | 65,473 (−32 %) |
+| review | both (the default) | 23, 28 | 280,691 (−57 %) | 62,306 (−35 %) |
+| telemetry | off | 66, 14 | 892,038 | 127,803 |
+| telemetry | `thenRun` | 41, 39 | 763,860 | 105,834 |
+| telemetry | `packOutputs` | 66, 31 | 914,243 | 120,022 |
+| routing | off | 41, 67 | 1,129,434 | 142,096 |
+| routing | `thenRun` | 36, 14 | 529,677 | 82,482 |
+| routing | `packOutputs` | 32, 63 | 1,241,423 | 154,848 |
+
+- **review** asks for ten 9,500-character modules to be read in full and one fault fixed in each. It was written for
+  this comparison and is not part of `bench/token-diet`. The runs of one configuration lie close enough to compare.
+  Packing alone replaced 9 and 10 results, and the model never read an original again.
+- **telemetry and routing** show no effect that can be told from chance. Runs of the same configuration differ by up to
+  a factor of 3.6 in tokens, because the model batches its work differently each time. Nothing was packed in them.
+- With `thenRun` alone the model used `then_run` in five of six runs, 10 to 32 times each. The cheapest routing run did not use it, so its
+  saving does not come from the switch.
 
 The following workloads needed the omitted output or additional polls.
 

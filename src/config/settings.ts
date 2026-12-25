@@ -266,6 +266,7 @@ export class SettingsManager implements SettingsManagerContract {
 		const global = this.scopeSettings("global");
 		const project = this.projectTrusted ? { ...this.scopeSettings("project") } : {};
 		delete project.contextFolding;
+		delete project.automaticFolding;
 		this.settings = this.overrides.reduce(mergeLayers, mergeLayers(global, project));
 	}
 
@@ -784,6 +785,14 @@ export class SettingsManager implements SettingsManagerContract {
 
 	setContextFolding(enabled: boolean): void {
 		this.update("global", { contextFolding: enabled });
+	}
+
+	getAutomaticFolding(): boolean {
+		return this.settings.automaticFolding ?? true;
+	}
+
+	setAutomaticFolding(enabled: boolean): void {
+		this.update("global", { automaticFolding: enabled });
 	}
 
 	getCompactionEnabled(): boolean {

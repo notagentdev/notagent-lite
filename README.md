@@ -81,7 +81,9 @@ right after `/login`. A `baseUrl` in `models.json` moves Ollama or LM Studio to 
   `task_output` and `task_stop` manage running tasks. See [background tasks](docs/spec/background-tasks.md).
 - **Context folding.** The agent folds finished work into a summary it writes itself. The original stays
   in the session file and can be unfolded or read again. Folds go oldest first, so the prompt cache
-  before a fold stays valid. The footer shows the cache hit rate (`CHR`). See
+  before a fold stays valid. Each fold lists the results behind it, so the agent can read one back by its
+  id. If the agent ignores the reminder to fold, notagent-lite folds on its own (switch: `/settings`,
+  "Automatic folding"). The footer shows the cache hit rate (`CHR`). See
   [context folding](docs/spec/context-folding.md).
 - **Compaction** when the context window fills up, as in pi.
 - **Session goals.** `/goal <objective>` starts work that continues across turns until the goal is done,
@@ -114,12 +116,13 @@ right after `/login`. A `baseUrl` in `models.json` moves Ollama or LM Studio to 
   in `/settings` or with `"shellFileChanges": false`. "Prefer shell edits" in `/settings` (`"shellEdits": true`,
   off by default) tells the model to make small, mechanical file changes in the shell. See
   [file changes of shell commands](docs/spec/shell-file-changes.md).
-- **Experimental features.** `/experimental` switches eight opt-in measures that try to save tokens:
+- **Experimental features.** `/experimental` switches ten measures that try to save tokens:
   `compactPrompt`, `unchangedReads`, `leanMutations`, `shellPreview`, `searchPreview`, `repeatBreaker`,
-  `pruneOutputs` and `quietShell` (the model marks shell commands whose output it does not need, and a
-  successful one returns only `ok`). All are off by default; with all off, requests are the same as without the
-  feature. A change applies to new sessions (`/new`), and the footer shows `exp N` while N features are
-  on. `--experimental name,name` turns on exactly those features for one run without changing settings.
+  `pruneOutputs`, `quietShell` (the model marks shell commands whose output it does not need, and a
+  successful one returns only `ok`), `thenRun` (an edit or write call can run a check right after the change)
+  and `packOutputs` (large results shrink to their start and end after two requests, and the model can read
+  the original by id). `thenRun` and `packOutputs` are on by default, the others are off. A change applies
+  to new sessions (`/new`), and the footer shows `exp N` while N of the others are on. `--experimental name,name` turns on exactly those features for one run without changing settings.
   See [experimental features](docs/spec/experimental.md) and the
   [measurements](docs/token-diet/measures.md).
 - **Project trust.** Project settings, hooks, extensions, skills and context files load only in trusted

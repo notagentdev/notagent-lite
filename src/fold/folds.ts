@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { SystemMessage } from "@earendil-works/pi-ai";
+import type { SystemMessage, ToolCall } from "@earendil-works/pi-ai";
 import type { ContextEditEntry, SessionEntry } from "../session/index.ts";
 import { estimateTokens, legacyCheckpoint, projectContextEntry, SystemTokenCounter } from "../session/index.ts";
 import { foldMessage } from "./message.ts";
@@ -94,7 +94,7 @@ function lowerBound(sorted: readonly IndexRange[], start: number): number {
 	return low;
 }
 
-function normalizeWhitespace(text: string): string {
+export function normalizeWhitespace(text: string): string {
 	return text.split(/\s+/).filter(Boolean).join(" ");
 }
 
@@ -145,6 +145,7 @@ export class FoldAnalysis {
 	private inForce: ActiveFold[] = [];
 	private foldEvents: FoldEvent[] = [];
 	private mark = 0;
+	private standing = false;
 
 	setSystemProjection(project: (message: SystemMessage) => SystemMessage): void {
 		this.projectSystem = project;
@@ -260,6 +261,11 @@ export class FoldAnalysis {
 		return this.mark;
 	}
 
+	/** Whether the newest reminder is unanswered: no fold or unfold was accepted after it. */
+	get reminderStanding(): boolean {
+		return this.standing;
+	}
+
 	/** The accepted fold and unfold events, in order. */
 	get events(): readonly FoldEvent[] {
 		return this.foldEvents;
@@ -268,6 +274,37 @@ export class FoldAnalysis {
 	/** The branch index of entry `id`, if it is on the branch. */
 	indexOf(id: string): number | undefined {
 		return this.positions.get(id);
+	}
+
+	/** The messages the entry at `index` gives the context, after context edits and before folds. */
+	messagesAt(index: number): AgentMessage[] {
+		const entry = this.entries[index];
+		return entry ? projectContextEntry(entry, this.edits.get(entry.id)) : [];
+	}
+
+	/** Estimated tokens that context edits recorded after `index` took out of the entries up to it. */
+	editedSince(index: number): number {
+		let saved = 0;
+		for (let at = index + 1; at < this.entries.length; at++) {
+			const edit = this.entries[at];
+			const target = edit?.type === "context_edit" ? this.positions.get(edit.targetId) : undefined;
+			const entry = target !== undefined && target <= index ? this.entries[target] : undefined;
+			if (!entry || this.edits.get(entry.id) !== edit) continue;
+			const original = projectContextEntry(entry).reduce((total, message) => total + estimateTokens(message), 0);
+			saved += original - this.estimate(entry, projectContextEntry(entry, this.edits.get(entry.id)));
+		}
+		return saved;
+	}
+
+	/** The tool call with id `callId`, unless a context edit removed it. */
+	callOf(callId: string): ToolCall | undefined {
+		const index = this.calls.get(callId);
+		if (index === undefined) return undefined;
+		for (const message of this.messagesAt(index)) {
+			if (message.role !== "assistant") continue;
+			for (const block of message.content) if (block.type === "toolCall" && block.id === callId) return block;
+		}
+		return undefined;
 	}
 
 	/** A step by the id of its assistant entry. */
@@ -376,6 +413,7 @@ export class FoldAnalysis {
 		this.inForce = [];
 		this.foldEvents = [];
 		this.mark = 0;
+		this.standing = false;
 		for (const [index, entry] of branch.entries()) this.process(entry, index);
 		return this;
 	}
@@ -417,6 +455,7 @@ export class FoldAnalysis {
 		if (target !== undefined) this.replayUnfold(index, target);
 		if (entry.type === "custom_message" && entry.customType === FOLD_REMINDER_TYPE) {
 			this.mark = this.mass;
+			this.standing = true;
 			const newest = this.allSteps.at(-1);
 			if (newest?.end === index - 1) {
 				newest.trailingReminder = { index, id: entry.id };
@@ -546,6 +585,7 @@ export class FoldAnalysis {
 		this.closeRange(fold);
 		this.inForce.splice(from, to - from, fold);
 		this.mark = 0;
+		this.standing = false;
 		this.foldEvents.push({ index, folds: this.inForce.slice() });
 	}
 
@@ -565,6 +605,7 @@ export class FoldAnalysis {
 			at++;
 		}
 		this.mark = this.mass;
+		this.standing = false;
 		this.foldEvents.push({ index, folds: this.inForce.slice() });
 	}
 

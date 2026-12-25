@@ -826,6 +826,25 @@ it("renders pending write and read-only edit previews before tools execute", asy
 	await ui.quit();
 });
 
+it("toggles automatic folding from the settings selector and shows an automatic fold in the chat", async () => {
+	const { runtime, settings, session } = await fixture();
+	const record = { firstEntryId: "a", lastEntryId: "b", summary: "s", steps: 7, foldedTokens: 41000 };
+	await session.appendCustomEntry("context_fold", record);
+	await session.appendCustomEntry("context_fold", { ...record, steps: 9, automatic: true });
+	const ui = await run(runtime);
+	await ui.see("Folded 9 finished step(s) automatically, about 41000 tokens");
+	expect(ui.screen()).not.toContain("Folded 7");
+	ui.terminal.enter("/settings");
+	await ui.see("Automatic folding");
+	ui.terminal.key("\x1b[B");
+	ui.terminal.key("\x1b[B");
+	ui.terminal.key("\r");
+	await vi.waitFor(() => expect(settings.getAutomaticFolding()).toBe(false));
+	expect(settings.getContextFolding()).toBe(true);
+	ui.terminal.key("\x1b");
+	await ui.quit();
+});
+
 it("toggles and saves context folding from the settings selector", async () => {
 	const { runtime, settings } = await fixture();
 	const ui = await run(runtime);

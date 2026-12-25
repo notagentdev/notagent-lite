@@ -1,5 +1,12 @@
 import type { Model } from "@earendil-works/pi-ai";
-import { type ContextFoldHost, FOLD_REMINDER_TYPE, foldTokenCorrection, reminder } from "../fold/index.ts";
+import {
+	automaticFold,
+	type ContextFoldHost,
+	FOLD_REMINDER_TYPE,
+	foldTokenCorrection,
+	outputsToPack,
+	reminder,
+} from "../fold/index.ts";
 import { keepsSystemMessagesInPlace } from "../models/index.ts";
 import { estimateTokens } from "../session/index.ts";
 import type { Generation } from "./generation.ts";
@@ -43,19 +50,55 @@ export function measureContext(
 	return Math.max(floorAtEstimate ? tokens : 0, anchor.tokens + tokens - through + correction);
 }
 
-export async function applyReminder(generation: Generation, model: Model<string>, signal: AbortSignal) {
+/**
+ * Folds on the model's behalf when it left the last reminder unanswered. Not without the context_fold tool,
+ * because the model could then never read the originals again.
+ */
+async function foldUnanswered(generation: Generation, model: Model<string>, signal: AbortSignal): Promise<boolean> {
+	if (!generation.settings.getAutomaticFolding() || !generation.catalog.canRecoverFolds) return false;
+	if (!generation.foldAnalysis(model).reminderStanding) return false;
+	return generation.writes.run(async () => {
+		signal.throwIfAborted();
+		const tokens = measureContext(generation, model);
+		const planned = automaticFold(generation.foldAnalysis(model), tokens, model.contextWindow);
+		if (!planned) return false;
+		generation.announceEntry(await generation.session.appendCustomEntry(planned.customType, planned.data));
+		return true;
+	});
+}
+
+/** Shortens large results two requests already carried (the packOutputs experiment). */
+async function packOutputs(generation: Generation, model: Model<string>, signal: AbortSignal): Promise<boolean> {
+	if (!generation.experimental.packOutputs || generation.opaquePayload || !generation.catalog.canRecoverFolds)
+		return false;
+	return generation.writes.run(async () => {
+		signal.throwIfAborted();
+		const outputs = outputsToPack(generation.foldAnalysis(model));
+		for (const { entryId, text } of outputs)
+			generation.announceEntry(await generation.session.appendContextEdit(entryId, { content: text }));
+		return outputs.length > 0;
+	});
+}
+
+/**
+ * Before a request: folds if a reminder went unanswered, else reminds if a fold is due, else packs large
+ * results. True if the context changed.
+ */
+export async function maintainFolds(generation: Generation, model: Model<string>, signal: AbortSignal) {
 	if (!generation.folding) return false;
+	if (await foldUnanswered(generation, model, signal)) return true;
 	const text = reminder(generation.foldAnalysis(model), measureContext(generation, model), model.contextWindow);
-	if (text)
-		await generation.commit(
-			{
-				role: "custom",
-				customType: FOLD_REMINDER_TYPE,
-				content: text,
-				display: false,
-				timestamp: Date.now(),
-			},
-			{ signal, announce: true },
-		);
-	return !!text;
+	// A fold is about to remove these results, so packing them now would only cost cache.
+	if (!text) return packOutputs(generation, model, signal);
+	await generation.commit(
+		{
+			role: "custom",
+			customType: FOLD_REMINDER_TYPE,
+			content: text,
+			display: false,
+			timestamp: Date.now(),
+		},
+		{ signal, announce: true },
+	);
+	return true;
 }

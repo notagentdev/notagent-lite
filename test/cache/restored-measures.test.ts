@@ -63,6 +63,40 @@ const scenarios: Scenario[] = [
 						: done,
 	},
 	{
+		measure: "packOutputs",
+		title: "four large reads, each followed by five small steps",
+		folding: true,
+		lengths: [25, 25],
+		script: ({ index }) => (index === 24 ? done : { toolCalls: [read(index % 6 === 0 ? "data" : "small")] }),
+	},
+	{
+		measure: "packOutputs",
+		title: "one large result, needed in full again after it was packed",
+		folding: true,
+		lengths: [9, 10],
+		script: ({ index, body }) => {
+			const id = /\[Packed read result[^\]]*entry_id \\"([^"\\]+)/.exec(JSON.stringify(body))?.[1];
+			if (index === 6 && id) return { toolCalls: [call("context_fold", { action: "read", entry_id: id })] };
+			if (index === (id ? 9 : 8)) return done;
+			return { toolCalls: [read(index === 0 ? "data" : "small")] };
+		},
+	},
+	{
+		measure: "thenRun",
+		title: "ten changes, each checked by a command",
+		lengths: [21, 11],
+		script: ({ index, body }) => {
+			const check = "console.log('ok '.repeat(300))";
+			const write = (n: number, extra = {}) => ({
+				toolCalls: [call("write", { path: `new-${n}`, content: `value ${n}`, ...extra })],
+			});
+			if (JSON.stringify(body.tools).includes("then_run"))
+				return index === 10 ? done : write(index, { then_run: check });
+			if (index === 20) return done;
+			return index % 2 ? { toolCalls: [call("bash", { command: check })] } : write(index / 2);
+		},
+	},
+	{
 		measure: "pruneOutputs",
 		title: "a partial explicit fold with older large results in its rewritten suffix",
 		folding: true,

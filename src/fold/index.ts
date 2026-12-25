@@ -1,3 +1,4 @@
+export { automaticFold } from "./automatic.ts";
 export { pinFoldFrontier } from "./cache-pin.ts";
 export {
 	type ActiveFold,
@@ -13,6 +14,7 @@ export {
 	type Step,
 } from "./folds.ts";
 export { isFoldSummaryText } from "./message.ts";
+export { outputsToPack } from "./pack.ts";
 export {
 	type FoldBalance,
 	type FoldRequest,
@@ -27,6 +29,7 @@ export {
 	FOLD_MESSAGE_TYPE,
 	FOLD_REMINDER_TYPE,
 	type FoldRecord,
+	readFoldRecord,
 	UNFOLD_ENTRY_TYPE,
 	type UnfoldRecord,
 } from "./records.ts";

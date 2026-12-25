@@ -102,13 +102,14 @@ describe("the context_fold tool", () => {
 			properties: {
 				action: {
 					type: "string",
-					enum: ["status", "fold", "restore_to_file", "unfold", "search"],
+					enum: ["status", "fold", "read", "restore_to_file", "unfold", "search"],
 					description: "What to do.",
 				},
 				from: { type: "string", description: "fold: start id. Defaults to the oldest unfolded step." },
 				to: { type: "string", description: "fold: end id. Defaults to the newest finished step." },
 				summary: { type: "string", description: "fold: what replaces the range; everything later steps need from it." },
 				fold_id: { type: "string", description: "restore_to_file or unfold: id of an active fold." },
+				entry_id: { type: "string", description: "read: id of a folded result." },
 				query: { type: "string", description: "search: text to look for inside folds, case-insensitive." },
 			},
 			required: ["action"],
@@ -131,7 +132,7 @@ describe("the context_fold tool", () => {
 	it("rejects unknown actions and missing action-specific fields", async () => {
 		const host = createHost(scenario());
 		await expect(call(host, { action: "squash" })).rejects.toThrow(
-			"unknown action `squash`; use status, fold, restore_to_file, unfold or search",
+			"unknown action `squash`; use status, fold, read, restore_to_file, unfold or search",
 		);
 		await expect(call(host, { action: " fold ", to: "a2" })).rejects.toThrow("summary must not be empty");
 		await expect(call(host, { action: "fold", from: "a1", to: "a2", summary: "  " })).rejects.toThrow(
@@ -139,6 +140,7 @@ describe("the context_fold tool", () => {
 		);
 		await expect(call(host, { action: "unfold" })).rejects.toThrow("fold_id is required for this action");
 		await expect(call(host, { action: "restore_to_file" })).rejects.toThrow("fold_id is required for this action");
+		await expect(call(host, { action: "read" })).rejects.toThrow("entry_id is required for this action");
 		await expect(call(host, { action: "search", query: " " })).rejects.toThrow("query is required for this action");
 		expect(host.decisions).toBe(2);
 	});
@@ -204,6 +206,34 @@ describe("the context_fold tool", () => {
 		const text = await call(host, { action: "search", query: "needle" });
 		expect(text.split("\n")[0]).toBe('1 match(es) for "needle":');
 		expect(text.split("\n")[1]).toMatch(/^- fold e1 \(entry r-a1\): x+ needle$/);
+	});
+
+	it("returns one folded result with its call, and saves a long one to a file", async () => {
+		const log = createLog();
+		addMessage(log, "u1", user("find the bug"));
+		addStep(log, "a1", `${BIG} needle`);
+		addStep(log, "a2", "y".repeat(20_000));
+		addStep(log, "now", "in flight");
+		const host = createHost(log);
+		await expect(call(host, { action: "read", entry_id: "r-a1" })).rejects.toThrow(
+			"r-a1 is not inside a fold in force.",
+		);
+		await call(host, { action: "fold", summary: "found it" });
+		const prior = project(log);
+		expect(await call(host, { action: "read", entry_id: "r-a1" })).toBe(
+			`grep {"pattern":"term-a1"}\n\n[r-a1] toolResult call-a1: grep\n${BIG} needle`,
+		);
+		const saved = await call(host, { action: "read", entry_id: "r-a2" });
+		const path = saved.match(/^Saved r-a2 \(\d+ characters\) to (.+)\. Use read or grep on this path\.$/)?.[1];
+		if (!path) throw new Error(saved);
+		try {
+			expect(await readFile(path, "utf8")).toContain("y".repeat(20_000));
+		} finally {
+			await rm(path, { force: true });
+		}
+		await expect(call(host, { action: "read", entry_id: "r-now" })).rejects.toThrow("not inside a fold in force");
+		await expect(call(host, { action: "read", entry_id: "missing" })).rejects.toThrow("not inside a fold in force");
+		expect(project(log)).toEqual(prior);
 	});
 
 	it("restores an ordered transcript with original messages, calls, results, images, and a nested fold", async () => {

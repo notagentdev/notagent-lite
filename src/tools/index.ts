@@ -7,6 +7,7 @@ import { createPowerShellTool, createPowerShellToolDefinition } from "./powershe
 import { createReadTool, createReadToolDefinition } from "./read.ts";
 import type { ShellRunner } from "./shell/index.ts";
 import type { ShellDefinition, ShellSessionPolicy, ShellToolOptions } from "./shell/tool.ts";
+import { withThenRun } from "./then-run.ts";
 import type { Tool, ToolDef, ToolName, ToolsOptions } from "./types.ts";
 import { createWriteTool, createWriteToolDefinition } from "./write.ts";
 
@@ -75,14 +76,12 @@ export const allToolNames: ReadonlySet<ToolName> = new Set([
 
 export function getDefaultToolNames(backend?: BackendSelection): readonly ToolName[] {
 	if (backend?.secondaryPowerShell) return ["read", "bash", "powershell", "edit", "write"];
-	const shell = backend
-		? backend.dialect === "bash"
-			? "bash"
-			: "powershell"
-		: process.platform === "win32"
-			? "powershell"
-			: "bash";
-	return ["read", shell, "edit", "write"];
+	return ["read", primaryShell(backend), "edit", "write"];
+}
+
+function primaryShell(backend?: BackendSelection): "bash" | "powershell" {
+	if (backend) return backend.dialect === "bash" ? "bash" : "powershell";
+	return process.platform === "win32" ? "powershell" : "bash";
 }
 
 export function getBuiltInToolNames(backend?: BackendSelection): readonly ToolName[] {
@@ -137,8 +136,14 @@ const definitions: Record<ToolName, Factory<ToolDef>> = {
 			createPowerShellToolDefinition,
 			createPowerShellTool,
 		),
-	edit: (cwd, options) => createEditToolDefinition(cwd, { mutations: options?.mutations, ...options?.edit }),
-	write: (cwd, options) => createWriteToolDefinition(cwd, { mutations: options?.mutations, ...options?.write }),
+	edit: (cwd, options, backend) => {
+		const edit = createEditToolDefinition(cwd, { mutations: options?.mutations, ...options?.edit });
+		return options?.edit?.thenRun ? withThenRun(edit, primaryShell(backend)) : edit;
+	},
+	write: (cwd, options, backend) => {
+		const write = createWriteToolDefinition(cwd, { mutations: options?.mutations, ...options?.write });
+		return options?.write?.thenRun ? withThenRun(write, primaryShell(backend)) : write;
+	},
 	grep: (cwd, options) => createGrepToolDefinition(cwd, { searchBackend: options?.searchBackend, ...options?.grep }),
 	find: (cwd, options) => createFindToolDefinition(cwd, options?.find),
 	ls: (cwd, options) => createLsToolDefinition(cwd, options?.ls),

@@ -20,6 +20,24 @@ const TEST_OUTPUT = Array.from(Array(37).keys(), (index) => `line ${index + 1}`)
 	])
 	.join("\n");
 
+describe("then_run", () => {
+	it.each(["edit", "write"])("shows the command and its output below the change of %s", (name) => {
+		const result = {
+			isError: false,
+			details: { thenRun: { details: undefined, isError: false } },
+			content: [
+				{ type: "text" as const, text: "Changed.\n\nthen_run:" },
+				{ type: "text" as const, text: "4 tests passed" },
+			],
+		};
+		const item = tool(name, { path: "a.ts", then_run: "npm test" }, { status: "success", result });
+		const rows = frame(renderAlone(item, 60)).map((row) => row.trim());
+		expect(rows).toContain("$ npm test");
+		expect(rows).toContain("4 tests passed");
+		expect(rows.join("\n")).not.toContain("then_run");
+	});
+});
+
 describe("bash tool", () => {
 	it("shows the files that changed with their diffs under the output", () => {
 		const long = Array.from({ length: 12 }, (...[, index]) => `+${String(index + 1).padStart(2)} x`).join("\n");
@@ -595,6 +613,11 @@ describe("other tools", () => {
 			"● Context_fold (restore_to_file f1)",
 			"  Saved the transcript to /tmp/fold.txt.",
 		]);
+	});
+
+	it("shows the id of a folded result the model reads", () => {
+		const item = tool("context_fold", { action: "read", entry_id: "r1" });
+		expect(frame(renderAlone(item, 60))).toEqual(["", "● Context_fold (read r1)"]);
 	});
 
 	it.each([

@@ -48,9 +48,11 @@ function renderContextFoldTool(item: ToolItem, state: EntryState, ctx: RenderCon
 			? foldDetail(text("from"), text("to"))
 			: action === "unfold" || action === "restore_to_file"
 				? `${action} ${text("fold_id")}`
-				: action === "search"
-					? `search ${text("query")}`
-					: action;
+				: action === "read"
+					? `read ${text("entry_id")}`
+					: action === "search"
+						? `search ${text("query")}`
+						: action;
 	const output = resultText(item.result).trim();
 	return toolBlock(item, state, ctx, {
 		call: (width) => wrapRows(detail, width),

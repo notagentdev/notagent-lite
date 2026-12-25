@@ -61,6 +61,8 @@ interface Run {
 interface RunOptions {
 	files: number;
 	folding: boolean;
+	automaticFolding?: boolean;
+	packOutputs?: boolean;
 	policy?: Policy;
 	turnEnds?: readonly number[];
 	/** Runs between two turns, before the user's "continue"; gets the simulated clock and the journal. */
@@ -76,6 +78,8 @@ async function investigate(options: RunOptions): Promise<Run> {
 	const { runtime, session, simulator } = await simulatedSession({
 		script: (request) => agent.script(request, session),
 		folding: options.folding,
+		automaticFolding: options.automaticFolding,
+		experimental: { packOutputs: options.packOutputs ?? false },
 		files: investigationFiles(options.files),
 	});
 	await runtime.prompt(TASK);
@@ -161,6 +165,11 @@ const legacyFoldOnReminder: Policy = (turn, state, session) => {
 	const end = foldableSteps(session.getBranch()).at(-1);
 	return end ? foldCall(turn.reminder.from, end.id) : undefined;
 };
+
+/** A command (the simulated shell runs JavaScript) that prints the lines of module 5 from a saved transcript. */
+function excerpt(path: string): string {
+	return `console.log(require("fs").readFileSync(${JSON.stringify(path)},"utf8").split("\\n").filter((l) => l.startsWith("module 5 ")).join("\\n"))`;
+}
 
 function defaultFold(summary: string) {
 	return { name: "context_fold", input: { action: "fold", summary } };
@@ -470,6 +479,101 @@ describe("SIMULATED Anthropic prompt cache: context folding", () => {
 				rows.push(formatRow("H (42 reads, fold, restore to file after 16 reads)", saved.run.totals, live.run.totals));
 			} finally {
 				await rm(path, { force: true });
+			}
+		},
+		TIMEOUT,
+	);
+
+	it(
+		"I: a model that ignores every reminder costs less with automatic folds",
+		async () => {
+			const [automatic, ignored, plain] = await Promise.all([
+				investigate({ files: 80, folding: true }),
+				investigate({ files: 80, folding: true, automaticFolding: false }),
+				baseline("80", { files: 80 }),
+			]);
+			const folds = automatic.session
+				.getEntries()
+				.filter((entry) => entry.type === "custom" && entry.customType === FOLD_ENTRY_TYPE);
+			expect(folds.length).toBeGreaterThan(0);
+			expect(automatic.foldCalls).toEqual([]);
+			expect(automatic.totals.requests).toBe(plain.totals.requests);
+			expect(rewrites(automatic)).toHaveLength(folds.length);
+			expect(automatic.totals.cost).toBeLessThan(ignored.totals.cost);
+			const largest = (run: Run) => Math.max(...run.requests.map(promptTokens));
+			console.log(
+				`SIMULATED I: ${folds.length} automatic fold(s); largest request ${largest(automatic)}, without ${largest(ignored)}`,
+			);
+			rows.push(formatRow("I (80 reads, reminders ignored, automatic folding off)", ignored.totals, plain.totals));
+			rows.push(formatRow("I (80 reads, reminders ignored, automatic folding on)", automatic.totals, plain.totals));
+		},
+		TIMEOUT,
+	);
+
+	it(
+		"K: packing large results costs less than no folding and keeps the context small",
+		async () => {
+			const [packed, plain] = await Promise.all([
+				investigate({ files: 80, folding: true, packOutputs: true }),
+				baseline("80", { files: 80 }),
+			]);
+			const edits = packed.session.getEntries().filter((entry) => entry.type === "context_edit");
+			expect(edits.length).toBeGreaterThan(70);
+			expect(packed.totals.requests).toBe(plain.totals.requests);
+			expect(packed.totals.cost).toBeLessThan(plain.totals.cost / 2);
+			const largest = (run: Run) => Math.max(...run.requests.map(promptTokens));
+			console.log(
+				`SIMULATED K: ${edits.length} packed; ${rewrites(packed).length} rewrites; largest request ${largest(packed)}, without ${largest(plain)}`,
+			);
+			rows.push(formatRow("K (80 reads, large results packed)", packed.totals, plain.totals));
+		},
+		TIMEOUT,
+	);
+
+	it(
+		"J: reading one folded result by its id takes one request less than going through the saved transcript",
+		async () => {
+			const paths: string[] = [];
+			const lookUp = (direct: boolean) => {
+				let foldedAt = 0;
+				let looked = false;
+				return investigate({
+					files: 42,
+					folding: true,
+					policy: (turn, state, session) => {
+						if (!foldedAt && turn.reminder) {
+							foldedAt = state.reads;
+							return { toolCalls: [defaultFold(summaryOf(turn.reminder.from, turn.reminder.to))] };
+						}
+						const path = turn.result?.text.match(/^Saved the transcript of fold \S+ to (.+)\. Use read or grep/)?.[1];
+						if (path) {
+							paths.push(path);
+							return { toolCalls: [{ name: "bash", input: { command: excerpt(path) } }] };
+						}
+						if (looked || !foldedAt || state.reads !== foldedAt + 16) return undefined;
+						looked = true;
+						const fold = session.getEntries().find((e) => e.type === "custom" && e.customType === FOLD_ENTRY_TYPE);
+						const listed = JSON.stringify(fold).match(/- (\S+) read module-05\.txt/)?.[1];
+						const input = direct
+							? { action: "read", entry_id: listed }
+							: { action: "restore_to_file", fold_id: fold?.id };
+						return { toolCalls: [{ name: "context_fold", input }] };
+					},
+				});
+			};
+			try {
+				const [direct, saved] = await Promise.all([lookUp(true), lookUp(false)]);
+				expect(direct.foldCalls.at(-1)?.result).toMatchObject({
+					isError: false,
+					text: expect.stringContaining("module 5 record 0000"),
+				});
+				expect(JSON.stringify(saved.requests.at(-1)?.body)).toContain("module 5 record 0000");
+				expect(direct.totals.requests).toBe(saved.totals.requests - 1);
+				expect(direct.totals.cost).toBeLessThan(saved.totals.cost);
+				rows.push(formatRow("J (42 reads, one result through the transcript)", saved.totals));
+				rows.push(formatRow("J (42 reads, the same result by its id)", direct.totals, saved.totals));
+			} finally {
+				for (const path of paths) await rm(path, { force: true });
 			}
 		},
 		TIMEOUT,

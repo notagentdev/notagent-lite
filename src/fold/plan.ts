@@ -9,6 +9,7 @@ import {
 } from "./folds.ts";
 import { foldMessageTokenBound } from "./message.ts";
 import { FOLD_ENTRY_TYPE, type FoldRecord, UNFOLD_ENTRY_TYPE, type UnfoldRecord } from "./records.ts";
+import { resultIndex } from "./result-index.ts";
 
 /** A fold that passed validation: the custom entry to append, and what it costs the prompt cache. */
 export interface PlannedFold {
@@ -40,6 +41,8 @@ export interface FoldRequest {
 	from?: string;
 	to?: string;
 	summary: string;
+	/** The runtime folds on its own; a reminder right after the last step leaves with it. */
+	automatic?: true;
 }
 
 /** One end of a requested range: its branch index and the raw entry id the record names. */
@@ -90,13 +93,21 @@ function unknownIdError(analysis: FoldAnalysis, id: string): string {
 }
 
 /** The fold record for a range of whole units, with the descriptive counts the specification asks for. */
-function recordFor(analysis: FoldAnalysis, range: IndexRange, ids: [string, string], summary: string): FoldRecord {
+function recordFor(
+	analysis: FoldAnalysis,
+	range: IndexRange,
+	ids: [string, string],
+	{ summary, automatic }: FoldRequest,
+): FoldRecord {
+	const index = resultIndex(analysis, range);
 	return {
 		firstEntryId: ids[0],
 		lastEntryId: ids[1],
 		summary,
 		steps: analysis.steps.filter((step) => contains(range, step)).length,
 		foldedTokens: analysis.rawTokens(range.start, range.end),
+		...(index ? { index } : {}),
+		...(automatic ? { automatic } : {}),
 	};
 }
 
@@ -138,7 +149,8 @@ export function defaultEnd(step: Step): Bound {
 	return reminder ? { index: reminder.index, entryId: reminder.id } : { index: step.end, entryId: step.lastEntryId };
 }
 
-function checkFold(analysis: FoldAnalysis, { from, to, summary }: FoldRequest): PlanResult<PlannedFold> {
+function checkFold(analysis: FoldAnalysis, request: FoldRequest): PlanResult<PlannedFold> {
+	const { from, to, automatic } = request;
 	const oldest = analysis.firstFoldable;
 	const newest = analysis.lastFoldable;
 	if (oldest === undefined || newest === undefined) return failure("no finished steps to fold yet");
@@ -147,7 +159,8 @@ function checkFold(analysis: FoldAnalysis, { from, to, summary }: FoldRequest): 
 	const endId = to ?? newest.id;
 	const first = startBound(analysis, startId);
 	if (first === undefined) return failure(unknownIdError(analysis, startId));
-	const last = to === undefined ? defaultEnd(newest) : endBound(analysis, endId);
+	const endStep = to === undefined ? newest : automatic && analysis.step(to);
+	const last = endStep ? defaultEnd(endStep) : endBound(analysis, endId);
 	if (last === undefined) return failure(unknownIdError(analysis, endId));
 	const range: IndexRange = { start: first.index, end: last.index };
 	if (range.start > range.end) return failure(`${startId} comes after ${endId}`);
@@ -161,7 +174,7 @@ function checkFold(analysis: FoldAnalysis, { from, to, summary }: FoldRequest): 
 	const separated = analysis.crossingAt(range.start) ?? analysis.crossingAt(range.end + 1);
 	if (separated !== undefined) return failure(`the range separates tool call ${separated} from its result`);
 
-	const record = recordFor(analysis, range, [first.entryId, last.entryId], summary);
+	const record = recordFor(analysis, range, [first.entryId, last.entryId], request);
 	const balance = foldBalance(analysis, range, foldMessageTokenBound(record));
 	if (!paysOff(balance)) return failure(guardError(endId, balance));
 	return {
@@ -176,16 +189,17 @@ function checkFold(analysis: FoldAnalysis, { from, to, summary }: FoldRequest): 
 }
 
 /** Validate the requested range and only suggest a retry if the same summary passes with the defaults. */
-export function planFold(input: FoldInput, { from, to, summary }: FoldRequest): PlanResult<PlannedFold> {
+export function planFold(input: FoldInput, request: FoldRequest): PlanResult<PlannedFold> {
 	const analysis = toAnalysis(input);
-	const trimmed = summary.trim();
+	const { from, to } = request;
+	const trimmed = request.summary.trim();
 	if (trimmed === "") {
 		const advice = analysis.firstFoldable
 			? 'Call context_fold again with action "fold" and a summary.'
 			: WAIT_FOR_REMINDER;
 		return failure(`summary must not be empty: it is all that remains of the folded steps. ${advice}`);
 	}
-	const result = checkFold(analysis, { from, to, summary: trimmed });
+	const result = checkFold(analysis, { ...request, summary: trimmed });
 	if (result.ok) return result;
 	const retry = (from !== undefined || to !== undefined) && checkFold(analysis, { summary: trimmed }).ok;
 	const advice = retry

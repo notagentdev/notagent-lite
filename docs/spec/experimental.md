@@ -1,12 +1,12 @@
 # Experimental features
 
-Every experimental feature defaults to off. Open `/experimental` in interactive mode to see the eight switches and their on/off states. Move to a row to read its description and risk. Enter or Space toggles the row and saves the choice immediately.
+`thenRun` and `packOutputs` are on by default; every other experimental feature is off. Open `/experimental` in interactive mode to see the ten switches and their on/off states. Move to a row to read its description and risk. Enter or Space toggles the row and saves the choice immediately.
 
-Use `/new` to apply saved changes. A session keeps its feature selection through `/reload`. This lets you toggle a feature for future sessions while preserving the active session’s prompt cache. Resuming a session restores its saved feature selection. Older journals use the all-off defaults. The footer shows `exp 3`, for example, when three features are active and omits the marker when all are off.
+Use `/new` to apply saved changes. A session keeps its feature selection through `/reload`. This lets you toggle a feature for future sessions while preserving the active session’s prompt cache. Resuming a session restores its saved feature selection. A session saved without a selection, such as one from an older version, resumes with every feature off. The footer shows `exp 3`, for example, when three features that are off by default are active, and omits the marker when none is.
 
 ## Settings and CLI
 
-Set individual booleans in the `experimental` object in `settings.json`. Unknown members produce a warning on load and survive later saves. Known members require boolean values. Omitted members default to false unless inherited from global settings. A trusted project can override individual members. The selector saves a project-defined member in that project and other choices in global settings.
+Set individual booleans in the `experimental` object in `settings.json`. Unknown members produce a warning on load and survive later saves. Known members require boolean values. Omitted members inherit from global settings, else use the default. A trusted project can override individual members. The selector saves a project-defined member in that project and other choices in global settings.
 
 ```json
 {
@@ -17,7 +17,7 @@ Set individual booleans in the `experimental` object in `settings.json`. Unknown
 }
 ```
 
-Pass `--experimental compactPrompt,unchangedReads` to enable exactly those features for the process, including print and benchmark runs. An empty list (`--experimental=`) turns all eight off. The option takes precedence over both saved and resumed choices for this process and leaves settings files untouched. New sessions, including those created by `/new` and `/fork`, record the effective selection. Resume without the option to restore it. Overriding an existing session on resume applies only to that process. An unknown CLI name produces an error listing the accepted names.
+Pass `--experimental compactPrompt,unchangedReads` to enable exactly those features for the process, including print and benchmark runs. An empty list (`--experimental=`) turns all ten off. The option takes precedence over both saved and resumed choices for this process and leaves settings files untouched. New sessions, including those created by `/new` and `/fork`, record the effective selection. Resume without the option to restore it. Overriding an existing session on resume applies only to that process. An unknown CLI name produces an error listing the accepted names.
 
 ## Features
 
@@ -31,5 +31,9 @@ Pass `--experimental compactPrompt,unchangedReads` to enable exactly those featu
 | `repeatBreaker` | Detects doom loops: the same call, or the same sequence of up to eight calls (such as read, edit, test), repeated back to back. From the third repetition it adds a reminder to the tool result, once per repetition, and escalates at five and eight. After twelve it blocks the next batch and requests one text-only reply explaining the blocker. | Legitimate polling, alone or as a short sequence such as wait then check, can stop before the result changes. |
 | `pruneOutputs` | Replaces older large tool results after a fold or compaction with instructions for recovery. | Restoring and reading exact output can cost two extra requests. |
 | `quietShell` | Adds a `quiet` parameter to the shell tools, and the system prompt asks the model to set it on commands whose output it does not need. A successful quiet foreground command returns only `ok`, with the line count and the path of the saved output when there was output. A failure returns the output as usual. | A model that marks a command quiet and then needs its output takes an extra request to read the file. |
+| `thenRun` | Adds a `then_run` parameter to `edit` and `write`: a shell command that runs once the change succeeded. Its output comes back in the same result, which saves the request for a separate shell call. | A reply that contains an edit or write runs its tool calls one after another. |
+| `packOutputs` | Replaces a tool result of 8,192 characters or more by its start and end once two requests carried it in full. The model reads the original with `context_fold`, action `read`, and the entry ID named in the result. | A result the model needs again takes an extra request. On Claude, thinking after the changed place can be dropped. |
+
+`thenRun` runs the command as a call of the session's shell tool, so hooks, approvals and time limits apply to it. A failed change does not run it. A failed command leaves the change in place, and the result says so. [Packed results](context-folding.md#packed-results)
 
 The simulator measurements include both savings and workloads where a switch increased token use or cost. [Measured workloads](../token-diet/measures.md)

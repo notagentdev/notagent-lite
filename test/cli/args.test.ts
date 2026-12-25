@@ -239,6 +239,8 @@ it("parses an exact experimental feature selection and lists every valid name fo
 		repeatBreaker: false,
 		pruneOutputs: false,
 		quietShell: false,
+		thenRun: false,
+		packOutputs: false,
 	};
 	expect(parseArgs([]).experimental).toBeUndefined();
 	expect(parseArgs(["--experimental="]).experimental).toEqual(defaults);

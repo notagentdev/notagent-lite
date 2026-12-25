@@ -288,6 +288,12 @@ export function createCommands(host: CommandHost) {
 					settings: [
 						{ kind: "boolean", id: "compaction", label: "Automatic compaction", value: runtime.autoCompactionEnabled },
 						{ kind: "boolean", id: "contextFolding", label: "Context folding", value: runtime.contextFoldingEnabled },
+						{
+							kind: "boolean",
+							id: "automaticFolding",
+							label: "Automatic folding",
+							value: manager.getAutomaticFolding(),
+						},
 						{ kind: "boolean", id: "retry", label: "Automatic retry", value: runtime.autoRetryEnabled },
 						{
 							kind: "boolean",
@@ -367,6 +373,9 @@ export function createCommands(host: CommandHost) {
 								break;
 							case "contextFolding":
 								runtime.setContextFoldingEnabled(value === true);
+								break;
+							case "automaticFolding":
+								manager.setAutomaticFolding(value === true);
 								break;
 							case "retry":
 								runtime.setAutoRetryEnabled(value === true);

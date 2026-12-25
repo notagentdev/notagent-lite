@@ -1,3 +1,4 @@
+/** Every feature is off unless `default` says otherwise. */
 export const experimentalFeatures = {
 	compactPrompt: {
 		description: "Shortens large built-in prompts and guides the model to batch independent calls.",
@@ -33,6 +34,17 @@ export const experimentalFeatures = {
 			"Lets the model mark a shell command quiet. On success it gets only ok and the output is saved to a file.",
 		risk: "A model that marks a command quiet and then needs its output takes an extra request to read the file.",
 	},
+	thenRun: {
+		default: true,
+		description: "Lets an edit or write call run a shell command after the change and return both results at once.",
+		risk: "A reply that contains an edit or write runs its tool calls one after another.",
+	},
+	packOutputs: {
+		default: true,
+		description:
+			"Shortens large tool results to their start and end once two requests carried them in full. The model can read the original by id.",
+		risk: "A result the model needs again takes an extra request, and reasoning after the changed place can be dropped.",
+	},
 } as const;
 
 export type ExperimentalFeature = keyof typeof experimentalFeatures;
@@ -43,6 +55,16 @@ export function isExperimentalFeature(name: string): name is ExperimentalFeature
 	return Object.hasOwn(experimentalFeatures, name);
 }
 
+export function isOnByDefault(name: ExperimentalFeature): boolean {
+	return "default" in experimentalFeatures[name];
+}
+
+/** The saved choices, with each feature's default where there is none. */
 export function resolveExperimental(settings?: Partial<ExperimentalSettings>): ExperimentalSettings {
-	return Object.fromEntries(experimentalNames.map((name) => [name, settings?.[name] ?? false])) as ExperimentalSettings;
+	return onlyExperiments(experimentalNames.filter((name) => settings?.[name] ?? isOnByDefault(name)));
+}
+
+/** Exactly these features on, whatever the defaults are. */
+export function onlyExperiments(enabled: readonly ExperimentalFeature[]): ExperimentalSettings {
+	return Object.fromEntries(experimentalNames.map((name) => [name, enabled.includes(name)])) as ExperimentalSettings;
 }

@@ -14,13 +14,13 @@ function epochMillis(timestamp: string): number {
 	return Number.isNaN(millis) ? 0 : millis;
 }
 
-/** The text of the message that stands in for a folded range: a header naming the fold, then the summary. */
+/** The text that stands in for a folded range: a header naming the fold, the summary, the list of results. */
 export function foldMessageText(foldId: string, record: FoldRecord): string {
 	const header =
 		`[Folded context ${foldId}: ${record.steps} step(s), about ${record.foldedTokens} tokens of earlier work, ` +
 		`replaced by the summary below. context_fold with action "unfold" and fold_id "${foldId}" restores it; ` +
 		`action "search" looks inside it.]`;
-	return `${header}\n\n${record.summary}`;
+	return [header, record.summary, record.index].filter((part) => part !== undefined).join("\n\n");
 }
 
 /** Whether `text` is the text of a fold summary message. */

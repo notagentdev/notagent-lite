@@ -26,6 +26,19 @@ export function renderBashTool(item: ToolItem, state: EntryState, ctx: RenderCon
 	});
 }
 
+/** `$ command` and its output below a change that ran it through `then_run`. */
+export function thenRunRows(item: ToolItem, ctx: RenderContext, width: number): string[] {
+	const command = stringArg(item.args, "then_run");
+	if (typeof command !== "string" || command.trim() === "" || item.result?.isError) return [];
+	const rows = wrapRows(commandCallText({ ...item, args: { command } }, ctx), width);
+	const details = item.result?.details;
+	const run = typeof details === "object" && details !== null && "thenRun" in details ? details.thenRun : undefined;
+	if (!item.result || typeof run !== "object" || run === null || !("details" in run)) return rows;
+	const result = { ...item.result, content: item.result.content.slice(1), details: run.details };
+	appendRows(rows, outputRows({ ...item, result }, ctx, width));
+	return rows;
+}
+
 function commandCallText(item: ToolItem, ctx: RenderContext): string {
 	const { theme } = ctx;
 	const command = stringArg(item.args, "command");

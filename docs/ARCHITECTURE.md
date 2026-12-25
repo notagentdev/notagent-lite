@@ -134,7 +134,8 @@ when its transport accepts the corresponding system and tool updates in place.
   prefix. User and system messages inside that range stay in order. A reminder inside the range leaves
   with the folded work. **A fold is rejected when the unfolded tail it would leave behind is larger
   than what it folds**, because that tail is re-sent without cache. The session owner validates and
-  appends the fold atomically.
+  appends the fold atomically. A fold stores the list of the results it hides. When the model leaves a
+  reminder unanswered, core folds on its own before the request, without a model call.
 - Usage per request (input, cache read, cache write) is recorded and the cache hit rate is shown in the
   footer.
 

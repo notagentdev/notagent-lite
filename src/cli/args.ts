@@ -4,7 +4,7 @@ import {
 	type ExperimentalSettings,
 	experimentalNames,
 	isExperimentalFeature,
-	resolveExperimental,
+	onlyExperiments,
 } from "../config/index.ts";
 
 export interface Args {
@@ -131,7 +131,7 @@ const options: Option[] = [
 		value: "<name,name,...>",
 		description: "Enable exactly these experimental features for this process (empty list disables all)",
 		apply: (args, value) => {
-			const enabled = resolveExperimental();
+			const enabled = onlyExperiments([]);
 			for (const name of splitList(value)) {
 				if (!isExperimentalFeature(name)) {
 					args.diagnostics.push(

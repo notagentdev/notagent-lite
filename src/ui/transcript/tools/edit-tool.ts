@@ -6,6 +6,7 @@ import { getLanguageFromPath } from "../../theme/highlight.ts";
 import type { RenderContext } from "../context.ts";
 import type { EntryState } from "../entry-state.ts";
 import type { ToolItem } from "../items.ts";
+import { thenRunRows } from "./bash-tool.ts";
 import { pathCallText, resultText, stringArg, washedRows, wrapRows } from "./parts.ts";
 import { toolBlock } from "./tool-shell.ts";
 
@@ -31,6 +32,7 @@ export function renderEditTool(item: ToolItem, state: EntryState, ctx: RenderCon
 				: previewError !== undefined
 					? wrapRows(theme.fg("error", previewError), width)
 					: []),
+			...thenRunRows(item, ctx, width),
 		],
 		suffix: changeCounts(theme, item.args.edits),
 		result:

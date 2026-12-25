@@ -112,12 +112,13 @@ export class ToolCatalog {
 		this.initialActive = this.requestedTools;
 	}
 
+	/** Whether the model can call notagent-lite's own `context_fold` tool. */
+	get canRecoverFolds(): boolean {
+		return this.entries.get("context_fold")?.registration === this.fold && !!this.resolve("context_fold");
+	}
+
 	get canRestoreOutputs(): boolean {
-		return (
-			this.entries.get("context_fold")?.registration === this.fold &&
-			!!this.resolve("context_fold") &&
-			["read", "bash", "powershell"].some((name) => !!this.resolve(name))
-		);
+		return this.canRecoverFolds && ["read", "bash", "powershell"].some((name) => !!this.resolve(name));
 	}
 	get requestedTools(): string[] {
 		return [...this.requested];

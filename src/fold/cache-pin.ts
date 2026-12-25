@@ -1,4 +1,5 @@
 import { isFoldSummaryText } from "./message.ts";
+import { isPackedText } from "./pack.ts";
 
 /** Anthropic accepts at most four cache breakpoints per request. */
 const MAX_BREAKPOINTS = 4;
@@ -26,6 +27,18 @@ function isSummaryBlock(block: unknown): boolean {
 	return isObject(block) && block.type === "text" && typeof block.text === "string" && isFoldSummaryText(block.text);
 }
 
+function isPackedBlock(block: unknown): boolean {
+	if (!isObject(block) || block.type !== "tool_result") return false;
+	const [first] = blocksOf(block.content);
+	const text = isObject(first) ? first.text : block.content;
+	return typeof text === "string" && isPackedText(text);
+}
+
+/** The next fold cuts right behind a summary, and the next packing starts behind the last packed result. */
+function isFrontier(block: unknown): boolean {
+	return isSummaryBlock(block) || isPackedBlock(block);
+}
+
 /** Every block that can carry a breakpoint: system blocks, tool declarations, message content blocks. */
 function markableBlocks(payload: JsonObject, messages: readonly unknown[]): unknown[] {
 	return [...blocksOf(payload.system), ...blocksOf(payload.tools), ...messages.flatMap(messageBlocks)];
@@ -40,15 +53,15 @@ function referenceMarker(payload: JsonObject, messages: readonly unknown[]): unk
 }
 
 /**
- * Pins one extra prompt-cache breakpoint on the newest fold summary in an Anthropic messages payload, as pi-ai
- * builds it (`api === "anthropic-messages"`). Everything up to and including that summary stays byte-identical
- * until the next plain fold, which cuts right behind it; with the pin every request refreshes that cache entry,
- * so it is still warm when the fold lands. pi-ai's own conversation breakpoint sits only on the last user
+ * Pins one extra prompt-cache breakpoint on the newest fold summary or packed result in an Anthropic messages
+ * payload, as pi-ai builds it (`api === "anthropic-messages"`). Everything up to and including that block stays
+ * byte-identical until the next plain fold or packing, which cuts behind it; with the pin every request refreshes
+ * that cache entry, so it is still warm when the change lands. pi-ai's own conversation breakpoint sits only on the last user
  * message and moves away from the cut.
  *
  * The pin copies the payload's own breakpoint object, so its lifetime matches. The payload is returned
  * unchanged when the API is another one, when it carries no breakpoint at all (caching disabled), when it
- * already has four, when no fold summary is present, or when its shape is not the expected one; the function
+ * already has four, when neither is present, or when its shape is not the expected one; the function
  * never throws. It returns a new object and does not modify its argument.
  *
  * Not covered: OpenAI-style providers cache prefixes automatically and need no breakpoint; Bedrock's
@@ -62,11 +75,11 @@ export function pinFoldFrontier(payload: unknown, api: string): unknown {
 	const marker = referenceMarker(payload, messages);
 	const breakpoints = markableBlocks(payload, messages).filter((block) => markerOf(block) !== undefined).length;
 	if (marker === undefined || breakpoints >= MAX_BREAKPOINTS) return payload;
-	const messageIndex = messages.findLastIndex((message) => messageBlocks(message).some(isSummaryBlock));
+	const messageIndex = messages.findLastIndex((message) => messageBlocks(message).some(isFrontier));
 	const message = messages[messageIndex];
 	if (!isObject(message) || !Array.isArray(message.content)) return payload;
 	const content: unknown[] = message.content;
-	const blockIndex = content.findLastIndex(isSummaryBlock);
+	const blockIndex = content.findLastIndex(isFrontier);
 	const block = content[blockIndex];
 	if (!isObject(block) || block.cache_control !== undefined) return payload;
 	const pinnedContent = content.with(blockIndex, { ...block, cache_control: marker });

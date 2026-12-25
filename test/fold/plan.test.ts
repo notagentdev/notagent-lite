@@ -60,7 +60,14 @@ describe("planning a fold", () => {
 			ok: true,
 			plan: {
 				customType: "context_fold",
-				data: { firstEntryId: "a1", lastEntryId: "r-a2", summary: "what happened", steps: 2, foldedTokens: tokens },
+				data: {
+					firstEntryId: "a1",
+					lastEntryId: "r-a2",
+					summary: "what happened",
+					steps: 2,
+					foldedTokens: tokens,
+					index: expect.stringMatching(/\n- r-a1 grep term-a1 ~1000\n- r-a2 grep term-a2 ~1000$/),
+				},
 				extendsFoldId: undefined,
 				rewrittenTokens: expect.any(Number),
 			},
@@ -237,7 +244,7 @@ describe("the cache guard", () => {
 	});
 
 	it("credits an inner fold at its summary size, not at the size of what it folded", () => {
-		const log = logWithSteps(4, [4000, 4000, 40, 1000]);
+		const log = logWithSteps(4, [4000, 4000, 400, 1000]);
 		accept(log, "f1", "a1", "a2");
 		expect(errorOf(fold(log, "f1", "a3", "wider"))).toMatch(
 			/^the fold saves about \d+ tokens .* but leaves about \d+ tokens after a3/,

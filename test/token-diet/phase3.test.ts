@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, getSystemMessageText, type Message } from "@earendil-works/pi-ai";
 import { expect, it } from "vitest";
 import { RepeatBreaker, trailingCycle } from "../../src/agent/repeat-breaker.ts";
-import { resolveExperimental } from "../../src/config/index.ts";
+import { onlyExperiments } from "../../src/config/index.ts";
 import { ReadHistory } from "../../src/core/read-history.ts";
 import { fixture, required, text } from "../core/fixture.ts";
 
@@ -339,7 +339,7 @@ it("restores the saved feature snapshot when resuming sessions created before an
 it("records the process selection for new and forked sessions", async () => {
 	const { runtime } = await fixture([fauxAssistantMessage("First"), fauxAssistantMessage("Second")], {
 		persist: true,
-		experimental: resolveExperimental({ shellPreview: true }),
+		experimental: onlyExperiments(["shellPreview"]),
 		settings: { experimental: { compactPrompt: true } },
 	});
 	await runtime.prompt("Start");

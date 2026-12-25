@@ -210,6 +210,8 @@ export interface WriteOperations {
 
 export interface WriteToolOptions {
 	leanResult?: boolean;
+	/** Offer the `then_run` parameter (the thenRun experiment). */
+	thenRun?: boolean;
 	mutations?: MutationCoordinator;
 	/** Custom operations for file writing. Default: local filesystem */
 	operations?: WriteOperations;
@@ -251,6 +253,8 @@ export interface EditOperations {
 
 export interface EditToolOptions {
 	leanResult?: boolean;
+	/** Offer the `then_run` parameter (the thenRun experiment). */
+	thenRun?: boolean;
 	mutations?: MutationCoordinator;
 	/** Custom operations for file editing. Default: local filesystem */
 	operations?: EditOperations;

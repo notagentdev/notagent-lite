@@ -3,14 +3,14 @@ import {
 	experimentalNames,
 	isExperimentalFeature,
 	isRecord,
-	resolveExperimental,
+	onlyExperiments,
 	type SettingsManagerContract,
 } from "../config/index.ts";
 import type { SessionManager } from "../session/index.ts";
 
 const entryType = "notagent-lite:experimental";
 
-/** Saved choices belong to a session. An older journal with no record uses the all-off defaults. */
+/** Saved choices belong to a session. A journal with no record ran with every feature off. */
 export async function sessionExperiments(
 	session: SessionManager,
 	settings: SettingsManagerContract,
@@ -20,7 +20,7 @@ export async function sessionExperiments(
 	const sessionId = session.getSessionId();
 	if (resume) {
 		if (override) return override;
-		const features = resolveExperimental();
+		const features = onlyExperiments([]);
 		for (const entry of session.getEntries()) {
 			if (entry.type !== "custom" || entry.customType !== entryType) continue;
 			const data = entry.data;

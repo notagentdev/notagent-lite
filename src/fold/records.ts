@@ -16,6 +16,10 @@ export interface FoldRecord {
 	summary: string;
 	steps: number;
 	foldedTokens: number;
+	/** The list of folded results shown below the summary (see `resultIndex`). Older records have none. */
+	index?: string;
+	/** Set when the runtime folded because a reminder went unanswered. */
+	automatic?: true;
 }
 
 /** The data of an unfold entry. */
@@ -36,14 +40,23 @@ function readCount(value: unknown): number | undefined {
 /** The fold record carried by `entry`, or undefined when it is not a well-formed fold entry. */
 export function readFoldRecord(entry: SessionEntry): FoldRecord | undefined {
 	if (entry.type !== "custom" || entry.customType !== FOLD_ENTRY_TYPE || !isRecord(entry.data)) return undefined;
-	const { firstEntryId, lastEntryId, summary } = entry.data;
+	const { firstEntryId, lastEntryId, summary, index, automatic } = entry.data;
 	const steps = readCount(entry.data.steps);
 	const foldedTokens = readCount(entry.data.foldedTokens);
 	if (typeof firstEntryId !== "string" || typeof lastEntryId !== "string" || typeof summary !== "string") {
 		return undefined;
 	}
 	if (steps === undefined || foldedTokens === undefined) return undefined;
-	return { firstEntryId, lastEntryId, summary, steps, foldedTokens };
+	if (index !== undefined && typeof index !== "string") return undefined;
+	return {
+		firstEntryId,
+		lastEntryId,
+		summary,
+		steps,
+		foldedTokens,
+		...(index ? { index } : {}),
+		...(automatic === true ? { automatic } : {}),
+	};
 }
 
 /** The id of the fold that `entry` takes back, or undefined when it is not a well-formed unfold entry. */

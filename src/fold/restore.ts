@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { writeFileAtomic } from "../fs/index.ts";
 import type { SessionEntry } from "../session/index.ts";
-import type { ActiveFold } from "./folds.ts";
+import type { ActiveFold, FoldAnalysis } from "./folds.ts";
 
 /** Unguessable per process, so that nobody else can place a file where a transcript will be looked for. */
 const processNamespace = randomBytes(8).toString("hex");
@@ -47,6 +47,14 @@ function entryText(entry: SessionEntry): string {
 		default:
 			return `${heading}\n${JSON.stringify(message, null, 2)}`;
 	}
+}
+
+/** One folded entry in full: a tool result comes with the complete call that produced it. */
+export function foldedEntryText(analysis: FoldAnalysis, entry: SessionEntry): string {
+	const text = entryText(entry);
+	if (entry.type !== "message" || entry.message.role !== "toolResult") return text;
+	const call = analysis.callOf(entry.message.toolCallId);
+	return call ? `${call.name} ${JSON.stringify(call.arguments)}\n\n${text}` : text;
 }
 
 export async function saveFoldTranscript(

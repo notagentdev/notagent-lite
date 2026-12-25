@@ -228,7 +228,7 @@ it("turns off automatic naming from settings and cancels a pending title", async
 	await vi.waitFor(() => expect(hidden).toHaveLength(1));
 	ui.terminal.enter("/settings");
 	await ui.see("Automatic session names");
-	for (let row = 0; row < 3; row++) ui.terminal.key("\x1b[B");
+	for (let row = 0; row < 4; row++) ui.terminal.key("\x1b[B");
 	ui.terminal.key("\r");
 	expect(settings.getGlobalSettings()).toMatchObject({ autoSessionName: false });
 	expect(hidden[0]?.signal?.aborted).toBe(true);

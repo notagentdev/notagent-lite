@@ -3,8 +3,9 @@ import { type Static, Type } from "typebox";
 import type { ToolDefinition } from "../extensions/index.ts";
 import { writeOutputFile } from "../tools/index.ts";
 import type { FoldAnalysis } from "./folds.ts";
+import { isPacked } from "./pack.ts";
 import { findActiveFold, type PlannedFold, type PlannedUnfold, type PlanResult, planFold, planUnfold } from "./plan.ts";
-import { saveFoldTranscript } from "./restore.ts";
+import { foldedEntryText, saveFoldTranscript } from "./restore.ts";
 import { searchFolds } from "./search.ts";
 import { foldStatus } from "./status.ts";
 
@@ -19,7 +20,8 @@ Long tasks fill the context with tool output you no longer need verbatim: a sear
 
 Actions:
 - status: shows estimated context tokens, the default range, the steps available to fold, and active folds.
-- fold: with \`summary\` alone, folds from the oldest unfolded step through the newest finished step. Use an explicit \`from\` to extend the preceding fold, or an explicit \`to\` to leave recent steps out. User messages in the range are preserved.
+- fold: with \`summary\` alone, folds from the oldest unfolded step through the newest finished step. Use an explicit \`from\` to extend the preceding fold, or an explicit \`to\` to leave recent steps out. User messages in the range are preserved. A list of the folded results with their ids is added below your summary.
+- read: returns one folded result by its \`entry_id\` from that list or from a search match. A long result is saved to a file instead. The fold stays in force and the prompt cache is preserved.
 - restore_to_file: when you need exact content, save the transcript behind \`fold_id\` and use read or grep on the returned path. The fold stays in force and the prompt cache is preserved.
 - unfold: restores the steps behind \`fold_id\` into the live context. This re-sends everything from the fold's start without the prompt cache unless the provider still has the restored prefix.
 - search: finds \`query\` inside active folds.
@@ -33,14 +35,21 @@ const PROMPT_SNIPPET =
 	"Fold when reminded or after a long finished stretch. Use a summary alone, skip status, and never fold after every step.";
 const PROMPT_GUIDELINE = `Use context_fold to manage finished work. ${FOLD_WHEN} ${FOLD_WITH_TOOLS}`;
 
+/** Characters of a folded result the `read` action returns directly; a longer one goes to a file. */
+const READ_LENGTH = 16_384;
+
 const contextFoldParameters = Type.Object({
-	action: Type.String({ enum: ["status", "fold", "restore_to_file", "unfold", "search"], description: "What to do." }),
+	action: Type.String({
+		enum: ["status", "fold", "read", "restore_to_file", "unfold", "search"],
+		description: "What to do.",
+	}),
 	from: Type.Optional(Type.String({ description: "fold: start id. Defaults to the oldest unfolded step." })),
 	to: Type.Optional(Type.String({ description: "fold: end id. Defaults to the newest finished step." })),
 	summary: Type.Optional(
 		Type.String({ description: "fold: what replaces the range; everything later steps need from it." }),
 	),
 	fold_id: Type.Optional(Type.String({ description: "restore_to_file or unfold: id of an active fold." })),
+	entry_id: Type.Optional(Type.String({ description: "read: id of a folded result." })),
 	query: Type.Optional(Type.String({ description: "search: text to look for inside folds, case-insensitive." })),
 });
 
@@ -81,6 +90,7 @@ export interface ContextFoldHost {
 type FoldAction =
 	| { kind: "status" }
 	| { kind: "fold"; from?: string; to?: string; summary: string }
+	| { kind: "read"; entryId: string }
 	| { kind: "restore_to_file"; foldId: string }
 	| { kind: "unfold"; foldId: string }
 	| { kind: "search"; query: string };
@@ -115,6 +125,8 @@ function parseAction(params: Record<string, unknown>): FoldAction {
 				to: optionalBound(params.to),
 				summary: stringParam(params.summary),
 			};
+		case "read":
+			return { kind: "read", entryId: required(params, "entry_id") };
 		case "unfold":
 			return { kind: "unfold", foldId: required(params, "fold_id") };
 		case "restore_to_file":
@@ -122,7 +134,7 @@ function parseAction(params: Record<string, unknown>): FoldAction {
 		case "search":
 			return { kind: "search", query: required(params, "query") };
 		default:
-			throw new Error(`unknown action \`${action}\`; use status, fold, restore_to_file, unfold or search`);
+			throw new Error(`unknown action \`${action}\`; use status, fold, read, restore_to_file, unfold or search`);
 	}
 }
 
@@ -172,6 +184,23 @@ async function restoreToFile(host: ContextFoldHost, foldId: string): Promise<str
 	);
 }
 
+async function readEntry(host: ContextFoldHost, entryId: string): Promise<string> {
+	const analysis = host.analysis();
+	const index = analysis.indexOf(entryId);
+	const entry = index === undefined ? undefined : analysis.branch[index];
+	const readable =
+		index !== undefined && (analysis.foldContaining({ start: index, end: index }) || isPacked(analysis, index));
+	if (!entry || !readable) {
+		throw new Error(
+			`${entryId} is not inside a fold in force. Use an id from the list below a fold's summary or from action "search".`,
+		);
+	}
+	const text = foldedEntryText(analysis, entry);
+	if (text.length <= READ_LENGTH) return text;
+	const path = await writeOutputFile("notagent-lite-result", ".txt", text);
+	return `Saved ${entryId} (${text.length} characters) to ${path}. Use read or grep on this path.`;
+}
+
 function search(host: ContextFoldHost, query: string): string {
 	const hits = searchFolds(host.analysis(), query);
 	if (hits.length === 0) return `No match for "${query}" inside the folds in force.`;
@@ -185,6 +214,8 @@ async function run(host: ContextFoldHost, action: FoldAction): Promise<string> {
 			return foldStatus(host.analysis(), host.contextTokens());
 		case "fold":
 			return fold(host, action);
+		case "read":
+			return readEntry(host, action.entryId);
 		case "unfold":
 			return unfold(host, action.foldId);
 		case "restore_to_file":

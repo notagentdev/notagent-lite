@@ -156,6 +156,8 @@ export interface Settings {
 	compaction?: CompactionSettings;
 	/** Enable the context_fold tool and fold projection (global). */
 	contextFolding?: boolean;
+	/** Fold finished work automatically when a context reminder goes unanswered (global). */
+	automaticFolding?: boolean;
 	experimental?: Partial<ExperimentalSettings>;
 	branchSummary?: BranchSummarySettings;
 	retry?: RetrySettings;
@@ -430,6 +432,10 @@ export interface SettingsManager {
 	getContextFolding(): boolean;
 
 	setContextFolding(enabled: boolean): void;
+
+	getAutomaticFolding(): boolean;
+
+	setAutomaticFolding(enabled: boolean): void;
 
 	setCompactionEnabled(enabled: boolean): void;
 

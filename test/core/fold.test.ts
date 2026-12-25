@@ -338,3 +338,75 @@ it("removes folding from the prompt and restores raw history immediately and at 
 	expect(convertToLlm(runtime.messages).map(text).join("\n")).toContain("recorded summary");
 	expect(convertToLlm(runtime.messages).map(text)).not.toContain("original answer");
 });
+
+/** Ten reads whose model never answers a reminder; the window makes a reminder due every 1000 tokens. */
+async function ignoreReminders(options: { settings?: { automaticFolding: boolean }; activeTools?: string[] }) {
+	const { runtime, faux, payloads, session, cwd } = await fixture([], {
+		models: [{ id: "ignoring", contextWindow: 4000 }],
+		payload: true,
+		...options,
+	});
+	await writeFile(join(cwd, "data.txt"), "evidence ".repeat(200));
+	faux.setResponses([
+		...Array.from({ length: 10 }, (_, step) =>
+			fauxAssistantMessage([{ type: "text", text: `Finding ${step}.` }, fauxToolCall("read", { path: "data.txt" })]),
+		),
+		fauxAssistantMessage("Done"),
+	]);
+	await runtime.prompt("Read the evidence ten times.");
+	const folds = session.getEntries().filter((entry) => entry.type === "custom" && entry.customType === FOLD_ENTRY_TYPE);
+	return { folds, last: required(payloads.at(-1)).map(text).join("\n"), runtime, faux, payloads };
+}
+
+it("folds on its own after an unanswered reminder, and the model can read a folded result by its listed id", async () => {
+	const { folds, last, runtime, faux, payloads } = await ignoreReminders({});
+	expect(folds.length).toBeGreaterThan(0);
+	for (const fold of folds) expect(fold).toMatchObject({ data: { automatic: true } });
+	expect(last).toContain("Folded automatically because the context reminder went unanswered.");
+	expect(last).toContain("- Finding 0.");
+	const id = required(/^- (\S+) read data\.txt ~\d+$/m.exec(last)?.[1]);
+	faux.appendResponses([
+		fauxAssistantMessage(fauxToolCall("context_fold", { action: "read", entry_id: id })),
+		fauxAssistantMessage("Found it"),
+	]);
+	await runtime.prompt("Quote the first evidence.");
+	const result = required(required(payloads.at(-1)).findLast((message) => message.role === "toolResult"));
+	expect(result).toMatchObject({ isError: false });
+	expect(text(result)).toContain("evidence evidence");
+});
+
+it("packs a large result after two requests and returns it by its id", async () => {
+	const { runtime, faux, payloads, session, cwd } = await fixture([], {
+		payload: true,
+		settings: { experimental: { packOutputs: true } },
+	});
+	await writeFile(join(cwd, "data.txt"), `start\n${"evidence\n".repeat(1500)}end`);
+	await writeFile(join(cwd, "small.txt"), "small");
+	const read = (path: string) => fauxAssistantMessage(fauxToolCall("read", { path }));
+	faux.setResponses([read("data.txt"), read("small.txt"), read("small.txt"), fauxAssistantMessage("Done")]);
+	await runtime.prompt("Read the files.");
+	const first = (request: number) =>
+		text(required(required(payloads[request]).find((message) => message.role === "toolResult")));
+	expect(first(1).length).toBeGreaterThan(13_000);
+	expect(first(2)).toBe(first(1));
+	expect(first(3)).toMatch(/^\[Packed read result: \d+ characters[\s\S]*start\n[\s\S]*end$/);
+	const id = required(/entry_id "([^"]+)"/.exec(first(3))?.[1]);
+	expect(JSON.stringify(session.getEntry(id))).toContain("evidence\\nevidence");
+	faux.appendResponses([
+		fauxAssistantMessage(fauxToolCall("context_fold", { action: "read", entry_id: id })),
+		fauxAssistantMessage("Found it"),
+	]);
+	await runtime.prompt("Quote it.");
+	const result = required(required(payloads.at(-1)).findLast((message) => message.role === "toolResult"));
+	expect(result).toMatchObject({ isError: false });
+	expect(text(result)).toContain("evidence\nevidence");
+});
+
+it.each([
+	["the setting is off", { settings: { automaticFolding: false } }],
+	["the model cannot call context_fold", { activeTools: ["read"] }],
+])("does not fold on its own when %s", async (_reason, options) => {
+	const { folds, last } = await ignoreReminders(options);
+	expect(folds).toEqual([]);
+	expect(last.match(/\[Context reminder:/g)?.length).toBeGreaterThan(1);
+});

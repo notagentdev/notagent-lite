@@ -21,9 +21,11 @@ export function contextTokensSinceUsage(input: FoldInput, assistantEntryId: stri
 	return Math.max(0, reported + tail + foldTokenCorrection(analysis, index));
 }
 
-/** Correct only folds written after the usage-bearing response. */
+/** Correct only folds and context edits written after the usage-bearing response. */
 export function foldTokenCorrection(analysis: FoldAnalysis, assistantIndex: number): number {
 	return (
-		analysis.contextUpTo(assistantIndex) - analysis.contextUpTo(assistantIndex, analysis.foldsBefore(assistantIndex))
+		analysis.contextUpTo(assistantIndex) -
+		analysis.contextUpTo(assistantIndex, analysis.foldsBefore(assistantIndex)) -
+		analysis.editedSince(assistantIndex)
 	);
 }

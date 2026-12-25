@@ -4,6 +4,7 @@ import { getLanguageFromPath, highlightCode } from "../../theme/highlight.ts";
 import type { RenderContext } from "../context.ts";
 import type { EntryState } from "../entry-state.ts";
 import type { ToolItem } from "../items.ts";
+import { thenRunRows } from "./bash-tool.ts";
 import { expandHint, pathCallText, resultText, stringArg, washedRows, wrapRows } from "./parts.ts";
 import { toolBlock } from "./tool-shell.ts";
 
@@ -22,6 +23,7 @@ export function renderWriteTool(item: ToolItem, state: EntryState, ctx: RenderCo
 		call: (width) => [
 			...wrapRows(pathCallText(theme, ctx.env, path), width),
 			...previewRows(ctx, lines, typeof path === "string" ? path : "", width),
+			...thenRunRows(item, ctx, width),
 		],
 		suffix: lines.length > 0 ? theme.fg("toolDiffAdded", `+${lines.length}`) : undefined,
 		result: result?.isError

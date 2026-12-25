@@ -7,7 +7,7 @@ import { estimateTokens } from "../session/index.ts";
 import { applyBoundary, dispatchBoundary } from "./boundary.ts";
 import { runCompaction } from "./compaction-control.ts";
 import type { CreateSessionRuntimeOptions } from "./create.ts";
-import { applyReminder, measureContext } from "./fold-host.ts";
+import { maintainFolds, measureContext } from "./fold-host.ts";
 import type { Generation } from "./generation.ts";
 import { awaitPolicy } from "./policy.ts";
 import { ReadHistory } from "./read-history.ts";
@@ -191,7 +191,7 @@ export class SessionRunHost implements RunHost {
 					override !== undefined ||
 					generation.extensions.hasHandlers("context") ||
 					generation.extensions.hasHandlers("context_with_system");
-				if (await this.ownMaintenance(applyReminder(generation, model, signal)))
+				if (await this.ownMaintenance(maintainFolds(generation, model, signal)))
 					sending = await this.requestContext(signal, override);
 				generation.allowPrunedRecovery =
 					generation.experimental.pruneOutputs && !generation.opaquePayload && !customContext;

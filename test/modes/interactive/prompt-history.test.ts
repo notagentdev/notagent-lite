@@ -157,7 +157,7 @@ it("changes both switches from the settings selector and immediately hides persi
 	const ui = await historyApp(cwd, "save-all", undefined, true);
 	ui.terminal.enter("/settings");
 	await ui.see("Save prompt history");
-	for (let index = 0; index < 4; index++) ui.terminal.key("\x1b[B");
+	for (let index = 0; index < 5; index++) ui.terminal.key("\x1b[B");
 	ui.terminal.key("\r");
 	ui.terminal.key("\x1b[B");
 	ui.terminal.key("\r");

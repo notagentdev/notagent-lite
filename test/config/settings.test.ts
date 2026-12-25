@@ -242,6 +242,18 @@ it("defaults context folding on and validates and saves the global boolean", asy
 	expect(invalid.drainErrors()[0]?.error.message).toContain("contextFolding");
 });
 
+it("defaults automatic folding on, ignores a project value and saves the global boolean", async () => {
+	await writeFile(project, '{"automaticFolding":false}');
+	const settings = await SettingsManager.create(cwd, agent, { projectTrusted: true });
+	expect(settings.getAutomaticFolding()).toBe(true);
+	settings.setAutomaticFolding(false);
+	await settings.flush();
+	expect((await SettingsManager.create(cwd, agent)).getAutomaticFolding()).toBe(false);
+	await writeFile(global, '{"automaticFolding":"false"}');
+	const invalid = await SettingsManager.create(cwd, agent);
+	expect(invalid.drainErrors()[0]?.error.message).toContain("automaticFolding");
+});
+
 it("defaults automatic session naming on and validates and persists the boolean", async () => {
 	const settings = await SettingsManager.create(cwd, agent);
 	expect(settings.getAutoSessionName()).toBe(true);
@@ -338,7 +350,7 @@ it.each([-1, 2.5, Number.MAX_SAFE_INTEGER + 1, "12", null])("rejects an invalid 
 	expect(manager.getTerminalResizeReflowMaxRows()).toBeUndefined();
 });
 
-it("defaults every experiment to off and persists each toggle in the layer that supplies it", async () => {
+it("turns on only thenRun and packOutputs by default and persists each toggle in the layer that supplies it", async () => {
 	const defaults = {
 		compactPrompt: false,
 		unchangedReads: false,
@@ -348,6 +360,8 @@ it("defaults every experiment to off and persists each toggle in the layer that 
 		repeatBreaker: false,
 		pruneOutputs: false,
 		quietShell: false,
+		thenRun: true,
+		packOutputs: true,
 	};
 	expect(SettingsManager.inMemory().getExperimentalSettings()).toEqual(defaults);
 	await writeFile(project, '{"experimental":{"unchangedReads":true}}');
