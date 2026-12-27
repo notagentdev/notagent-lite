@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
 import { type FileHandle, link, open, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -6,7 +7,9 @@ import { setTimeout as delay } from "node:timers/promises";
 export interface AtomicWriteOptions {
 	mode?: number;
 	signal?: AbortSignal;
-	/** Keep an existing regular file's mode when an explicit mode is omitted. */
+	/** Check the caller's lock immediately before each publication attempt. */
+	beforeRename?: () => Promise<void>;
+	/** Keep an existing regular file's mode and hard links when no mode is specified. */
 	preserveMode?: boolean;
 }
 
@@ -115,11 +118,11 @@ async function writeExclusive(path: string, data: string, { mode, signal }: Publ
 	}
 }
 
-async function existingFileMode(path: string): Promise<number | undefined> {
+async function existingFile(path: string) {
 	try {
 		const metadata = await stat(path);
 		if (!metadata.isFile()) throw new Error(`Cannot replace a non-regular file: ${path}`);
-		return metadata.mode & 0o7777;
+		return metadata;
 	} catch (error) {
 		if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
 		throw error;
@@ -132,12 +135,41 @@ export async function writeFileAtomic(
 	options: AtomicWriteOptions = {},
 	io?: RenameIO,
 ): Promise<void> {
-	const { mode, signal, preserveMode } = options;
+	const { mode, signal, preserveMode, beforeRename } = options;
 	signal?.throwIfAborted();
-	const existingMode = preserveMode && mode === undefined ? await existingFileMode(path) : undefined;
-	const temporary = await writeTemporary(path, data, { mode, signal, existingMode });
+	const existing = preserveMode && mode === undefined ? await existingFile(path) : undefined;
+	if (existing && existing.nlink > 1) {
+		// Renaming would detach just one name. Stage a complete, synced copy for recovery before changing the inode.
+		const copy = await writeTemporary(path, data, { mode: 0o600, signal });
+		let file: FileHandle | undefined;
+		let started = false;
+		try {
+			file = await open(path, constants.O_WRONLY);
+			const current = await file.stat();
+			if (current.dev !== existing.dev || current.ino !== existing.ino)
+				throw new Error(`File changed before write: ${path}`);
+			await beforeRename?.();
+			signal?.throwIfAborted();
+			await file.truncate(0);
+			started = true;
+			// Once truncated, finish even if the request is cancelled.
+			await file.writeFile(data);
+			await file.sync();
+		} catch (error) {
+			if (!started) return removeAfterFailure(copy, error);
+			throw new Error(`Writing ${path} failed halfway. Its complete new content is in ${copy}`, { cause: error });
+		} finally {
+			await file?.close();
+		}
+		return rm(copy, { force: true });
+	}
+	const temporary = await writeTemporary(path, data, {
+		mode,
+		signal,
+		existingMode: existing && existing.mode & 0o7777,
+	});
 	try {
-		await renameWithRetry(temporary, path, { signal }, io);
+		await renameWithRetry(temporary, path, { signal, beforeRename }, io);
 	} catch (error) {
 		await removeAfterFailure(temporary, error);
 	}

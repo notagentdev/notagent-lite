@@ -250,7 +250,7 @@ export function projectBranch(
 
 	if (replaced.size > 0) {
 		const raw = new ToolPairing();
-		for (const entry of path) {
+		for (const entry of selected) {
 			if (entry.type !== "message") continue;
 			const pair = raw.accept(entry.message, entry.id);
 			if (!pair?.call || !pair.exchange) continue;
@@ -263,10 +263,11 @@ export function projectBranch(
 				);
 			}
 		}
-		const pending = raw.openExchange;
-		const replacement = pending && replaced.get(pending.assistantEntryId);
-		if (replacement) {
-			throw new ProjectionReplacementError(replacement.firstEntryId, "replacement cuts a pending tool exchange");
+		for (const { assistantEntryId } of raw.pending()) {
+			const replacement = replaced.get(assistantEntryId);
+			if (replacement) {
+				throw new ProjectionReplacementError(replacement.firstEntryId, "replacement cuts a pending tool exchange");
+			}
 		}
 	}
 	const pairing = new ToolPairing();

@@ -915,3 +915,47 @@ it("replaces provisional write and edit rows with the arguments actually execute
 	await expect(readFile(join(cwd, "proposed-write.txt"))).rejects.toMatchObject({ code: "ENOENT" });
 	await ui.quit();
 });
+
+it("still shuts down on a rejected promise outside an extension", async () => {
+	const { runtime } = await fixture();
+	const listeners = process.listeners("unhandledRejection");
+	const ui = await run(runtime, { stderr: { write: vi.fn() } });
+	const own = process.listeners("unhandledRejection").filter((listener) => !listeners.includes(listener));
+	expect(own).toHaveLength(1);
+	own[0]?.(new Error("host failure"), Promise.resolve());
+	expect(await ui.closed).toBe(1);
+	expect(ui.terminal.output).toContain("stop");
+});
+
+it("shows a promise error that an extension did not catch and goes on", async () => {
+	const { runtime } = await fixture([fauxAssistantMessage("still here")], {
+		extensions: [
+			{
+				name: "rejecting",
+				factory: (pi) => {
+					pi.registerCommand("reject", {
+						description: "Rejects later",
+						handler: async () => {
+							setTimeout(() => void Promise.reject(new Error("extension timer failed")), 0);
+						},
+					});
+				},
+			},
+		],
+	});
+	const listeners = process.listeners("unhandledRejection");
+	const ui = await run(runtime);
+	// Vitest's own listener would report the error as a failure of this file.
+	const own = process.listeners("unhandledRejection").filter((listener) => !listeners.includes(listener));
+	for (const listener of listeners) process.off("unhandledRejection", listener);
+	try {
+		expect(own).toHaveLength(1);
+		ui.terminal.enter("/reject");
+		await ui.see("extension timer failed");
+		ui.terminal.enter("hello");
+		await ui.see("still here");
+		await ui.quit();
+	} finally {
+		for (const listener of listeners) process.on("unhandledRejection", listener);
+	}
+});

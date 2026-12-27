@@ -1,8 +1,10 @@
-import { type FSWatcher, watch } from "node:fs";
+import { existsSync, type FSWatcher, watch } from "node:fs";
 import { stat } from "node:fs/promises";
-import { basename, dirname } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 
 const SETTLE_MS = 100;
+/** macOS starts to report changes some time after the watcher was created. */
+const START_MS = 1_000;
 
 export type FileChangeKind = "change" | "add" | "unlink";
 
@@ -38,7 +40,7 @@ export class FileWatch {
 		for (const path of wanted) {
 			if (this.#states.has(path)) continue;
 			this.#states.set(path, fileState(path));
-			this.#watch(dirname(path), path);
+			this.#watch(path);
 		}
 		await Promise.all(this.#states.values());
 	}
@@ -51,26 +53,56 @@ export class FileWatch {
 		this.#timers.clear();
 	}
 
-	#watch(directory: string, path: string): void {
+	/** Watches the directory of the file or, while that does not exist, the nearest one above it. */
+	#watch(path: string): void {
+		let directory = dirname(path);
+		while (!existsSync(directory) && dirname(directory) !== directory) directory = dirname(directory);
 		const known = this.#directories.get(directory);
 		if (known) {
 			known.files.add(path);
 			return;
 		}
 		const files = new Set([path]);
+		const moved = () => !existsSync(directory) || [...files].some((file) => nextExists(directory, file));
 		try {
-			const watcher = watch(directory, { persistent: false }, (_, name) => {
-				for (const file of files) if (name === null || basename(file) === name) this.#schedule(file);
+			const watcher = watch(directory, { persistent: false }, (type, name) => {
+				// A directory reports its own removal under its own name. It can exist again already.
+				const replaced = type === "rename" && name === basename(directory);
+				if (replaced || moved()) this.#rewatch(directory);
+				else for (const file of files) if (name === null || basename(file) === name) this.#schedule(file);
 			});
 			watcher.on("error", (error) => {
+				// Windows reports the removal as an error.
+				if (!existsSync(directory)) {
+					this.#rewatch(directory);
+					return;
+				}
 				watcher.close();
 				this.#directories.delete(directory);
 				this.#onError(error);
 			});
-			this.#directories.set(directory, { watcher, files });
+			const entry = { watcher, files };
+			this.#directories.set(directory, entry);
+			// Finds what changed before the first report.
+			setTimeout(() => {
+				if (this.#directories.get(directory) !== entry) return;
+				if (moved()) this.#rewatch(directory);
+				else for (const file of files) this.#schedule(file);
+			}, START_MS).unref();
 		} catch (error) {
-			// A directory that does not exist holds no file to watch.
-			if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) this.#onError(error);
+			this.#onError(error);
+		}
+	}
+
+	/** Looks again for the directory to watch for each file of this one. */
+	#rewatch(directory: string): void {
+		const entry = this.#directories.get(directory);
+		if (!entry) return;
+		entry.watcher.close();
+		this.#directories.delete(directory);
+		for (const path of entry.files) {
+			this.#watch(path);
+			this.#schedule(path);
 		}
 	}
 
@@ -94,6 +126,12 @@ export class FileWatch {
 		if (before === after || !this.#states.has(path)) return;
 		this.#onChange(path, before === undefined ? "add" : after === undefined ? "unlink" : "change");
 	}
+}
+
+/** Whether a directory between the watched one and the file has appeared. */
+function nextExists(directory: string, path: string): boolean {
+	const [next, ...rest] = relative(directory, path).split(sep);
+	return rest.length > 0 && next !== undefined && existsSync(join(directory, next));
 }
 
 async function fileState(path: string): Promise<string | undefined> {

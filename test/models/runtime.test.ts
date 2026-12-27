@@ -127,17 +127,33 @@ describe("model catalogs", () => {
 
 	it.each([
 		'{"providers": []}',
-		'{"providers":{"good":{"apiKey":"example"},"bad":{"models":[{"id":"missing-transport"}]}}}',
+		'{"providers":{"bad":{"models":[{"id":"missing-transport"}]}}}',
 		'{"providers":{"bad":{"api":"openai-responses","baseUrl":"https://test.invalid","models":[{"id":"one","maxTokens":0}]}}}',
 		'{"providers":{"bad":{"oauth":"radius"}}}',
-	])("reports invalid models.json and discards all user providers for %s", async (contents) => {
+	])("reports invalid models.json and discards the user provider for %s", async (contents) => {
 		const agentDir = await modelsFile(contents);
 		const runtime = await ModelRuntime.create({ agentDir, providerFactories: {}, authContext });
 		expect(runtime.getError()).toContain(join(agentDir, "models.json"));
 		expect(runtime.getProviders()).toEqual([]);
 	});
 
-	it("discards the user configuration if a configured model cannot inherit a transport", async () => {
+	it("keeps the other providers when values of two are wrong and names both", async () => {
+		const provider = (contextWindow: unknown) => ({
+			api: "openai-completions",
+			baseUrl: "https://good.invalid",
+			models: [{ id: "model", contextWindow }],
+		});
+		const agentDir = await modelsFile(
+			JSON.stringify({
+				providers: { a: provider(1000), b: provider("128k"), c: { oauth: "radius" }, d: provider(2000) },
+			}),
+		);
+		const runtime = await ModelRuntime.create({ agentDir, providerFactories: {}, authContext });
+		expect(runtime.getModels().map(({ provider }) => provider)).toEqual(["a", "d"]);
+		expect(runtime.getError()).toMatch(/Provider "b".*contextWindow[\s\S]*Provider "c"/);
+	});
+
+	it("discards only the provider whose configured model cannot inherit a transport", async () => {
 		const empty = fauxProvider({ provider: "empty" });
 		const agentDir = await modelsFile(
 			JSON.stringify({
@@ -154,9 +170,9 @@ describe("model catalogs", () => {
 			},
 			authContext,
 		});
-		expect(runtime.getModels()).toEqual([]);
+		expect(runtime.getModels().map(({ provider }) => provider)).toEqual(["good"]);
 		expect(runtime.getError()).toContain('Model "empty/invalid" requires api and baseUrl');
-		expect(runtime.getProvider("good")).toBeUndefined();
+		expect(runtime.getProvider("good")).toBeDefined();
 	});
 
 	it("refreshes only the requested extension catalog and caches its published models", async () => {

@@ -231,6 +231,18 @@ describe("compaction and structural projection", () => {
 		await expect(manager.appendCompaction("valid", next, 100)).resolves.toBeDefined();
 	});
 
+	it("allows an older checkpoint to discard an unanswered call and rejects a result across that boundary", () => {
+		const prefix = [
+			message("call", null, call("lost")),
+			compaction("cut", "call", "cut"),
+			message("next", "cut", user("continue")),
+		];
+		expect(buildSessionProjection(prefix).messages.map(({ role }) => role)).toEqual(["compactionSummary", "user"]);
+		expect(() => buildSessionProjection([...prefix, message("late", "next", result("lost"))])).toThrow(
+			"no matching call",
+		);
+	});
+
 	it("guards compaction and edits against splitting a tool exchange, even with parallel results", async () => {
 		const manager = SessionManager.inMemory();
 		await manager.appendMessage(user("run it"));
@@ -255,6 +267,19 @@ describe("compaction and structural projection", () => {
 });
 
 describe("replacement projection", () => {
+	it("keeps interrupted calls available until their results can be replaced with them", async () => {
+		const manager = SessionManager.inMemory();
+		const a = await manager.appendMessage(call("a"));
+		await manager.appendMessage(assistant());
+		await manager.appendMessage(call("b"));
+		await manager.appendMessage(assistant());
+		expect(() => manager.buildSessionProjection([replace(a, a)])).toThrow(ProjectionReplacementError);
+		const lateA = await manager.appendMessage(result("a"));
+		const lateB = await manager.appendMessage(result("b"));
+		expect(() => manager.buildSessionProjection([replace(a, lateA)])).toThrow(ProjectionReplacementError);
+		expect(manager.buildSessionProjection([replace(a, lateB)]).messages).toEqual([replace(a, lateB).message]);
+	});
+
 	const entries: SessionEntry[] = [
 		message("before", null, user("untouched")),
 		message("call", "before", call("read")),

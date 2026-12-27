@@ -6,3 +6,4 @@ export {
 	renameWithRetry,
 	writeFileAtomic,
 } from "./atomic.ts";
+export { type AssertLock, acquireLock } from "./lock.ts";

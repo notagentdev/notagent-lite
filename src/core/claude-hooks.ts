@@ -35,6 +35,7 @@ import {
 	type McpToolHandler,
 	originLabel,
 	plainAssignments,
+	recoverClaudeHooks,
 	reminder,
 	skillHooks,
 	toClaudeInput,
@@ -133,8 +134,8 @@ export class ClaudeHooks {
 	readonly #dispatcher: ClaudeHookDispatcher;
 	readonly #lifetime = new AbortController();
 	readonly #watch: FileWatch;
+	#reloadVersion = 0;
 	#watchPaths: readonly string[] = [];
-	#disabled: boolean;
 	#directory?: Promise<string>;
 	#ready: Promise<void> = Promise.resolve();
 	#modelContext?: ModelContext;
@@ -157,7 +158,6 @@ export class ClaudeHooks {
 		this.#mode = mode;
 		const { dependencies, events, cwd } = generation;
 		const config = dependencies.claudeHooks ?? { hooks: [], files: [] };
-		this.#disabled = config.disabled === true;
 		this.#watch = new FileWatch(
 			(path, kind) => generation.detach(this.#fileChanged(path, kind)),
 			(error) => events.emit({ type: "observer_error", error }),
@@ -186,6 +186,11 @@ export class ClaudeHooks {
 
 	get hooks(): readonly ClaudeHook[] {
 		return this.#dispatcher.hooks;
+	}
+
+	/** `disableAllHooks` of a notagent-lite file, which applies to hooks in native format too. */
+	get disabled(): boolean {
+		return this.#dispatcher.disabled;
 	}
 
 	has(event: ClaudeHookEvent): boolean {
@@ -409,10 +414,7 @@ export class ClaudeHooks {
 		previous.#directory = undefined;
 		this.#promptId = previous.#promptId;
 		this.#watchPaths = previous.#watchPaths;
-		if (!this.#disabled) {
-			for (const hook of previous.hooks)
-				if (hook.origin.kind === "skill") this.#dispatcher.activateSkill(hook.origin.source, [hook]);
-		}
+		this.#dispatcher.inheritSkills(previous.#dispatcher);
 		this.#generation.detach(this.#refreshWatch());
 	}
 
@@ -501,7 +503,7 @@ export class ClaudeHooks {
 	}
 
 	#activateSkill({ name, filePath, hooks }: Skill): void {
-		if (hooks === undefined || this.#disabled) return;
+		if (hooks === undefined) return;
 		const parsed = skillHooks(name, filePath, hooks, this.#generation.cwd);
 		for (const diagnostic of parsed.diagnostics)
 			this.#generation.events.emit({ type: "hook_load_diagnostic", diagnostic });
@@ -1015,8 +1017,7 @@ export class ClaudeHooks {
 		if (this.#closed) return;
 		const files = this.#generation.dependencies.claudeHooks?.files ?? [];
 		await this.#watch.set([
-			// A session without hooks in this format needs no watcher.
-			...(this.hooks.length ? files.map(({ path }) => path) : []),
+			...files.map(({ path }) => path),
 			...(this.has("FileChanged") ? [...this.#dispatcher.watchedFiles(), ...this.#watchPaths] : []),
 		]);
 	}
@@ -1047,15 +1048,18 @@ export class ClaudeHooks {
 		const { dependencies, settings, cwd, events } = this.#generation;
 		const { agentDir, projectTrusted } = dependencies;
 		if (!agentDir || this.#closed) return;
+		const version = ++this.#reloadVersion;
 		const { config, diagnostics } = await loadConfiguredClaudeHooks({
 			agentDir,
 			cwd,
 			projectTrusted: projectTrusted ?? settings.isProjectTrusted(),
 			settings,
 		});
-		for (const diagnostic of diagnostics) events.emit({ type: "hook_load_diagnostic", diagnostic });
-		this.#disabled = config.disabled === true;
-		this.#dispatcher.reconfigure(config);
+		if (version !== this.#reloadVersion || this.#closed) return;
+		for (const diagnostic of new Set([...diagnostics, ...(config.loadErrors ?? [])]))
+			events.emit({ type: "hook_load_diagnostic", diagnostic });
+		dependencies.claudeHooks = recoverClaudeHooks(config, dependencies.claudeHooks);
+		this.#dispatcher.reconfigure(dependencies.claudeHooks);
 		await this.#refreshWatch();
 	}
 }

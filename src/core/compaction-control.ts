@@ -22,6 +22,27 @@ export class CompactionUnavailableError extends Error {
 	}
 }
 
+/** Spaces out automatic compactions that fail, because each attempt can cost a request over the whole context. */
+export class CompactionBackoff {
+	private failures = 0;
+	private waiting = 0;
+
+	/** Whether the next request goes out without another attempt. */
+	skip(): boolean {
+		if (this.waiting === 0) return false;
+		this.waiting--;
+		return true;
+	}
+
+	failed(): void {
+		this.waiting = 4 * 2 ** Math.min(this.failures++, 4);
+	}
+
+	succeeded(): void {
+		this.failures = this.waiting = 0;
+	}
+}
+
 export function summaryCallbacks(generation: Generation, reason?: CompactionReason): RetryCallbacks {
 	const { events } = generation;
 	return {
@@ -152,13 +173,19 @@ export async function runCompaction(
 			return entry;
 		});
 		result = summarized;
+		generation.compactionBackoff.succeeded();
 		generation.notifyExtension({ type: "session_compact", compactionEntry, fromExtension, reason, willRetry });
 		generation.observeHook({ event: "PostCompact", reason }, signal);
 		await generation.claude.compacted(reason, summarized.summary, signal);
 		return result;
 	} catch (error) {
 		aborted = signal.aborted || (error instanceof SummarizationError && error.aborted);
-		if (!aborted) errorMessage = errorText(error);
+		if (!aborted) {
+			errorMessage = errorText(error);
+			// Do not defer future work for local validation failures, hook vetoes or manual attempts.
+			if (reason !== "manual" && error instanceof SummarizationError && error.attempts.length)
+				generation.compactionBackoff.failed();
+		}
 		generation.notifyExtension({
 			type: "session_compact_failed",
 			reason,

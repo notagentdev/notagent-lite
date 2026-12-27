@@ -35,6 +35,7 @@ import {
 import { type CustomMessage, estimateTokens, type SessionManager } from "../session/index.ts";
 import { ChangeRecorder, ShellTaskManager, taskNotification } from "../tools/index.ts";
 import { ClaudeHooks } from "./claude-hooks.ts";
+import { CompactionBackoff } from "./compaction-control.ts";
 import type { CreateSessionRuntimeOptions, SessionDependencies } from "./create.ts";
 import type { RuntimeEvent, SessionEvents } from "./events.ts";
 import { foldHost } from "./fold-host.ts";
@@ -92,6 +93,7 @@ export class Generation {
 	private toolsDirty = false;
 	readonly queue: InputQueue;
 	pausedQueue = false;
+	readonly compactionBackoff = new CompactionBackoff();
 	readonly queuedContext = new WeakMap<AgentMessage, AgentMessage>();
 	private foldingEnabled: boolean;
 	private pendingFolding?: boolean;
@@ -636,13 +638,14 @@ export class Generation {
 	}
 
 	async hook<E extends HookEvent>(invocation: HookInvocation<E> & { event: E }, signal?: AbortSignal) {
+		if (this.claude.disabled) return undefined;
 		const result = await this.hooks?.dispatch<E>(invocation, signal);
 		for (const diagnostic of result?.diagnostics ?? []) this.events.emit({ type: "hook_diagnostic", diagnostic });
 		return result;
 	}
 
 	observeHook(invocation: HookInvocation, signal?: AbortSignal): void {
-		if (this.hooks) this.detach(this.hook(structuredClone(invocation), signal));
+		if (this.hooks && !this.claude.disabled) this.detach(this.hook(structuredClone(invocation), signal));
 	}
 
 	detach(promise: Promise<unknown>): void {
@@ -725,12 +728,12 @@ export class Generation {
 		}
 	}
 
-	recoverInterruptedTools(signal?: AbortSignal): Promise<void> {
-		return this.writes.run(() => this.recoverInterruptedToolsWithinWriter(signal));
+	recoverInterruptedTools(signal?: AbortSignal, options?: { activeOnly: boolean }): Promise<void> {
+		return this.writes.run(() => this.recoverInterruptedToolsWithinWriter(signal, options));
 	}
 
-	async recoverInterruptedToolsWithinWriter(signal?: AbortSignal): Promise<void> {
-		for (const { toolCall } of this.session.pendingToolCalls()) {
+	async recoverInterruptedToolsWithinWriter(signal?: AbortSignal, options?: { activeOnly: boolean }): Promise<void> {
+		for (const { toolCall } of this.session.pendingToolCalls(options)) {
 			await this.commitWithinWriter(
 				{
 					role: "toolResult",

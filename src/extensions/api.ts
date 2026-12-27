@@ -5,6 +5,7 @@ import { withRegistryOwner } from "./context.ts";
 import type { ElicitationPolicy } from "./elicitation.ts";
 import { createEventBus, subscribeOwned } from "./event-bus.ts";
 import { execExtensionCommand } from "./exec.ts";
+import { extensionSource } from "./execution.ts";
 import { errorMessage, isRecord } from "./helpers.ts";
 import type { McpServers } from "./mcp-servers.ts";
 import type { HostedExtensionRuntime } from "./runtime.ts";
@@ -83,7 +84,8 @@ export function createExtensionAPI(
 		on(event: string, handler: (...args: never[]) => unknown) {
 			assertActive();
 			type StoredHandler = NonNullable<ReturnType<Extension["handlers"]["get"]>>[number];
-			const entry: StoredHandler = async (...args) => (handler as (...args: unknown[]) => unknown)(...args);
+			const entry: StoredHandler = async (...args) =>
+				extensionSource.run(extension.path, () => (handler as (...args: unknown[]) => unknown)(...args));
 			const handlers = extension.handlers.get(event) ?? [];
 			handlers.push(entry);
 			extension.handlers.set(event, handlers);
@@ -137,13 +139,13 @@ export function createExtensionAPI(
 				sourceInfo: extension.sourceInfo,
 				handler: (args, ctx) => {
 					assertActive();
-					return handler(args, withRegistryOwner(ctx, runtime, owner));
+					return extensionSource.run(extension.path, () => handler(args, withRegistryOwner(ctx, runtime, owner)));
 				},
 				getArgumentCompletions:
 					getArgumentCompletions &&
 					((prefix) => {
 						assertActive();
-						return getArgumentCompletions(prefix);
+						return extensionSource.run(extension.path, () => getArgumentCompletions(prefix));
 					}),
 			});
 			if (state === "active") runtime.versions.commands++;
@@ -157,7 +159,7 @@ export function createExtensionAPI(
 				extensionPath: extension.path,
 				handler(ctx) {
 					assertActive();
-					return options.handler(ctx);
+					return extensionSource.run(extension.path, () => options.handler(ctx));
 				},
 			});
 		},
@@ -351,7 +353,8 @@ export function createExtensionAPI(
 							(data) => {
 								// This generation's local subscribers already saw their factory's emission.
 								if (replaying?.channel === channel && Object.is(replaying.data, data)) return;
-								if (runtime.isActive() && (state === "active" || trustBus === bus)) return handler(data);
+								if (runtime.isActive() && (state === "active" || trustBus === bus))
+									return extensionSource.run(extension.path, () => handler(data));
 							},
 							(name, error) => report(`events:${name}`, error),
 						),

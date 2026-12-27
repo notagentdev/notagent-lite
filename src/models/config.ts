@@ -140,6 +140,7 @@ export async function loadModelConfig(
 			throw new Error(errors.join("; "));
 		}
 		const providers = new Map<string, UserProvider>();
+		const errors: string[] = [];
 		const credentialEnvironment = new Set<string>();
 		const deferred = selectedProvider === undefined ? undefined : new Map<string, unknown>();
 		for (const [id, entry] of Object.entries(parsed.providers)) {
@@ -147,9 +148,20 @@ export async function loadModelConfig(
 				for (const name of providerCredentialEnvironment(entry)) credentialEnvironment.add(name);
 			}
 			if (deferred && id.toLowerCase() !== selectedProvider) deferred.set(id, entry);
-			else providers.set(id, validateModelProvider(id, entry, hasBuiltin(id)));
+			else {
+				try {
+					providers.set(id, validateModelProvider(id, entry, hasBuiltin(id)));
+				} catch (error) {
+					errors.push(error instanceof Error ? error.message : String(error));
+				}
+			}
 		}
-		return { providers, deferred, credentialEnvironment: [...credentialEnvironment] };
+		return {
+			providers,
+			deferred,
+			credentialEnvironment: [...credentialEnvironment],
+			...(errors.length ? { error: `Invalid models.json (${path}): ${errors.join("\n")}` } : {}),
+		};
 	} catch (error) {
 		if (error instanceof Error && "code" in error && error.code === "ENOENT") return { providers: new Map() };
 		return {

@@ -82,6 +82,50 @@ it("shares a refresh, preserves the refresh token and reports permanent access d
 	expect(requests).toBe(2);
 });
 
+it.each(["in the same moment", "after a login elsewhere"])(
+	"uses the grant that another process renewed %s",
+	async (when) => {
+		const agentDir = await tempMcpDir();
+		const store = new McpOAuthCredentialStore(agentDir).forServer("alpha", url);
+		const expired = {
+			serverUrl: url,
+			tokensExpireAt: 1,
+			tokens: { access_token: "expired", refresh_token: "used-once", token_type: "Bearer" },
+		};
+		await store.commit(undefined, expired);
+		let requests = 0;
+		let spent = when === "after a login elsewhere";
+		const fetch: McpFetch = async (input) => {
+			if (String(input) === metadata.href) return Response.json(metadataDocument);
+			if (String(input) !== `${issuer}/token`) return new Response(null, { status: 404 });
+			requests++;
+			if (when === "after a login elsewhere")
+				await store.commit(expired, {
+					serverUrl: url,
+					tokens: { access_token: "renewed", refresh_token: "next", token_type: "Bearer" },
+				});
+			if (spent) return Response.json({ error: "invalid_grant" }, { status: 400 });
+			spent = true;
+			return Response.json({ access_token: "renewed", refresh_token: "next", expires_in: 3600, token_type: "Bearer" });
+		};
+		// Each process has its own store and its own provider.
+		const process = () =>
+			createMcpAuthProvider(
+				{
+					url,
+					store: new McpOAuthCredentialStore(agentDir).forServer("alpha", url),
+					settings,
+					fetch,
+					signal: AbortSignal.timeout(5000),
+				},
+				() => undefined,
+			);
+		const [one, two] = [process(), process()];
+		expect(await Promise.all([one.token(), two.token()])).toEqual(["renewed", "renewed"]);
+		expect(requests).toBe(1);
+	},
+);
+
 it("uses PKCE and exchanges a pasted redirect from an explicit user login", async () => {
 	const credentials = new McpOAuthCredentialStore(await tempMcpDir());
 	const store = credentials.forServer("alpha", url);

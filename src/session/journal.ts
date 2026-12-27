@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { open, readFile, stat, truncate } from "node:fs/promises";
+import { open, readFile, stat, truncate, writeFile } from "node:fs/promises";
 import { SessionProjectionError } from "./errors.ts";
 import {
 	decodeSession,
@@ -38,7 +39,7 @@ export class SessionJournal {
 	readonly path: string | undefined;
 	private readonly openFile: OpenSessionFile;
 	private tail = Promise.resolve();
-	private failure: { error: unknown; rollbackSize?: number } | undefined;
+	private failed: { error: unknown; rollbackSize?: number } | undefined;
 	private size: number | undefined;
 	private separator: string;
 
@@ -76,6 +77,13 @@ export class SessionJournal {
 			const decoded =
 				initializeEmpty && bytes.length === 0 ? { tree: initializeEmpty(), migrated: true } : decodeSession(content);
 			const journal = new SessionJournal(decoded.tree, path, openFile);
+			// A zero-filled suffix can indicate storage corruption. Preserve the exact bytes before any repair.
+			let backupPath: string | undefined;
+			if (line !== undefined && bytes.at(-1) === 0) {
+				await writer.assertHeld();
+				backupPath = `${writer.target}.${randomUUID()}.bak`;
+				await writeFile(backupPath, bytes, { flag: "wx", mode: 0o600, flush: true });
+			}
 			if (decoded.migrated) {
 				const upgraded = encodeEntries([decoded.tree.header, ...decoded.tree.getEntries()]);
 				await publishSession(writer.target, upgraded, true, writer.assertHeld, openFile);
@@ -88,12 +96,18 @@ export class SessionJournal {
 				journal.size = keptBytes;
 				journal.separator = content.endsWith("\n") ? "" : "\n";
 			}
-			if (line !== undefined) journal.tailRecovery = { bytesRemoved: bytes.length - keptBytes, line };
+			if (line !== undefined)
+				journal.tailRecovery = { bytesRemoved: bytes.length - keptBytes, line, ...(backupPath ? { backupPath } : {}) };
 			journal.writer = writer;
 			return journal;
 		} catch (error) {
 			return releaseAfterError(writer, error);
 		}
+	}
+
+	/** Only retry after a clean failure. A failed rollback still requires explicit recovery. */
+	get retryableFailure(): object | undefined {
+		return this.failed?.rollbackSize === undefined ? this.failed : undefined;
 	}
 
 	get recovery(): SessionTailRecovery | undefined {
@@ -131,8 +145,8 @@ export class SessionJournal {
 		return this.validation.branch;
 	}
 
-	pendingToolCalls(): readonly PendingToolCall[] {
-		return this.branchValidation().pending();
+	pendingToolCalls(options?: { activeOnly: boolean }): readonly PendingToolCall[] {
+		return this.branchValidation().pending(options?.activeOnly);
 	}
 
 	private validateBatch(entries: readonly SessionEntry[], changes: BranchChange[]) {
@@ -195,7 +209,7 @@ export class SessionJournal {
 			JSON.stringify({ ...entry, timestamp: normalizeTimestamp(entry.timestamp) ?? entry.timestamp }),
 		);
 		return this.enqueue(async () => {
-			if (this.failure) throw this.failure.error;
+			if (this.failed) throw this.failed.error;
 			if (lines.length === 0) return [];
 
 			const committed = lines.map((line, index) => {
@@ -256,17 +270,17 @@ export class SessionJournal {
 			await writer.assertHeld();
 		} catch (error) {
 			if (!writeStarted) {
-				if (!signal?.aborted || error !== signal.reason) this.failure = { error };
+				if (!signal?.aborted || error !== signal.reason) this.failed = { error };
 				throw error;
 			}
-			this.failure = { error, rollbackSize: size };
+			this.failed = { error, rollbackSize: size };
 			try {
 				await writer.assertHeld();
 				await truncate(writer.target, size);
-				this.failure = { error };
+				this.failed = { error };
 			} catch (rollbackError) {
 				const combined = new AggregateError([error, rollbackError], `Could not roll back session append: ${path}`);
-				this.failure = { error: combined, rollbackSize: size };
+				this.failed = { error: combined, rollbackSize: size };
 				throw combined;
 			}
 			throw error;
@@ -283,7 +297,7 @@ export class SessionJournal {
 			this.writer = writer;
 			this.size = Buffer.byteLength(content);
 		} catch (error) {
-			if (!signal?.aborted || error !== signal.reason) this.failure = { error };
+			if (!signal?.aborted || error !== signal.reason) this.failed = { error };
 			if (writer) await releaseAfterError(writer, error);
 			throw error;
 		}
@@ -292,7 +306,7 @@ export class SessionJournal {
 	async flushCopy(force = false): Promise<void> {
 		this.requireOpen();
 		await this.enqueue(async () => {
-			if (this.failure) throw this.failure.error;
+			if (this.failed) throw this.failed.error;
 			if (this.path && !this.hasFile && (force || this.tree.hasConversation)) {
 				await this.createFile(this.path, encodeEntries([this.tree.header, ...this.tree.getEntries()]));
 			}
@@ -303,12 +317,12 @@ export class SessionJournal {
 	async recover(): Promise<void> {
 		this.requireOpen();
 		return this.enqueue(async () => {
-			const size = this.failure?.rollbackSize;
+			const size = this.failed?.rollbackSize;
 			if (size !== undefined && this.writer) {
 				await this.writer.assertHeld();
 				await truncate(this.writer.target, size);
 			}
-			this.failure = undefined;
+			this.failed = undefined;
 		});
 	}
 }

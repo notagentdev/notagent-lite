@@ -2,6 +2,7 @@ import type { InputQueueUpdate } from "../agent/index.ts";
 import type { ExtensionError } from "../extensions/index.ts";
 import type { HookLoadDiagnostic, HookRunDiagnostic } from "../hooks/index.ts";
 import type { ResourceDiagnostic } from "../resources/index.ts";
+import type { SessionTailRecovery } from "../session/index.ts";
 import type { AgentSessionEvent } from "./types.ts";
 
 export type RuntimeEvent =
@@ -18,7 +19,7 @@ export type RuntimeEvent =
 	| { type: "observer_error"; error: unknown }
 	| { type: "queue_changed"; change: InputQueueUpdate }
 	| { type: "background_tasks_changed" }
-	| { type: "session_recovered"; recovery: { bytesRemoved: number; line: number } };
+	| { type: "session_recovered"; recovery: SessionTailRecovery };
 
 export class SessionEvents {
 	private readonly listeners = new Set<(event: RuntimeEvent) => unknown>();

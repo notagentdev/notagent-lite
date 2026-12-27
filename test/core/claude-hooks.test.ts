@@ -58,6 +58,17 @@ async function agentDirectory(hooks: object): Promise<string> {
 	return cwd;
 }
 
+/** Adds the skill `demo` with these hooks. */
+async function skill({ cwd, runtime }: Awaited<ReturnType<typeof fixture>>, hooks: object): Promise<void> {
+	const directory = join(cwd, "skills", "demo");
+	await mkdir(directory, { recursive: true });
+	await writeFile(
+		join(directory, "SKILL.md"),
+		`---\nname: demo\ndescription: A demo\nhooks: ${JSON.stringify(hooks)}\n---\nDo it.\n`,
+	);
+	await runtime.resourceLoader.reload();
+}
+
 const call = (name: string, args: Record<string, string>) =>
 	fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
 const lastText = (context: Context) => text(context.messages.at(-1));
@@ -252,14 +263,7 @@ it("runs UserPromptExpansion for a skill command and then the hooks of the skill
 	const f = await fixture([call("write", { path: "a.txt", content: "x" }), fauxAssistantMessage("ok")], {
 		claudeHooks: config(hook("UserPromptSubmit"), hook("UserPromptExpansion", "", { matcher: "demo" })),
 	});
-	const directory = join(f.cwd, "skills", "demo");
-	await mkdir(directory, { recursive: true });
-	const hooks = { PreToolUse: [{ matcher: "Write", hooks: [{ type: "command", command: script("") }] }] };
-	await writeFile(
-		join(directory, "SKILL.md"),
-		`---\nname: demo\ndescription: A demo\nhooks: ${JSON.stringify(hooks)}\n---\nDo it.\n`,
-	);
-	await f.runtime.resourceLoader.reload();
+	await skill(f, declared("PreToolUse", "Write"));
 	await f.runtime.prompt("/skill:demo now");
 	const seen = await inputs(f.cwd);
 	expect(seen.map((input) => input.hook_event_name)).toEqual(["UserPromptSubmit", "UserPromptExpansion", "PreToolUse"]);
@@ -483,6 +487,93 @@ it("reports watched files and takes over changed hooks", async () => {
 		timeout: 5_000,
 	});
 	expect((await inputs(g.cwd)).at(-1)).toMatchObject({ hook_event_name: "ConfigChange", source: "user_settings" });
+});
+
+it("reports a broken settings file in the running session and keeps its hooks until it is repaired", async () => {
+	const agentDir = await agentDirectory(declared("PreToolUse"));
+	const g = await fixture([], { agentDir });
+	const { events } = record(g.runtime);
+	const active = () => g.runtime.claudeHooks.map(({ event }) => event);
+	const reports = () => events.filter(({ type }) => type === "hook_load_diagnostic");
+	await g.runtime.sessionReady();
+	await writeFile(join(agentDir, "settings.json"), '{"hooks": {');
+	await vi.waitFor(() => expect(reports()).toHaveLength(1), { timeout: 5_000 });
+	expect(reports()).toMatchObject([
+		{ diagnostic: { source: join(agentDir, "settings.json"), message: expect.stringContaining("Cannot read hooks") } },
+	]);
+	expect(active()).toEqual(["PreToolUse"]);
+	await writeFile(join(agentDir, "hooks.json"), JSON.stringify({ hooks: declared("PostToolUse") }));
+	await vi.waitFor(() => expect(active()).toEqual(["PostToolUse", "PreToolUse"]), { timeout: 5_000 });
+	await g.runtime.reload();
+	expect(active()).toEqual(["PostToolUse", "PreToolUse"]);
+	await saveHooks(agentDir, declared("Stop"));
+	await vi.waitFor(() => expect(active()).toEqual(["PostToolUse", "Stop"]), { timeout: 5_000 });
+});
+
+it("retains a native guard on reload until a broken hooks.json is repaired", async () => {
+	const agentDir = await agentDirectory({});
+	const file = join(agentDir, "hooks.json");
+	const native = { event: "PreToolUse", command: script(exit2("native")), timeout_ms: 5_000 };
+	await writeFile(file, JSON.stringify([native]));
+	const g = await fixture([call("write", { path: "blocked", content: "x" })], { agentDir });
+	await g.runtime.sessionReady();
+	await writeFile(file, "[");
+	await g.runtime.reload();
+	await g.runtime.prompt("write");
+	await expect(readFile(join(g.cwd, "blocked"))).rejects.toMatchObject({ code: "ENOENT" });
+	await writeFile(file, "[]");
+	await g.runtime.reload();
+	g.faux.appendResponses([call("write", { path: "allowed", content: "y" }), fauxAssistantMessage("ok")]);
+	await g.runtime.prompt("write");
+	expect(await readFile(join(g.cwd, "allowed"), "utf8")).toBe("y");
+});
+
+it("takes over the first hook that is added during a session, also after the last one was removed", async () => {
+	const agentDir = await agentDirectory({});
+	const g = await fixture([], { agentDir });
+	const active = () => g.runtime.claudeHooks.map(({ event }) => event);
+	await g.runtime.sessionReady();
+	for (const event of ["Stop", undefined, "PreToolUse"]) {
+		await saveHooks(agentDir, event ? declared(event) : {});
+		await vi.waitFor(() => expect(active()).toEqual(event ? [event] : []), { timeout: 5_000 });
+	}
+});
+
+it("keeps every hook of a skill over a reload", async () => {
+	const agentDir = await agentDirectory({});
+	const g = await fixture([fauxAssistantMessage("ok")], { agentDir });
+	await skill(g, { ...declared("PreToolUse"), ...declared("PostToolUse"), ...declared("Stop") });
+	await g.runtime.prompt("/skill:demo now");
+	const active = () => g.runtime.claudeHooks.map(({ event }) => event);
+	expect(active()).toEqual(["PreToolUse", "PostToolUse", "Stop"]);
+	await g.runtime.reload();
+	expect(active()).toEqual(["PreToolUse", "PostToolUse", "Stop"]);
+});
+
+it("turns skill and native hooks off and on again when disableAllHooks changes in the running session", async () => {
+	const agentDir = await agentDirectory({});
+	const native = { event: "PreToolUse", command: script(exit2("native")), source: "x", timeout_ms: 5_000 } as const;
+	const write = (path: string) => call("write", { path, content: "x" });
+	const ok = fauxAssistantMessage("ok");
+	// A native hook that denies a call ends the turn, so no reply follows the first and the last call.
+	const g = await fixture([ok, write("a.txt"), write("b.txt"), ok, write("c.txt")], { agentDir, hooks: [native] });
+	await skill(g, declared("Stop"));
+	await g.runtime.prompt("/skill:demo now");
+	const written = (path: string) =>
+		readFile(join(g.cwd, path)).then(
+			() => true,
+			() => false,
+		);
+	await g.runtime.prompt("a");
+	expect(await written("a.txt")).toBe(false);
+	await writeFile(join(agentDir, "settings.json"), JSON.stringify({ disableAllHooks: true }));
+	await vi.waitFor(() => expect(g.runtime.claudeHooks).toEqual([]), { timeout: 5_000 });
+	await g.runtime.prompt("b");
+	expect(await written("b.txt")).toBe(true);
+	await writeFile(join(agentDir, "settings.json"), "{}");
+	await vi.waitFor(() => expect(g.runtime.claudeHooks).toHaveLength(1), { timeout: 5_000 });
+	await g.runtime.prompt("c");
+	expect(await written("c.txt")).toBe(false);
 });
 
 it("gives a completed message to MessageDisplay hooks once", async () => {

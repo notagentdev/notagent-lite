@@ -147,8 +147,13 @@ export class ClaudeHookDispatcher {
 		this.#config = options.config;
 	}
 
+	/** The active hooks: none while `disableAllHooks` is set. */
 	get hooks(): readonly ClaudeHook[] {
-		return [...this.#hooks, ...this.#skillHooks];
+		return this.disabled ? [] : [...this.#hooks, ...this.#skillHooks];
+	}
+
+	get disabled(): boolean {
+		return this.#config.disabled === true;
 	}
 
 	/** Takes over the hooks of changed settings files. Hooks of invoked skills stay. */
@@ -162,6 +167,12 @@ export class ClaudeHookDispatcher {
 		if (this.#skills.has(source)) return;
 		this.#skills.add(source);
 		this.#skillHooks.push(...hooks);
+	}
+
+	/** Takes over the skills of the dispatcher that this one replaces. */
+	inheritSkills(previous: ClaudeHookDispatcher): void {
+		for (const source of previous.#skills) this.#skills.add(source);
+		this.#skillHooks.push(...previous.#skillHooks);
 	}
 
 	has(event: ClaudeHookEvent): boolean {

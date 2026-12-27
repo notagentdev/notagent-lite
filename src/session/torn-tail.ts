@@ -120,7 +120,19 @@ function decodeCompleteLines(bytes: Buffer, decoder: TextDecoder): string {
 	}
 }
 
+/**
+ * The journal text of a session file. `line` is set when the end of the file is damaged and only `keptBytes` are valid.
+ * A power loss can leave NUL bytes there: the file system had extended the file, but not yet written the data.
+ */
 export function readJournalBytes(bytes: Buffer): { content: string; keptBytes: number; line?: number } {
+	let end = bytes.length;
+	while (end > 0 && bytes[end - 1] === 0) end--;
+	if (end === 0 || end === bytes.length) return readTail(bytes);
+	const { content, keptBytes, line } = readTail(bytes.subarray(0, end));
+	return { content, keptBytes, line: line ?? content.split("\n").length };
+}
+
+function readTail(bytes: Buffer): { content: string; keptBytes: number; line?: number } {
 	const lastLine = bytes.lastIndexOf(10) + 1;
 	const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 	const content = decodeCompleteLines(bytes.subarray(0, lastLine), decoder);

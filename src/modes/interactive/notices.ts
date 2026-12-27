@@ -121,7 +121,8 @@ export class Notices {
 				break;
 			case "session_recovered":
 				this.show(
-					`Repaired a torn session journal tail at line ${event.recovery.line} (${event.recovery.bytesRemoved} bytes removed).`,
+					`Repaired a torn session journal tail at line ${event.recovery.line} (${event.recovery.bytesRemoved} bytes removed).` +
+						(event.recovery.backupPath ? ` Original saved to ${event.recovery.backupPath}` : ""),
 					"warning",
 				);
 				break;

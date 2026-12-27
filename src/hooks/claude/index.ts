@@ -8,7 +8,14 @@ export {
 } from "./dispatcher.ts";
 export { plainAssignments } from "./env-file.ts";
 export { describeHandler, type JudgeAnswer, type JudgeRequest, type McpAnswer } from "./handlers.ts";
-export { type ClaudeHookSources, claudeConfigDir, loadClaudeHooks, parseClaudeHooks, skillHooks } from "./load.ts";
+export {
+	type ClaudeHookSources,
+	claudeConfigDir,
+	loadClaudeHooks,
+	parseClaudeHooks,
+	recoverClaudeHooks,
+	skillHooks,
+} from "./load.ts";
 export { reminder } from "./output.ts";
 export {
 	claudeToolName,

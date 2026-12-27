@@ -6,7 +6,7 @@ import { CompactionUnavailableError, type SessionRuntime } from "../../core/inde
 import type { ExtensionUIContext } from "../../extensions/index.ts";
 import type { HookDeclaration } from "../../hooks/index.ts";
 import { getResourceCommands } from "../../resources/index.ts";
-import { SessionManager } from "../../session/index.ts";
+import { type SessionListProgress, SessionManager } from "../../session/index.ts";
 import {
 	type ChatCommand,
 	createThemeSelector,
@@ -114,14 +114,25 @@ export function createCommands(host: CommandHost) {
 		const session = runtime.sessionManager;
 		const cwd = session.getCwd();
 		const dir = session.getSessionDir() || undefined;
+		const skipped = new Set<string>();
+		const progress: SessionListProgress = (_loaded, _total, _sessions, paths) => {
+			for (const path of paths ?? []) skipped.add(path);
+		};
 		const [currentSessions, allSessions] = await Promise.all([
-			SessionManager.list(cwd, dir, undefined, host.signal),
+			SessionManager.list(cwd, dir, progress, host.signal),
 			session.usesDefaultSessionDir()
-				? SessionManager.listAll(undefined, host.signal)
+				? SessionManager.listAll(progress, host.signal)
 				: dir
-					? SessionManager.listAll(dir, undefined, host.signal)
+					? SessionManager.listAll(dir, progress, host.signal)
 					: Promise.resolve([]),
 		]);
+		if (skipped.size) {
+			const paths = [...skipped].slice(0, 3).map((path) => path.replace(/[\p{Cc}\p{Cf}]/gu, " "));
+			notices.show(
+				`Could not read ${skipped.size} session path(s): ${paths.join(", ")}${skipped.size > 3 ? " …" : ""}`,
+				"warning",
+			);
+		}
 		const selected = await choose<string>(
 			(done) =>
 				new SessionSelector(host.context(), {

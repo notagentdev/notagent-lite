@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage, AssistantMessageEventStream, ToolResultMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, AssistantMessageEventStream, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
 import { type AbortGrace, createAbortGrace } from "./abort-grace.ts";
 import { createObserver } from "./observe.ts";
 import { runTools } from "./tools.ts";
@@ -21,6 +22,33 @@ function markFailed(message: AssistantMessage, error: unknown): AssistantMessage
 	};
 }
 
+/** A server may omit call ids or publish each streaming update as a new object. Keep provider objects intact. */
+function toolCallNames() {
+	const ids = new Map<number, string>();
+	const name = (block: ToolCall, index: number): ToolCall => {
+		if (block.id) {
+			ids.set(index, block.id);
+			return block;
+		}
+		const id = ids.get(index) ?? `call_${randomUUID().replaceAll("-", "")}`;
+		ids.set(index, id);
+		return { ...block, id };
+	};
+	const apply = (message: AssistantMessage): AssistantMessage => {
+		let content: AssistantMessage["content"] | undefined;
+		for (const [index, block] of message.content.entries()) {
+			if (block.type !== "toolCall") continue;
+			const named = name(block, index);
+			if (named !== block) {
+				content ??= [...message.content];
+				content[index] = named;
+			}
+		}
+		return content ? { ...message, content } : message;
+	};
+	return { name, apply };
+}
+
 async function receiveAssistant(
 	host: RunHost,
 	signal: AbortSignal,
@@ -40,6 +68,7 @@ async function receiveAssistant(
 		message: { ...(signal.aborted ? markAborted(message) : message), thinkingLevel: request.thinkingLevel },
 	});
 
+	const calls = toolCallNames();
 	const textOnly = host.repeatBreaker?.needsTextReply;
 	const receive = async () => {
 		const stream = await host.stream(request.model, request.context, {
@@ -57,19 +86,24 @@ async function receiveAssistant(
 			if (expired.aborted) break;
 			switch (event.type) {
 				case "start":
-					partial = event.partial;
+					partial = calls.apply(event.partial);
 					if (!started) {
 						started = true;
-						emit({ type: "message_start", message: { ...event.partial } });
+						emit({ type: "message_start", message: { ...partial } });
 					}
 					break;
 				case "done":
 					return event.message;
 				case "error":
 					return event.error;
-				default:
-					partial = event.partial;
-					if (started) emit({ type: "message_update", message: { ...event.partial }, assistantMessageEvent: event });
+				default: {
+					partial = calls.apply(event.partial);
+					const update =
+						event.type === "toolcall_end"
+							? { ...event, partial, toolCall: calls.name(event.toolCall, event.contentIndex) }
+							: { ...event, partial };
+					if (started) emit({ type: "message_update", message: { ...partial }, assistantMessageEvent: update });
+				}
 			}
 		}
 		if (expired.aborted) return undefined;
@@ -79,8 +113,9 @@ async function receiveAssistant(
 
 	expired.addEventListener("abort", close, { once: true });
 	try {
-		const message = await grace.wait(receive);
-		if (message) {
+		const responseMessage = await grace.wait(receive);
+		if (responseMessage) {
+			const message = calls.apply(responseMessage);
 			if (
 				textOnly &&
 				message.stopReason !== "error" &&

@@ -277,7 +277,7 @@ export interface ModelRouteRequest<TState = unknown> {
 	 * `stopReason` and `errorMessage`. Absent when the router itself failed.
 	 */
 	failed?: { model: Model<Api>; thinkingLevel?: ModelThinkingLevel; message: AssistantMessage };
-	/** Last state returned by this virtual model in the current runtime. */
+	/** Last state on this session branch. Standalone calls keep separate runtime state. */
 	state?: TState;
 	/** Conversation for this request, including system messages. */
 	messages: readonly Message[];
@@ -289,7 +289,7 @@ export interface ModelRoute<TState = unknown> {
 	model: Model<Api>;
 	thinkingLevel: ModelThinkingLevel;
 	/**
-	 * New router state retained by the runtime for this virtual model.
+	 * New router state. Session requests persist JSON-serializable values on the active branch.
 	 * Return undefined to keep the current state.
 	 */
 	state?: TState;

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -296,6 +296,23 @@ describe("branching and metadata", () => {
 		await reopened.close();
 	});
 
+	it("writes again as soon as the file can be written, without an explicit recovery", async () => {
+		const manager = SessionManager.create(cwd, directory);
+		const path = requireFile(manager);
+		const first = await manager.appendMessage(user("first"));
+		await rename(path, `${path}.away`);
+		const attempt = () => Promise.allSettled([manager.appendMessage(user("a")), manager.appendMessage(user("b"))]);
+		for (const round of [await attempt(), await attempt()])
+			expect(round.map(({ status }) => status)).toEqual(["rejected", "rejected"]);
+		expect(manager.getLeafId()).toBe(first);
+		await rename(`${path}.away`, path);
+		await manager.appendMessage(user("second"));
+		await manager.close();
+		const reopened = await SessionManager.open(path);
+		expect(reopened.buildSessionContext().messages).toEqual([user("first"), user("second")]);
+		await reopened.close();
+	});
+
 	it("forks an in-memory branch with an off-branch summary source without moving the original leaf", async () => {
 		const original = SessionManager.inMemory(cwd);
 		const base = await original.appendMessage(user("base"));
@@ -339,6 +356,7 @@ describe("session discovery", () => {
 		await utimes(requireFile(other), new Date(timestamp), new Date(epoch + 1000000));
 		await utimes(requireFile(recent), new Date(timestamp), new Date(epoch + 100));
 		await writeFile(join(directory, "bad.jsonl"), "broken");
+		await writeFile(join(directory, "denied.jsonl"), "private", { mode: 0 });
 		const progress = vi.fn();
 
 		const sessions = await SessionManager.list(cwd, directory, progress);
@@ -349,7 +367,10 @@ describe("session discovery", () => {
 			allMessagesText: "recent body answer",
 		});
 		expect(sessions[1]).toMatchObject({ name: "Old name", messageCount: 1 });
-		expect(progress).toHaveBeenLastCalledWith(4, 4, sessions);
+		expect(progress).toHaveBeenLastCalledWith(5, 5, sessions, [
+			join(directory, "bad.jsonl"),
+			join(directory, "denied.jsonl"),
+		]);
 		expect((await SessionManager.listAll(directory)).map((session) => session.id)).toEqual(["other", "recent", "old"]);
 		expect(await SessionManager.findById(cwd, "old", directory)).toBe(requireFile(old));
 		expect(await SessionManager.findById(cwd, "other", directory)).toBeUndefined();

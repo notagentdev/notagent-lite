@@ -190,6 +190,8 @@ export interface PendingToolCall {
 }
 
 export interface SessionTailRecovery {
+	/** Original journal, saved before repairing a zero-filled suffix. */
+	backupPath?: string;
 	bytesRemoved: number;
 	line: number;
 }
@@ -256,6 +258,8 @@ export type SessionListProgress = (
 	total: number,
 	/** Sessions loaded so far, sorted by activity. Present on periodic updates. */
 	partialSessions?: readonly SessionInfo[],
+	/** Paths skipped because they could not be read or decoded, reported with the final batch. */
+	skipped?: readonly string[],
 ) => void;
 
 /**
@@ -291,7 +295,7 @@ export interface SessionManager {
 	/** Recovery performed when opening the active journal, if any. */
 	getTailRecovery(): SessionTailRecovery | undefined;
 
-	pendingToolCalls(): readonly PendingToolCall[];
+	pendingToolCalls(options?: { activeOnly: boolean }): readonly PendingToolCall[];
 
 	isPersisted(): boolean;
 

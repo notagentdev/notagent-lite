@@ -457,3 +457,30 @@ it.each([
 ])("changes only the differing members of a commented JSON text: %s", (_, text, data, expected) => {
 	expect(updateJsonText(text, data)).toBe(expected);
 });
+
+it("keeps valid global and project choices when unrelated values are invalid", async () => {
+	await writeFile(
+		global,
+		JSON.stringify({
+			theme: "light",
+			defaultModel: 7,
+			experimental: { thenRun: false, quietShell: "yes" },
+			retry: { maxRetries: 2, maxDelayMs: "long" },
+		}),
+	);
+	await writeFile(
+		project,
+		JSON.stringify({ terminal: { showImages: "yes", imageWidthCells: 40 }, experimental: { packOutputs: false } }),
+	);
+	const manager = await SettingsManager.create(cwd, agent, { projectTrusted: true });
+	expect(manager.getExperimentalSettings()).toMatchObject({ thenRun: false, packOutputs: false });
+	expect(manager.getSettings()).toMatchObject({
+		theme: "light",
+		terminal: { imageWidthCells: 40 },
+		retry: { maxRetries: 2 },
+	});
+	expect(manager.getDefaultModel()).toBeUndefined();
+	const diagnostics = manager.drainErrors().map(({ error }) => error.message);
+	for (const key of ["defaultModel", "experimental.quietShell", "retry.maxDelayMs", "terminal.showImages"])
+		expect(diagnostics).toContainEqual(expect.stringContaining(key));
+});

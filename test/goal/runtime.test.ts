@@ -152,6 +152,47 @@ it("blocks after three consecutive automatic empty runs and resets the count aft
 	await vi.waitFor(() => expect(readGoal(session.getBranch())?.goal.status).toBe("blocked"));
 });
 
+it("goes on while automatic runs without a tool call say something new", async () => {
+	const { runtime, session } = await goalFixture([
+		fauxAssistantMessage("Starting the text"),
+		...["one", "two", "three", "four", "five", "six"].map((part) => fauxAssistantMessage(`Chapter ${part}`)),
+		call("update_goal", { status: "complete" }),
+		fauxAssistantMessage("Done"),
+	]);
+	await runtime.prompt("/goal Write a story in the chat, one chapter per turn");
+	await runtime.waitForIdle();
+	await vi.waitFor(() => expect(readGoal(session.getBranch())?.goal.status).toBe("complete"));
+});
+
+it("blocks after three automatic runs in a row that repeat themselves, however often the goal is read", async () => {
+	const talk = Array.from({ length: 12 }, () => fauxAssistantMessage("I cannot continue. I need your answer."));
+	const { runtime, session, payloads } = await goalFixture([
+		fauxAssistantMessage("Starting"),
+		fauxAssistantMessage("Thinking about it"),
+		call("task_list"),
+		...talk.slice(0, 1),
+		call("get_goal"),
+		...talk,
+	]);
+	await runtime.prompt("/goal Work that needs an answer");
+	await runtime.waitForIdle();
+	await vi.waitFor(() => expect(readGoal(session.getBranch())?.goal.status).toBe("blocked"));
+	expect(payloads.length).toBeLessThan(10);
+});
+
+it("continues across automatic runs that poll the same live job", async () => {
+	const polls = Array.from({ length: 15 }, () => [call("task_list"), fauxAssistantMessage("Still running.")]).flat();
+	const { runtime, session, payloads } = await goalFixture([
+		...polls,
+		call("update_goal", { status: "complete" }),
+		fauxAssistantMessage("Finished"),
+	]);
+	await runtime.prompt("/goal Wait for the job to finish");
+	await runtime.waitForIdle();
+	expect(payloads).toHaveLength(32);
+	expect(readGoal(session.getBranch())?.goal.status).toBe("complete");
+});
+
 it("blocks a final provider error and can resume after it", async () => {
 	const { runtime, session, faux, payloads } = await goalFixture(
 		[fauxAssistantMessage([], { stopReason: "error", errorMessage: "Account limit" })],

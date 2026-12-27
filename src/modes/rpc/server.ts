@@ -400,7 +400,8 @@ export async function runRpcMode(runtime: SessionRuntime, options: RpcModeOption
 			else if ("diagnostic" in event) report(diagnosticText(event));
 			else if (event.type === "session_recovered") {
 				report(
-					`Recovered session journal at line ${event.recovery.line} (${event.recovery.bytesRemoved} bytes removed).`,
+					`Recovered session journal at line ${event.recovery.line} (${event.recovery.bytesRemoved} bytes removed).` +
+						(event.recovery.backupPath ? ` Original saved to ${event.recovery.backupPath}` : ""),
 				);
 			}
 			if (event.type === "agent_settled") checkFinished();

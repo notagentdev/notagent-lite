@@ -1,5 +1,5 @@
 import { PendingToolCallsError, SessionProjectionError } from "./errors.ts";
-import { type BranchChange, ToolExchange, ToolPairing } from "./pairing.ts";
+import { type BranchChange, type PairingChange, ToolExchange, ToolPairing } from "./pairing.ts";
 import type { ContextEditEntry, PendingToolCall, SessionEntry, SessionTreeNode } from "./types.ts";
 
 export function isEditableEntry(entry: SessionEntry): boolean {
@@ -48,7 +48,6 @@ function validateEdit(target: SessionEntry, edit: ContextEditEntry, exchange?: T
 interface BranchPosition {
 	entry: SessionEntry;
 	depth: number;
-	insideExchange?: ToolExchange;
 }
 
 export interface CompactionFloor {
@@ -71,7 +70,6 @@ function checkpointFloor(
 			`invalid firstKeptEntryId ${anchorId}: anchor must be an ancestor at or after the retained floor`,
 		);
 	}
-	if (anchor.insideExchange) throw new SessionProjectionError(entryId, "compaction cuts tool exchange");
 	return anchor.depth;
 }
 
@@ -80,6 +78,7 @@ export class BranchValidation {
 	private readonly positions = new Map<string, BranchPosition>();
 	private readonly assistants = new Map<string, ToolExchange>();
 	private readonly pairing = new ToolPairing();
+	private readonly results: { depth: number; callDepth: number }[] = [];
 	private checkpoint: CompactionFloor = { checkpointIndex: -1, retainedStart: 0 };
 
 	get floor(): CompactionFloor {
@@ -90,23 +89,25 @@ export class BranchValidation {
 		return this.pairing.openExchange !== undefined;
 	}
 
-	pending(): readonly PendingToolCall[] {
-		return this.pairing.pending();
+	pending(activeOnly = false): readonly PendingToolCall[] {
+		return this.pairing.pending(activeOnly);
 	}
 
 	enter(entry: SessionEntry, appending = false): BranchChange {
 		const depth = this.positions.size;
-		const position = { entry, depth, insideExchange: this.pairing.openExchange };
+		const position = { entry, depth };
 		const previous = this.checkpoint;
 		const assistant =
 			entry.type === "message" && entry.message.role === "assistant"
-				? new ToolExchange(entry.id, entry.message)
+				? new ToolExchange(entry.id, entry.message, depth)
 				: undefined;
 		const change = this.validateEntry(entry, depth, appending, assistant);
 		const next = this.checkpoint;
+		const result = change?.call && change.exchange ? { depth, callDepth: change.exchange.position } : undefined;
 		const indexEntry = () => {
 			this.positions.set(entry.id, position);
 			if (assistant) this.assistants.set(entry.id, assistant);
+			if (result) this.results.push(result);
 		};
 		indexEntry();
 		return {
@@ -114,6 +115,7 @@ export class BranchValidation {
 				this.checkpoint = previous;
 				this.positions.delete(entry.id);
 				this.assistants.delete(entry.id);
+				if (result) this.results.pop();
 				change?.undo();
 			},
 			redo: () => {
@@ -124,21 +126,38 @@ export class BranchValidation {
 		};
 	}
 
-	validateCompaction(entryId: string, anchorId: string | null): number {
-		this.pairing.requireComplete(entryId);
+	validateCompaction(entryId: string, anchorId: string | null, appending = true): number {
+		if (appending) this.pairing.requireComplete(entryId);
 		const anchor = anchorId === null ? undefined : this.positions.get(anchorId);
-		return checkpointFloor(entryId, anchorId, this.positions.size, anchor, this.checkpoint.retainedStart);
+		const floor = this.checkpoint.retainedStart;
+		const retainedStart = checkpointFloor(entryId, anchorId, this.positions.size, anchor, floor);
+		if (appending && retainedStart > floor) {
+			for (let index = this.results.length - 1; index >= 0; index--) {
+				const result = this.results[index];
+				if (!result || result.depth < retainedStart) break;
+				if (result.callDepth >= floor && result.callDepth < retainedStart) {
+					throw new SessionProjectionError(entryId, "compaction cuts tool exchange");
+				}
+			}
+		}
+		return retainedStart;
 	}
 
-	private validateEntry(entry: SessionEntry, depth: number, appending: boolean, assistant?: ToolExchange) {
+	private validateEntry(
+		entry: SessionEntry,
+		depth: number,
+		appending: boolean,
+		assistant?: ToolExchange,
+	): PairingChange | undefined {
 		switch (entry.type) {
 			case "compaction": {
 				const retainedStart = this.validateCompaction(
 					entry.id,
 					entry.firstKeptEntryId === entry.id ? null : entry.firstKeptEntryId,
+					appending,
 				);
 				this.checkpoint = { checkpointIndex: depth, retainedStart };
-				break;
+				return this.pairing.retainFrom(retainedStart);
 			}
 			case "context_edit": {
 				const target = this.positions.get(entry.targetId)?.entry;
@@ -149,10 +168,8 @@ export class BranchValidation {
 				break;
 			}
 			case "message":
-				return this.pairing.accept(entry.message, entry.id, appending, assistant);
+				return this.pairing.accept(entry.message, entry.id, appending, assistant, !appending);
 			case "branch_summary":
-				this.pairing.requireComplete(entry.id);
-				break;
 			case "custom_message":
 				if (appending) this.pairing.requireComplete(entry.id);
 				break;
@@ -170,7 +187,6 @@ export function validateBranch(path: readonly SessionEntry[]): BranchValidation 
 export function validateSessionStructure(roots: readonly SessionTreeNode[], entries: readonly SessionEntry[]): void {
 	const lines = new Map(entries.map((entry, index) => [entry.id, index]));
 	const branch = new BranchValidation();
-	const pending = new Set<string>();
 	const stack: (SessionTreeNode | (() => void))[] = roots.slice().reverse();
 	while (stack.length) {
 		const next = stack.pop();
@@ -180,7 +196,6 @@ export function validateSessionStructure(roots: readonly SessionTreeNode[], entr
 			continue;
 		}
 		const { undo } = branch.enter(next.entry);
-		if (branch.hasPending) pending.add(next.entry.id);
 		stack.push(undo);
 		for (let index = next.children.length - 1; index >= 0; index--) {
 			const child = next.children[index];
@@ -200,9 +215,6 @@ export function validateSessionStructure(roots: readonly SessionTreeNode[], entr
 			if (entry.fromId !== "root" || source !== undefined) {
 				if (source === undefined || source >= index) {
 					throw new SessionProjectionError(entry.id, `invalid branch summary source ${entry.fromId}`);
-				}
-				if (pending.has(entry.fromId)) {
-					throw new SessionProjectionError(entry.id, "branch summary source has a pending tool exchange");
 				}
 			}
 		}

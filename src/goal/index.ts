@@ -49,8 +49,10 @@ export function createGoalExtension(options: GoalExtensionOptions): ExtensionFac
 		let running = false;
 		let startedAt: number | undefined;
 		let automatic = false;
-		let activity = false;
-		let emptyRuns = 0;
+		let progress: { tool: boolean; text: string; thinking: string } | undefined;
+		// Track only a short cycle. Long text-only jobs must be able to keep making progress.
+		const recent: string[] = [];
+		let idleRuns = 0;
 		let interval: NodeJS.Timeout | undefined;
 		let statusText: string | undefined;
 		let ui: ExtensionContext["ui"] | undefined;
@@ -80,8 +82,10 @@ export function createGoalExtension(options: GoalExtensionOptions): ExtensionFac
 			}
 			paint();
 		};
-		const resetEmptyRuns = () => {
-			emptyRuns = 0;
+		const resetProgress = () => {
+			progress = undefined;
+			recent.length = 0;
+			idleRuns = 0;
 			automatic = false;
 		};
 		const cancelContinuation = () => {
@@ -106,7 +110,7 @@ export function createGoalExtension(options: GoalExtensionOptions): ExtensionFac
 		};
 		const save = (next?: GoalEntry) => {
 			cancelContinuation();
-			resetEmptyRuns();
+			resetProgress();
 			entry = next;
 			journal();
 			updateClock();
@@ -219,7 +223,7 @@ export function createGoalExtension(options: GoalExtensionOptions): ExtensionFac
 			epoch++;
 			cancelContinuation();
 			running = false;
-			resetEmptyRuns();
+			resetProgress();
 			ui = ctx.mode === "tui" ? ctx.ui : undefined;
 			entry = undefined;
 			journaled = undefined;
@@ -244,15 +248,20 @@ export function createGoalExtension(options: GoalExtensionOptions): ExtensionFac
 		pi.on("agent_start", () => {
 			if (running) return;
 			running = true;
-			activity = false;
+			progress = { tool: false, text: "", thinking: "" };
 			updateClock();
 		});
 		pi.on("message_end", ({ message }) => {
+			// A user can steer a running turn without a second before_agent_start.
+			if (message.role === "user") automatic = false;
 			if (message.role !== "assistant" || message.stopReason === "aborted") return;
-			activity ||= message.content.some((part) => {
-				if (part.type === "toolCall") return true;
-				return part.type === "thinking" ? !!part.thinking.trim() : !!part.text.trim();
-			});
+			if (progress) {
+				for (const part of message.content) {
+					if (part.type === "text") progress.text += part.text;
+					else if (part.type === "thinking") progress.thinking += part.thinking;
+					else if (part.type === "toolCall" && part.name !== "get_goal") progress.tool = true;
+				}
+			}
 			accountResponse(message);
 		});
 		pi.on("agent_end", ({ messages }) => {
@@ -276,10 +285,20 @@ export function createGoalExtension(options: GoalExtensionOptions): ExtensionFac
 				return;
 			}
 			if (!ran) return;
-			emptyRuns = automatic && !activity ? emptyRuns + 1 : 0;
+			if (progress) {
+				const words = (progress.text.trim() || progress.thinking.trim()).replace(/\s+/g, " ");
+				if (!automatic || progress.tool) recent.length = 0;
+				const stalled = !words || recent.includes(words);
+				idleRuns = automatic && !progress.tool && stalled ? idleRuns + 1 : 0;
+				if (words) recent.push(words);
+				if (recent.length > 4) recent.shift();
+				progress = undefined;
+			}
 			automatic = false;
-			if (emptyRuns >= 3) changeStatus("blocked");
-			else continueIfIdle(ctx);
+			if (idleRuns >= 3) {
+				changeStatus("blocked");
+				ctx.ui.notify("Goal stalled. Use /goal resume to continue.");
+			} else continueIfIdle(ctx);
 		});
 		pi.on("session_shutdown", () => {
 			cancelContinuation();

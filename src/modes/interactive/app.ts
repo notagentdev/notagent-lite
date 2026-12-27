@@ -18,7 +18,7 @@ import {
 } from "@notagent-lite/tui";
 import { getAgentDir, SettingsManager, type SettingsManagerContract, VERSION } from "../../config/index.ts";
 import type { RuntimeEvent, SessionRuntime } from "../../core/index.ts";
-import type { EditorFactory } from "../../extensions/index.ts";
+import { type EditorFactory, extensionSource } from "../../extensions/index.ts";
 import { GOAL_STATUS_KEY } from "../../goal/index.ts";
 import { bindShutdownSignals, openBrowser } from "../../process/index.ts";
 import {
@@ -458,7 +458,7 @@ export class InteractiveApp {
 			},
 			hooks: () => {
 				for (const diagnostic of this.hookDiagnostics()) this.notices.recordHookDeclaration(diagnostic);
-				return options.hooks?.();
+				return this.runtime.hooksDisabled ? [] : options.hooks?.();
 			},
 			credentialsChanged: () => {
 				this.refreshProviders();
@@ -1352,6 +1352,13 @@ export class InteractiveApp {
 				this.finish(1);
 			}
 		};
+		// Isolate detached extension work without hiding failures in the host itself.
+		const rejected = (error: unknown) => {
+			const source = extensionSource.getStore();
+			if (source === undefined || this.lifetime.signal.aborted) return fatal(error);
+			this.notices.show(`Extension ${source}: ${errorText(error)}`, "error");
+			this.tui.requestRender();
+		};
 		const onAbort = () => this.finish(130);
 		const signal = this.options.signal;
 		if (signal?.aborted) onAbort();
@@ -1362,7 +1369,7 @@ export class InteractiveApp {
 			this.options.platform,
 		);
 		process.on("uncaughtException", fatal);
-		process.on("unhandledRejection", fatal);
+		process.on("unhandledRejection", rejected);
 		let exitCode = 1;
 		const unsubscribe = this.runtime.subscribe((event) => {
 			withHostKeybindings(this.keys, () => {
@@ -1461,7 +1468,7 @@ export class InteractiveApp {
 				signal?.removeEventListener("abort", onAbort);
 				unbindSignals();
 				process.off("uncaughtException", fatal);
-				process.off("unhandledRejection", fatal);
+				process.off("unhandledRejection", rejected);
 				setActiveTheme(previousTheme);
 			}
 		}

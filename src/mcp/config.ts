@@ -214,7 +214,7 @@ async function editMcpServers(
 ): Promise<void> {
 	await mkdir(dirname(path), { recursive: true, mode: 0o700 });
 	const file = await linkedFile(path);
-	await withFileLock(file, async () => {
+	await withFileLock(file, async (beforeRename) => {
 		const text = await readOptionalFile(file);
 		const parsed = text === undefined ? {} : parseJsonObject(text);
 		if (parsed.mcpServers !== undefined && !isRecord(parsed.mcpServers)) {
@@ -226,7 +226,7 @@ async function editMcpServers(
 			file,
 			`${JSON.stringify(parsed, null, indent)}
 `,
-			{ mode: 0o600 },
+			{ mode: 0o600, beforeRename },
 		);
 	});
 }

@@ -2,6 +2,7 @@ import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core"
 import type { Model } from "@earendil-works/pi-ai";
 import type { RunOutcome } from "../agent/index.ts";
 import type { AgentSettledEvent, ExtensionMode, SessionStartEvent } from "../extensions/index.ts";
+import { recoverClaudeHooks } from "../hooks/index.ts";
 import { cycleModel, effectiveThinkingLevel, getSupportedThinkingLevels, VIRTUAL_MODEL_API } from "../models/index.ts";
 import type { SessionManager } from "../session/index.ts";
 import { runCompaction } from "./compaction-control.ts";
@@ -540,6 +541,11 @@ export class SessionRuntime {
 		return this.generation.claude.hooks;
 	}
 
+	/** Whether `disableAllHooks` turns off the hooks of every format. */
+	get hooksDisabled(): boolean {
+		return this.generation.claude.disabled;
+	}
+
 	/** Waits for the SessionStart hooks. Returns the first prompt when one supplied it. */
 	async sessionReady(signal?: AbortSignal): Promise<string | undefined> {
 		const { claude } = this.generation;
@@ -690,7 +696,7 @@ export class SessionRuntime {
 				const signal = AbortSignal.any([exclusiveSignal, operationSignal]);
 				if (signal.aborted) throw new Error("Compaction cancelled");
 				const generation = this.generation;
-				await generation.recoverInterruptedTools(signal);
+				await generation.recoverInterruptedTools(signal, { activeOnly: true });
 				const model = generation.model;
 				if (!model) throw new Error("No model selected");
 				const result = await runCompaction(generation, model, "manual", signal, customInstructions);
@@ -859,6 +865,20 @@ export class SessionRuntime {
 				signal,
 				dependencies.resources !== old.resources,
 			);
+			if (reason === "reload" && configured.claudeHooks?.loadErrors?.length) {
+				const config = configured.claudeHooks;
+				for (const diagnostic of config.loadErrors ?? [])
+					this.events.emit({ type: "hook_load_diagnostic", diagnostic });
+				configured.claudeHooks = recoverClaudeHooks(config, old.dependencies.claudeHooks);
+				// Native declarations can share the unreadable hooks.json with Claude settings.
+				const failed = new Set(config.loadErrors?.map(({ source }) => source));
+				const retained = old.dependencies.hooks?.filter(({ source }) => failed.has(source)) ?? [];
+				if (retained.length) {
+					const hooks = [...(configured.hooks ?? []).filter(({ source }) => !failed.has(source)), ...retained];
+					const order = (source: string) => config.files.findIndex(({ path }) => path === source);
+					configured.hooks = hooks.sort((a, b) => order(a.source) - order(b.source));
+				}
+			}
 			const experimental =
 				reason === "reload"
 					? old.experimental

@@ -189,14 +189,17 @@ export class PackageManager {
 		return "allowPackageScripts" in settings && settings.allowPackageScripts === true;
 	}
 
-	private async withScope<T>(scope: PackageScope, action: (root: string) => Promise<T>): Promise<T> {
+	private async withScope<T>(
+		scope: PackageScope,
+		action: (root: string, assertHeld: () => Promise<void>) => Promise<T>,
+	): Promise<T> {
 		this.assertTrusted(scope);
 		const root = this.root(scope);
-		return withPackageLock(root, async () => {
+		return withPackageLock(root, async (assertHeld) => {
 			await this.settings.reload();
 			await this.settings.flush();
 			this.assertTrusted(scope);
-			return action(root);
+			return action(root, assertHeld);
 		});
 	}
 
@@ -222,7 +225,7 @@ export class PackageManager {
 		const scope = options.local ? "project" : "user";
 		return this.operate("install", source, scope, async () => {
 			const spec = parsePackageSource(source, this.cwd);
-			return this.withScope(scope, async (root) => {
+			return this.withScope(scope, async (root, assertHeld) => {
 				const packages = this.packages(scope);
 				const existing = packages.findIndex((entry) => this.matchingSource(entry, scope, spec.identity));
 				const declared = packages[existing];
@@ -234,7 +237,10 @@ export class PackageManager {
 				if (existing < 0) next.push(replacement);
 				else next[existing] = replacement;
 				const changed = JSON.stringify(next) !== JSON.stringify(packages);
-				const persist = () => (changed ? this.save(scope, next) : Promise.resolve());
+				const persist = async () => {
+					await assertHeld();
+					if (changed) await this.save(scope, next);
+				};
 				const installed = await installedPackage(root, spec);
 				if (installed) {
 					await persist();
@@ -242,7 +248,7 @@ export class PackageManager {
 				}
 				if (spec.kind === "local") throw new Error(`Package path is missing: ${spec.path}`);
 				if (this.offline) return { status: "offline", message: "Offline mode skipped installation" };
-				const staged = await stagePackage(root, spec, this.npmOptions(), persist);
+				const staged = await stagePackage(root, spec, this.npmOptions(), persist, undefined, assertHeld);
 				return { status: "installed", ...installationFields(staged) };
 			});
 		});
@@ -252,15 +258,15 @@ export class PackageManager {
 		const scope = options.local ? "project" : "user";
 		return this.operate("remove", source, scope, async () => {
 			const spec = parsePackageSource(source, this.cwd);
-			return this.withScope(scope, async (root) => {
+			return this.withScope(scope, async (root, assertHeld) => {
 				const packages = this.packages(scope);
 				const remaining = packages.filter((entry) => !this.matchingSource(entry, scope, spec.identity));
 				if (remaining.length === packages.length) {
 					// Complete disk cleanup if an earlier removal committed settings before interruption.
-					await deletePackage(root, spec, () => Promise.resolve());
+					await deletePackage(root, spec, () => Promise.resolve(), assertHeld);
 					return { status: "not-configured" };
 				}
-				await deletePackage(root, spec, () => this.save(scope, remaining));
+				await deletePackage(root, spec, () => this.save(scope, remaining), assertHeld);
 				return { status: "removed" };
 			});
 		});
@@ -320,7 +326,7 @@ export class PackageManager {
 	private updateDeclaration({ spec, options }: Declaration): Promise<PackageOperationResult> {
 		const { source, scope } = options;
 		return this.operate("update", source, scope, async () =>
-			this.withScope(scope, async (root) => {
+			this.withScope(scope, async (root, assertHeld) => {
 				if (!this.packages(scope).some((entry) => this.sourceOf(entry) === source)) return { status: "not-configured" };
 				const before = await installedPackage(root, spec);
 				if (spec.kind === "local") {
@@ -329,7 +335,14 @@ export class PackageManager {
 				}
 				if (this.offline)
 					return { status: "offline", ...installationFields(before), message: "Offline mode skipped update" };
-				const installed = await stagePackage(root, spec, this.npmOptions(), () => Promise.resolve(), before);
+				const installed = await stagePackage(
+					root,
+					spec,
+					this.npmOptions(),
+					() => Promise.resolve(),
+					before,
+					assertHeld,
+				);
 				return {
 					status: before?.revision === installed.revision ? "unchanged" : "updated",
 					...installationFields(installed),

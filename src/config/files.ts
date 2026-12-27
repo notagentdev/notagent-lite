@@ -1,7 +1,7 @@
 import { readFile, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import lockfile from "proper-lockfile";
+import { type AssertLock, acquireLock } from "../fs/index.ts";
 
 export function hasErrorCode(error: unknown, code: string): boolean {
 	return error instanceof Error && "code" in error && error.code === code;
@@ -40,25 +40,27 @@ export function formatJson(data: object): string {
 	return `${JSON.stringify(data, null, 2)}\n`;
 }
 
-export async function withFileLock<T>(path: string, task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+export async function withFileLock<T>(
+	path: string,
+	task: (assertHeld: AssertLock) => Promise<T>,
+	signal?: AbortSignal,
+): Promise<T> {
 	// Resolve the parent only. The destination might be absent or replaced while the lock is held.
 	const key = join(await realpath(dirname(path)), basename(path));
 	const deadline = Date.now() + 30_000;
 	for (;;) {
 		signal?.throwIfAborted();
-		let release: () => Promise<void>;
+		let run: Awaited<ReturnType<typeof acquireLock>>;
 		try {
-			release = await lockfile.lock(key, { realpath: false, stale: 30_000 });
+			run = await acquireLock(key);
 		} catch (error) {
 			if (!hasErrorCode(error, "ELOCKED") || Date.now() >= deadline) throw error;
 			await setTimeout(25 + Math.random() * 25, undefined, { signal });
 			continue;
 		}
-		try {
+		return run((assertHeld) => {
 			signal?.throwIfAborted();
-			return await task();
-		} finally {
-			await release();
-		}
+			return task(assertHeld);
+		});
 	}
 }

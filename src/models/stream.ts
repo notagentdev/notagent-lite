@@ -17,6 +17,9 @@ import type { ModelRoute, ModelRouteReason } from "./types.ts";
 
 export const VIRTUAL_MODEL_API = "pi-virtual";
 
+/** Custom entries keep router state on the same branch as the request. */
+export const VIRTUAL_MODEL_STATE_ENTRY = "pi.virtual-model-state";
+
 type MaybePromise<T> = T | Promise<T>;
 
 export interface ProviderObservers {
@@ -38,6 +41,8 @@ export type StreamOptions = (
 	route?: {
 		reason: ModelRouteReason;
 		failed?: AssistantMessage;
+		/** A supplied state, including undefined, isolates session requests from standalone routing. */
+		state?: unknown;
 	};
 };
 

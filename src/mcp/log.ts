@@ -44,12 +44,16 @@ export function createMcpLog(agentDir: string) {
 					await mkdir(dirname(path), { recursive: true, mode: 0o700 });
 					await withFileLock(
 						path,
-						async () => {
+						async (assertHeld) => {
 							try {
-								if ((await stat(path)).size >= MAX_LOG_BYTES) await rename(path, `${path}.1`);
+								if ((await stat(path)).size >= MAX_LOG_BYTES) {
+									await assertHeld();
+									await rename(path, `${path}.1`);
+								}
 							} catch (error) {
 								if (!isRecord(error) || error.code !== "ENOENT") throw error;
 							}
+							await assertHeld();
 							await appendFile(path, `${line}\n`, { mode: 0o600 });
 						},
 						AbortSignal.timeout(2500),

@@ -62,7 +62,7 @@ export interface JudgeRequest {
 /** What the handlers need from the session. */
 export interface HandlerPorts {
 	projectDir: string;
-	config: Pick<ClaudeHookConfig, "allowedHttpHookUrls" | "httpHookAllowedEnvVars">;
+	config: Pick<ClaudeHookConfig, "allowedHttpHookUrls" | "httpHookAllowedEnvVars" | "disabled">;
 	/** The shell for each `shell` value; `gitBash` is false on Windows without Git Bash. */
 	shells: () => Promise<{ bash: ShellRunner; gitBash: boolean; powershell: () => Promise<ShellRunner> }>;
 	envFile: () => Promise<string>;

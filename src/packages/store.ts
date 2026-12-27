@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, realpath, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
-import lockfile from "proper-lockfile";
-import { renameWithRetry, writeFileAtomic } from "../fs/index.ts";
+import { type AssertLock, acquireLock, renameWithRetry, writeFileAtomic } from "../fs/index.ts";
 import { execFileCaptured } from "../process/index.ts";
 import { fileStat, isMissing, isRecord, readManifest, readText } from "./files.ts";
 import { isNpmRange, legacyGitIdentity, type PackageSourceSpec, parsePackageSource } from "./source.ts";
@@ -37,22 +36,16 @@ function legacyGitDirectory(root: string, source: Extract<ManagedSource, { kind:
 	return identity === undefined ? undefined : join(root, digest(identity));
 }
 
-export async function withPackageLock<T>(root: string, action: () => Promise<T>): Promise<T> {
+export async function withPackageLock<T>(root: string, action: (assertHeld: AssertLock) => Promise<T>): Promise<T> {
 	await mkdir(root, { recursive: true, mode: 0o700 });
 	const key = join(await realpath(root), ".packages");
-	const release = await lockfile.lock(key, {
-		realpath: false,
-		stale: 30_000,
-		retries: { retries: 600, minTimeout: 250, maxTimeout: 500 },
-	});
-	try {
+	const run = await acquireLock(key, { retries: 600, minTimeout: 250, maxTimeout: 500 });
+	return run(async (assertHeld) => {
 		for (const entry of await readdir(root)) {
 			if (/^\.remove-[A-Za-z0-9]+$/.test(entry)) await rm(join(root, entry), { recursive: true, force: true });
 		}
-		return await action();
-	} finally {
-		await release();
-	}
+		return action(assertHeld);
+	});
 }
 
 async function command(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv = process.env) {
@@ -316,6 +309,7 @@ export async function stagePackage(
 	npmOptions: NpmOptions,
 	persist: () => Promise<void>,
 	before?: InstalledPackage,
+	beforeRename?: AssertLock,
 ): Promise<InstalledPackage> {
 	const destination = installDirectory(root, source);
 	await mkdir(destination, { recursive: true, mode: 0o700 });
@@ -327,13 +321,14 @@ export async function stagePackage(
 		const installed = await atInstallDirectory(stage, source);
 		if (!installed) throw new Error("Package installation did not produce a resource directory");
 		const previous = await readText(pointer);
-		await writeFileAtomic(pointer, basename(stage), { mode: 0o600 });
+		await writeFileAtomic(pointer, basename(stage), { mode: 0o600, beforeRename });
 		published = true;
 		try {
 			await persist();
 		} catch (error) {
+			await beforeRename?.();
 			if (previous === undefined) await rm(pointer);
-			else await writeFileAtomic(pointer, previous, { mode: 0o600 });
+			else await writeFileAtomic(pointer, previous, { mode: 0o600, beforeRename });
 			published = false;
 			throw error;
 		}
@@ -348,11 +343,11 @@ export async function stagePackage(
 	}
 }
 
-async function discardPackageDirectory(root: string, directory: string): Promise<void> {
+async function discardPackageDirectory(root: string, directory: string, beforeRename?: AssertLock): Promise<void> {
 	if (!(await exists(directory))) return;
 	const trash = await mkdtemp(join(root, ".remove-"));
 	try {
-		await renameWithRetry(directory, join(trash, "package"));
+		await renameWithRetry(directory, join(trash, "package"), { beforeRename });
 	} finally {
 		await rm(trash, { recursive: true, force: true });
 	}
@@ -374,15 +369,17 @@ export async function deletePackage(
 	root: string,
 	source: PackageSourceSpec,
 	persist: () => Promise<void>,
+	assertHeld?: AssertLock,
 ): Promise<void> {
 	const legacy = source.kind === "git" ? await legacyGitInstallations(root, source) : undefined;
 	// Once settings commit, an interruption can leave only an unconfigured installation.
+	await assertHeld?.();
 	await persist();
 	if (source.kind === "local") return;
-	await discardPackageDirectory(root, identityDirectory(root, source));
-	if (packageKeyLength !== 64) await discardPackageDirectory(root, identityDirectory(root, source, 64));
+	await discardPackageDirectory(root, identityDirectory(root, source), assertHeld);
+	if (packageKeyLength !== 64) await discardPackageDirectory(root, identityDirectory(root, source, 64), assertHeld);
 	if (legacy) {
-		for (const directory of legacy.matches) await discardPackageDirectory(root, directory);
+		for (const directory of legacy.matches) await discardPackageDirectory(root, directory, assertHeld);
 		await removeEmptyDirectory(legacy.parent);
 	}
 }

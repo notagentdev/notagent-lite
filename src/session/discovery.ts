@@ -5,6 +5,7 @@ import { isMissing, readSession } from "./journal.ts";
 import { parseSessionHeader } from "./migrate.ts";
 import { SessionFormatError } from "./tree.ts";
 import type { SessionHeader, SessionInfo, SessionListProgress } from "./types.ts";
+import { hasCode } from "./writer-lock.ts";
 
 export function getSessionsDir(
 	agentDir = process.env.NOTAGENT_LITE_AGENT_DIR || join(homedir(), ".notagent-lite", "agent"),
@@ -30,6 +31,15 @@ function matchesCwd(header: Pick<SessionHeader, "cwd">, cwd?: string): boolean {
 	return cwd === undefined || (Boolean(header.cwd) && pathsEqual(header.cwd, cwd));
 }
 
+const UNREADABLE = ["ENOENT", "ENOTDIR", "EISDIR", "ELOOP", "EACCES", "EPERM"];
+
+/** One file or directory that cannot be read must not hide the other sessions. */
+function isUnusable(error: unknown, path: string, skipped?: string[]): boolean {
+	if (!(error instanceof SessionFormatError) && !UNREADABLE.some((code) => hasCode(error, code))) return false;
+	if (!isMissing(error)) skipped?.push(path);
+	return true;
+}
+
 async function sessionFiles(directory: string): Promise<string[]> {
 	try {
 		return (await readdir(directory, { withFileTypes: true }))
@@ -41,7 +51,7 @@ async function sessionFiles(directory: string): Promise<string[]> {
 	}
 }
 
-async function readHeader(path: string): Promise<SessionHeader | undefined> {
+async function readHeader(path: string, skipped?: string[]): Promise<SessionHeader | undefined> {
 	try {
 		const file = await open(path, "r");
 		try {
@@ -60,7 +70,7 @@ async function readHeader(path: string): Promise<SessionHeader | undefined> {
 			await file.close();
 		}
 	} catch (error) {
-		if (isMissing(error) || error instanceof SessionFormatError) return undefined;
+		if (isUnusable(error, path, skipped)) return undefined;
 		throw error;
 	}
 }
@@ -72,7 +82,7 @@ export async function findMostRecentSession(sessionDir: string, cwd: string): Pr
 		try {
 			candidates.push({ path, modified: (await stat(path)).mtimeMs });
 		} catch (error) {
-			if (!isMissing(error)) throw error;
+			if (!isUnusable(error, path)) throw error;
 		}
 	}
 	candidates.sort((a, b) => b.modified - a.modified || b.path.localeCompare(a.path));
@@ -90,10 +100,15 @@ export async function findSessionById(sessionDir: string, id: string, cwd: strin
 	}
 }
 
-async function describeSession(path: string, cwd?: string, signal?: AbortSignal): Promise<SessionInfo | undefined> {
+async function describeSession(
+	path: string,
+	cwd?: string,
+	signal?: AbortSignal,
+	skipped?: string[],
+): Promise<SessionInfo | undefined> {
 	try {
 		if (cwd !== undefined) {
-			const candidate = await readHeader(path);
+			const candidate = await readHeader(path, skipped);
 			if (!candidate || !matchesCwd(candidate, cwd)) return undefined;
 		}
 		const tree = await readSession(path, signal);
@@ -132,12 +147,12 @@ async function describeSession(path: string, cwd?: string, signal?: AbortSignal)
 		};
 	} catch (error) {
 		signal?.throwIfAborted();
-		if (isMissing(error) || error instanceof SessionFormatError) return undefined;
+		if (isUnusable(error, path, skipped)) return undefined;
 		throw error;
 	}
 }
 
-async function projectSessionFiles(): Promise<string[]> {
+async function projectSessionFiles(skipped: string[]): Promise<string[]> {
 	const root = getSessionsDir();
 	const files: string[] = [];
 	try {
@@ -146,7 +161,7 @@ async function projectSessionFiles(): Promise<string[]> {
 				try {
 					for (const file of await sessionFiles(join(root, entry.name))) files.push(file);
 				} catch (error) {
-					if (!(error instanceof Error && "code" in error && error.code === "ENOTDIR")) throw error;
+					if (!isUnusable(error, join(root, entry.name), skipped)) throw error;
 				}
 			}
 		}
@@ -167,22 +182,23 @@ export async function listSessions(
 	cwd?: string,
 ): Promise<SessionInfo[]> {
 	signal?.throwIfAborted();
-	const files = directory === undefined ? await projectSessionFiles() : await sessionFiles(directory);
+	const skipped: string[] = [];
+	const files = directory === undefined ? await projectSessionFiles(skipped) : await sessionFiles(directory);
 	signal?.throwIfAborted();
 	const sessions: SessionInfo[] = [];
 	const concurrency = 8;
 	for (let offset = 0; offset < files.length; offset += concurrency) {
 		signal?.throwIfAborted();
 		const batch = files.slice(offset, offset + concurrency);
-		for (const info of await Promise.all(batch.map((path) => describeSession(path, cwd, signal)))) {
+		for (const info of await Promise.all(batch.map((path) => describeSession(path, cwd, signal, skipped)))) {
 			if (info) sessions.push(info);
 		}
 		signal?.throwIfAborted();
-		progress?.(
-			offset + batch.length,
-			files.length,
-			offset + batch.length === files.length ? sortSessions(sessions.slice()) : undefined,
-		);
+		const loaded = offset + batch.length;
+		if (loaded < files.length) progress?.(loaded, files.length, undefined);
 	}
-	return sortSessions(sessions);
+	sortSessions(sessions);
+	if (skipped.length) progress?.(files.length, files.length, sessions.slice(), skipped.sort());
+	else if (files.length) progress?.(files.length, files.length, sessions.slice());
+	return sessions;
 }

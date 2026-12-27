@@ -1,9 +1,17 @@
+import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { type AssistantMessage, type Context, getCurrentSystemMessage, getCurrentTools } from "@earendil-works/pi-ai";
 import type { InputReservation, RunEvent, RunHost, RunTurn } from "../agent/index.ts";
 import { estimateRequestTokens, shouldCompact } from "../compaction/index.ts";
-import { effectiveThinkingLevel, keepsSystemMessagesInPlace, type StreamOptions } from "../models/index.ts";
-import { estimateTokens } from "../session/index.ts";
+import {
+	effectiveThinkingLevel,
+	keepsSystemMessagesInPlace,
+	type StreamOptions,
+	VIRTUAL_MODEL_API,
+	VIRTUAL_MODEL_STATE_ENTRY,
+	type VirtualModelStateData,
+} from "../models/index.ts";
+import { estimateTokens, type SessionManager } from "../session/index.ts";
 import { applyBoundary, dispatchBoundary } from "./boundary.ts";
 import { runCompaction } from "./compaction-control.ts";
 import type { CreateSessionRuntimeOptions } from "./create.ts";
@@ -12,7 +20,50 @@ import type { Generation } from "./generation.ts";
 import { awaitPolicy } from "./policy.ts";
 import { ReadHistory } from "./read-history.ts";
 import { convertToLlm, isContextMessage, projectRequestSystem, streamRequest } from "./request.ts";
+import { errorText } from "./retry.ts";
 import { toolHooks } from "./tool-execution.ts";
+
+/** The session file did not take the prompt, so the sender has to keep it. */
+export class PromptNotSavedError extends Error {
+	constructor(cause: unknown) {
+		super(`Could not save the prompt: ${errorText(cause)}`, { cause });
+		this.name = "PromptNotSavedError";
+	}
+}
+
+type RouterCheckpoint = { leaf: string | null; state: unknown };
+const routerStates = new WeakMap<ReturnType<SessionManager["getHeader"]>, Map<string, RouterCheckpoint>>();
+
+/** A cached value is valid only if the previous leaf is still an ancestor. Cache misses as well as hits. */
+function virtualModelState(session: SessionManager, provider: string, modelId: string): unknown {
+	const header = session.getHeader();
+	let checkpoints = routerStates.get(header);
+	if (!checkpoints) {
+		checkpoints = new Map();
+		routerStates.set(header, checkpoints);
+	}
+	const key = JSON.stringify([provider, modelId]);
+	const cached = checkpoints.get(key);
+	const leaf = session.getLeafId();
+	let state: unknown;
+	for (let id = leaf; id !== null; ) {
+		if (id === cached?.leaf) {
+			state = cached.state;
+			break;
+		}
+		const entry = session.getEntry(id);
+		if (!entry) break;
+		id = entry.parentId;
+		if (entry.type !== "custom" || entry.customType !== VIRTUAL_MODEL_STATE_ENTRY) continue;
+		const data = entry.data as Partial<VirtualModelStateData> | undefined;
+		if (data?.provider === provider && data.modelId === modelId && "state" in data) {
+			state = data.state;
+			break;
+		}
+	}
+	checkpoints.set(key, { leaf, state });
+	return state;
+}
 
 export class SessionRunHost implements RunHost {
 	private readonly generation: Generation;
@@ -95,16 +146,22 @@ export class SessionRunHost implements RunHost {
 		signal.throwIfAborted();
 		if (admission === "queue" && !(await this.admitAtStart(signal))) return false;
 		const startup = this.initial;
-		if (startup.length) {
-			const patch = await this.prepareTurn(signal);
-			if (patch) this.turnMessages.push(patch);
-		}
-		this.initial = [];
-		for (const message of startup) {
-			const committed = await this.commitMessage(message, signal);
-			if (generation.nextTurn[0] === message) generation.nextTurn.shift();
-			this.turnMessages.push(committed);
-			generation.publishMessage({ type: "message_end", message: committed });
+		let unsaved = startup.some(({ role }) => role === "user");
+		try {
+			if (startup.length) {
+				const patch = await this.prepareTurn(signal);
+				if (patch) this.turnMessages.push(patch);
+			}
+			this.initial = [];
+			for (const message of startup) {
+				const committed = await this.commitMessage(message, signal);
+				if (message.role === "user") unsaved = false;
+				if (generation.nextTurn[0] === message) generation.nextTurn.shift();
+				this.turnMessages.push(committed);
+				generation.publishMessage({ type: "message_end", message: committed });
+			}
+		} catch (error) {
+			throw unsaved && !signal.aborted ? new PromptNotSavedError(error) : error;
 		}
 		if (admission === "continue") await this.admitAtStart(signal);
 		await this.flushDeferred(signal);
@@ -173,6 +230,10 @@ export class SessionRunHost implements RunHost {
 		const failed = this.failed;
 		this.requestIndex++;
 		this.failed = undefined;
+		const routerState =
+			selected.api === VIRTUAL_MODEL_API
+				? virtualModelState(generation.session, selected.provider, selected.id)
+				: undefined;
 		const options: Extract<StreamOptions, { streamMode?: undefined }> = {
 			transport: generation.settings.getTransport(),
 			...generation.settings.getProviderRetrySettings(),
@@ -180,9 +241,13 @@ export class SessionRunHost implements RunHost {
 			...generation.requestOptions(selected),
 			...selection?.options,
 			sessionId: generation.session.getSessionId(),
-			route: { reason, failed },
-			beforeDispatch: async ({ model, thinkingLevel }, request) => {
+			route: { reason, failed, state: structuredClone(routerState) },
+			beforeDispatch: async ({ model, thinkingLevel, state }, request) => {
 				signal.throwIfAborted();
+				if (selected.api === VIRTUAL_MODEL_API && state !== undefined && !isDeepStrictEqual(state, routerState)) {
+					await this.saveRouterState(selected, state);
+					signal.throwIfAborted();
+				}
 				this.lastModel = model;
 				generation.setDispatchedModel(model);
 				this.physicalThinkingLevel = thinkingLevel;
@@ -202,7 +267,7 @@ export class SessionRunHost implements RunHost {
 				const exceedsBudget = (context: Context) =>
 					settings.enabled && model.contextWindow > 0 && shouldCompact(measure(context), model.contextWindow, settings);
 				const leaf = generation.session.getLeafId();
-				if (exceedsBudget(sending) && this.compactionLeaf !== leaf) {
+				if (exceedsBudget(sending) && this.compactionLeaf !== leaf && !generation.compactionBackoff.skip()) {
 					let compacted: Awaited<ReturnType<typeof runCompaction>>;
 					try {
 						compacted = await this.ownMaintenance(runCompaction(generation, model, "threshold", signal));
@@ -236,6 +301,17 @@ export class SessionRunHost implements RunHost {
 			context,
 			options,
 		};
+	}
+
+	private async saveRouterState(selected: NonNullable<Generation["model"]>, state: unknown): Promise<void> {
+		const { session, writes } = this.generation;
+		const data: VirtualModelStateData = { provider: selected.provider, modelId: selected.id, state };
+		await writes.run(async () => {
+			const leaf = session.getLeafId();
+			this.generation.announceEntry(await session.appendCustomEntry(VIRTUAL_MODEL_STATE_ENTRY, data));
+			// The entry adds nothing to the context, so it is no reason to compact again.
+			if (this.compactionLeaf === leaf) this.compactionLeaf = session.getLeafId();
+		});
 	}
 
 	private async requestContext(signal: AbortSignal, override?: readonly AgentMessage[]): Promise<Context> {

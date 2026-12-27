@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import type { Readable, Writable } from "node:stream";
 import { expandHome } from "../config/index.ts";
-import { getDefaultSessionDir, type SessionInfo, SessionManager } from "../session/index.ts";
+import { getDefaultSessionDir, type SessionInfo, type SessionListProgress, SessionManager } from "../session/index.ts";
 import type { Args } from "./args.ts";
 
 export interface TerminalStreams {
@@ -52,16 +52,26 @@ function selectMatch(sessions: readonly SessionInfo[], reference: string): strin
 }
 
 function globalSessions(agentDir: string, override: string | undefined, signal: AbortSignal) {
-	return async (): Promise<SessionInfo[]> => {
-		if (override) return SessionManager.listAll(override, undefined, signal);
+	return async (progress?: SessionListProgress): Promise<SessionInfo[]> => {
+		if (override) return SessionManager.listAll(override, progress, signal);
 		const root = join(agentDir, "sessions");
 		try {
 			const directories = await readdir(root, { withFileTypes: true });
 			const sessions: SessionInfo[] = [];
 			for (const directory of directories) {
 				signal.throwIfAborted();
-				if (directory.isDirectory())
-					sessions.push(...(await SessionManager.listAll(join(root, directory.name), undefined, signal)));
+				if (!directory.isDirectory()) continue;
+				const path = join(root, directory.name);
+				try {
+					sessions.push(...(await SessionManager.listAll(path, progress, signal)));
+				} catch (error) {
+					signal.throwIfAborted();
+					if (
+						!(error instanceof Error && "code" in error && ["EACCES", "EPERM", "ENOTDIR"].includes(String(error.code)))
+					)
+						throw error;
+					progress?.(0, 0, [], [path]);
+				}
 			}
 			return sessions.sort((a, b) => b.modified.getTime() - a.modified.getTime());
 		} catch (error) {
@@ -90,12 +100,18 @@ async function sessionPath(
 async function pickSession(
 	cwd: string,
 	sessionDir: string,
-	listGlobal: () => Promise<SessionInfo[]>,
+	listGlobal: (progress?: SessionListProgress) => Promise<SessionInfo[]>,
 	terminal: TerminalStreams,
 	signal: AbortSignal,
 ): Promise<string | undefined> {
-	let sessions = await SessionManager.list(cwd, sessionDir, undefined, signal);
-	if (!sessions.length) sessions = await listGlobal();
+	const skipped = new Set<string>();
+	const progress: SessionListProgress = (_loaded, _total, _sessions, paths) => {
+		for (const path of paths ?? []) skipped.add(path);
+	};
+	let sessions = await SessionManager.list(cwd, sessionDir, progress, signal);
+	if (!sessions.length) sessions = await listGlobal(progress);
+	for (const path of skipped)
+		terminal.stdout.write(`Could not read session path ${path.replace(/[\p{Cc}\p{Cf}]/gu, " ")}\n`);
 	if (!sessions.length) throw new Error("No sessions are available to resume.");
 	const lines = sessions.map(
 		({ name, firstMessage, id }, index) =>

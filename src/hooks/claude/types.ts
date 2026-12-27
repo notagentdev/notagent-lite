@@ -132,8 +132,17 @@ export interface ClaudeHookConfig {
 	readonly httpHookAllowedEnvVars?: readonly string[];
 	/** Settings files that were considered, for the ConfigChange event. */
 	readonly files: readonly ClaudeConfigFile[];
+	/** Settings from each file before merging, so a failed read can reuse just that file. */
+	readonly layers?: readonly ClaudeHookLayer[];
+	readonly loadErrors?: readonly ClaudeHookDiagnostic[];
 	/** `disableAllHooks` in a notagent-lite file. It also turns off hooks in native format and hooks of skills. */
 	readonly disabled?: boolean;
+}
+
+export interface ClaudeHookLayer
+	extends Pick<ClaudeHookConfig, "hooks" | "allowedHttpHookUrls" | "httpHookAllowedEnvVars" | "disabled"> {
+	readonly path?: string;
+	readonly foreign: boolean;
 }
 
 export interface ClaudeConfigFile {

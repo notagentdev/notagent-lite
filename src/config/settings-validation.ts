@@ -2,7 +2,11 @@ import { isExperimentalFeature } from "./experimental.ts";
 import { isRecord } from "./files.ts";
 import type { Settings } from "./types.ts";
 
-type Validator = (value: unknown) => boolean;
+interface Validator {
+	(value: unknown): boolean;
+	/** The validator of one member, for values whose other members stay usable. */
+	member?: (key: string) => Validator | undefined;
+}
 type Fields = Readonly<Record<string, Validator>>;
 
 const string: Validator = (value) => typeof value === "string";
@@ -17,24 +21,31 @@ const either =
 	(first: Validator, second: Validator): Validator =>
 	(value) =>
 		first(value) || second(value);
-const list =
-	(item: Validator): Validator =>
-	(value) =>
-		Array.isArray(value) && value.every(item);
-const record =
-	(item: Validator): Validator =>
-	(value) =>
-		isRecord(value) && Object.values(value).every(item);
-const shape =
-	(fields: Fields): Validator =>
-	(value) =>
-		isRecord(value) && invalidField(value, fields) === undefined;
+const withMembers = (validate: Validator, member: Validator["member"]): Validator =>
+	Object.assign(validate, { member });
+const list = (item: Validator): Validator =>
+	withMembers(
+		(value) => Array.isArray(value) && value.every(item),
+		() => item,
+	);
+const record = (item: Validator): Validator =>
+	withMembers(
+		(value) => isRecord(value) && Object.values(value).every(item),
+		() => item,
+	);
+const shape = (fields: Fields): Validator =>
+	withMembers((value) => isRecord(value) && invalidField(value, fields) === undefined, memberOf(fields));
+
+function memberOf(fields: Fields) {
+	return (key: string) => (Object.hasOwn(fields, key) ? fields[key] : undefined);
+}
 
 function invalidField(data: Record<string, unknown>, fields: Fields): string | undefined {
 	return Object.entries(fields).find(([key, validate]) => data[key] !== undefined && !validate(data[key]))?.[0];
 }
 
-const strings = list(string);
+// A list of names is used as a whole: without its wrong entry it would select something else.
+const strings: Validator = (value) => Array.isArray(value) && value.every(string);
 const thinking = oneOf("off", "minimal", "low", "medium", "high", "xhigh", "max");
 const queueMode = oneOf("all", "one-at-a-time");
 const booleanAuto = either(boolean, oneOf("auto"));
@@ -64,8 +75,11 @@ const fields = {
 	theme: string,
 	contextFolding: boolean,
 	automaticFolding: boolean,
-	experimental: (value) =>
-		isRecord(value) && Object.entries(value).every(([name, v]) => !isExperimentalFeature(name) || boolean(v)),
+	experimental: withMembers(
+		(value) =>
+			isRecord(value) && Object.entries(value).every(([name, v]) => !isExperimentalFeature(name) || boolean(v)),
+		(name) => (isExperimentalFeature(name) ? boolean : undefined),
+	),
 	compaction: shape({ enabled: boolean, ...compactionTokens, modelOverrides: record(shape(compactionTokens)) }),
 	branchSummary: shape({ reserveTokens: number, skipPrompt: boolean }),
 	retry: shape({
@@ -73,6 +87,8 @@ const fields = {
 		maxRetries: number,
 		baseDelayMs: number,
 		maxAgentDelayMs: number,
+		// The older name of provider.maxRetryDelayMs.
+		maxDelayMs: number,
 		provider: providerRetry,
 	}),
 	hideThinkingBlock: boolean,
@@ -150,4 +166,39 @@ const storedFields = {
 export function validateSettings(data: Record<string, unknown>): void {
 	const invalid = invalidField(data, storedFields);
 	if (invalid) throw new Error(`Invalid ${invalid} setting: unexpected value or type`);
+}
+
+/** Removes the values with a wrong type from `data` and returns the names of these settings. */
+export function removeInvalidSettings(data: object): string[] {
+	return isRecord(data) ? removeInvalidMembers(data, memberOf(storedFields), "") : [];
+}
+
+function removeInvalidMembers(
+	data: Record<string, unknown>,
+	member: NonNullable<Validator["member"]>,
+	prefix: string,
+): string[] {
+	const removed: string[] = [];
+	for (const [key, value] of Object.entries(data)) {
+		const validate = member(key);
+		if (value === undefined || !validate || validate(value)) continue;
+		const { member: inner } = validate;
+		const parts: string[] = [];
+		if (inner && isRecord(value)) {
+			parts.push(...removeInvalidMembers(value, inner, `${prefix}${key}.`));
+		} else if (inner && Array.isArray(value)) {
+			data[key] = value.filter((entry, index) => {
+				const valid = inner(String(index))?.(entry) ?? true;
+				if (!valid) parts.push(`${prefix}${key}[${index}]`);
+				return valid;
+			});
+		}
+		if (parts.length && validate(data[key])) {
+			removed.push(...parts);
+		} else {
+			delete data[key];
+			removed.push(prefix + key);
+		}
+	}
+	return removed;
 }

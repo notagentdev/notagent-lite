@@ -1,9 +1,9 @@
-import { writeFile } from "node:fs/promises";
+import { rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { Text } from "@notagent-lite/tui";
 import { afterEach, expect, it, vi } from "vitest";
-import { fixture } from "../../core/fixture.ts";
+import { fixture, required } from "../../core/fixture.ts";
 import { start } from "./harness.ts";
 
 let cancel: AbortController | undefined;
@@ -307,6 +307,27 @@ it("reports exhaustion once after three retries", async () => {
 		.map((line) => line.trim());
 	expect(lines.filter((line) => line === `Error: Retry failed after 3 attempts: ${error}`)).toHaveLength(1);
 	expect(lines.filter((line) => line === `Error: ${error}`)).toHaveLength(4);
+	await ui.quit();
+});
+
+it("puts a prompt that could not be saved back into the editor and sends it once saving works", async () => {
+	const { runtime, session, faux } = await fixture([fauxAssistantMessage("First"), fauxAssistantMessage("Second")], {
+		persist: true,
+	});
+	await runtime.prompt("First prompt");
+	const path = required(session.getSessionFile());
+	const ui = await run(runtime);
+	await rename(path, `${path}.away`);
+	ui.terminal.enter("Precious prompt");
+	await ui.see(/Could not save the prompt: .*ENOENT.*\(text back in\s+editor\)/s);
+	await ui.see(/\n❯ Precious prompt\s*\n/);
+	expect(faux.state.callCount).toBe(1);
+
+	await rename(`${path}.away`, path);
+	ui.terminal.key("\r");
+	await vi.waitFor(() => expect(faux.state.callCount).toBe(2));
+	await vi.waitFor(() => expect(runtime.isIdle).toBe(true));
+	expect(session.buildSessionContext().messages.filter(({ role }) => role === "user")).toHaveLength(2);
 	await ui.quit();
 });
 

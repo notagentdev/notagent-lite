@@ -20,6 +20,7 @@ import {
 	extensionPathKey,
 } from "./discovery.ts";
 import { createEventBus } from "./event-bus.ts";
+import { extensionSource } from "./execution.ts";
 import { errorMessage, isRecord } from "./helpers.ts";
 import { McpServers } from "./mcp-servers.ts";
 import * as ai from "./pi-ai-view.ts";
@@ -301,7 +302,7 @@ function createExtensionLoader(options: LoadExtensionOptions) {
 						const factory =
 							"factory" in entry ? entry.factory : await scope.importFactory(entry.resolvedPath, codingAgentEntry, cwd);
 						runtime.assertActive();
-						await factory(transaction.api);
+						await extensionSource.run(extension.path, () => factory(transaction.api));
 					}
 					runtime.assertActive();
 					if (!extension.replaceable) {

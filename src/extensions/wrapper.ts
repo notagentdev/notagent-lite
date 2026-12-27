@@ -1,4 +1,5 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { extensionSource } from "./execution.ts";
 import type { ExtensionRunner, RegisteredTool } from "./types.ts";
 
 export function createRegisteredTool(tool: RegisteredTool, runner: ExtensionRunner): AgentTool {
@@ -13,7 +14,9 @@ export function createRegisteredTool(tool: RegisteredTool, runner: ExtensionRunn
 		prepareArguments: definition.prepareArguments,
 		executionMode: definition.executionMode,
 		execute: (id, params, signal, update) =>
-			definition.execute(id, params, signal, update, runner.createToolContext(id, signal, tool.owner)),
+			extensionSource.run(tool.sourceInfo.path, () =>
+				definition.execute(id, params, signal, update, runner.createToolContext(id, signal, tool.owner)),
+			),
 	};
 }
 

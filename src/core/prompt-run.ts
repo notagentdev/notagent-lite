@@ -41,6 +41,9 @@ export async function runPromptLoop(
 		outcome.messages = host.completeAttempt(outcome.messages);
 		const model = host.lastModel;
 		const overflow = outcome.status === "error" && model && isContextOverflow(outcome.message, model.contextWindow);
+		// Only an overflow right after a compaction shows that compacting does not help.
+		if (outcome.messages.some((message) => message.role === "assistant" && message.stopReason !== "error"))
+			overflowTried = false;
 		const canCompact = overflow && !overflowTried && generation.settings.getCompactionEnabled() && !signal.aborted;
 		const policy = generation.settings.getRetrySettings();
 		const canRetry = !overflow && !signal.aborted && retry.canRetry(outcome, policy);

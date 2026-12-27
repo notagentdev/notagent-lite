@@ -57,7 +57,7 @@ export class McpOAuthCredentialStore {
 		};
 		const edit = async (update: (current?: McpOAuthState) => McpOAuthState | null | undefined) => {
 			await mkdir(this.agentDir, { recursive: true, mode: 0o700 });
-			return withFileLock(this.path, async () => {
+			return withFileLock(this.path, async (beforeRename) => {
 				const document = await this.read();
 				const current = get(document);
 				const next = update(current);
@@ -75,7 +75,7 @@ export class McpOAuthCredentialStore {
 						),
 					};
 				else delete document[key];
-				await writeFileAtomic(this.path, formatJson(document), { mode: 0o600 });
+				await writeFileAtomic(this.path, formatJson(document), { mode: 0o600, beforeRename });
 				return true;
 			});
 		};
@@ -93,6 +93,12 @@ export class McpOAuthCredentialStore {
 			commit: (previous: McpOAuthState | undefined, next: McpOAuthState) =>
 				edit((current) => (isDeepStrictEqual(current, previous) ? next : undefined)),
 			remove: () => edit((current) => (current ? null : undefined)),
+			/** One refresh at a time over all processes: many servers accept a refresh token only once. */
+			exclusive: async <T>(work: (assertHeld: () => Promise<void>) => Promise<T>, signal: AbortSignal): Promise<T> => {
+				await mkdir(this.agentDir, { recursive: true, mode: 0o700 });
+				const id = createHash("sha256").update(key).digest("hex");
+				return withFileLock(join(this.agentDir, `mcp-auth-${id}`), work, signal);
+			},
 		};
 	}
 }
@@ -233,56 +239,65 @@ export function createMcpAuthProvider(
 	let rejectedGrant: string | undefined;
 	let retryAfter = 0;
 	const refresh = (rejected?: string, challenge?: OAuthChallenge) => {
-		pending ??= (async () => {
-			const previous = await options.store.load();
-			const token = previous?.tokens?.access_token;
-			if (rejected !== undefined && token && token !== rejected) return token;
-			const grant = previous?.tokens?.refresh_token;
-			if (!previous || !grant || (grant === rejectedGrant && Date.now() < retryAfter)) {
-				throw new McpOAuthAuthorizationRequiredError();
-			}
-			const requireSignIn = () => {
-				rejectedGrant = grant;
-				retryAfter = Date.now() + 30_000;
-				throw new McpOAuthAuthorizationRequiredError();
-			};
-			const signal = AbortSignal.any([options.signal, AbortSignal.timeout(45_000)]);
-			const settings = await options.settings(signal);
-			const { provider, state } = stagedProvider({
-				url: options.url,
-				initial:
-					challenge?.resourceMetadataUrl &&
-					challenge.resourceMetadataUrl.href !== previous.discovery?.resourceMetadataUrl
-						? { ...previous, discovery: undefined }
-						: previous,
-				settings,
-				redirectUrl: settings.callbackUrl ?? redirectUris(previous)[0] ?? "http://127.0.0.1/callback",
-				onRedirect: () => {
+		pending ??= options.store
+			.exclusive(async (assertHeld) => {
+				const previous = await options.store.load();
+				const token = previous?.tokens?.access_token;
+				if (rejected !== undefined && token && token !== rejected) return token;
+				const grant = previous?.tokens?.refresh_token;
+				if (!previous || !grant || (grant === rejectedGrant && Date.now() < retryAfter)) {
 					throw new McpOAuthAuthorizationRequiredError();
-				},
-			});
-			let result: Awaited<ReturnType<typeof authorizeMcp>>;
-			try {
-				result = await authorizeMcp(provider, {
-					...flowOptions({ ...options, signal }, settings, challenge),
-					refreshOnly: true,
-				});
-			} catch (error) {
-				if (error instanceof OAuthError && ["access_denied", "invalid_grant", "invalid_client"].includes(error.code)) {
-					return requireSignIn();
 				}
-				throw error;
-			}
-			const next = state();
-			if (result !== "AUTHORIZED" || !next?.tokens) return requireSignIn();
-			const committed = await options.store.commit(previous, next);
-			if (committed) return next.tokens.access_token;
-			const current = await options.store.load();
-			if (!current?.tokens) throw new McpOAuthAuthorizationRequiredError();
-			return current.tokens.access_token;
-		})().finally(() => {
-			pending = undefined;
-		});
+				const requireSignIn = async () => {
+					// A login in another process replaces the grant without this lock.
+					const current = (await options.store.load())?.tokens?.access_token;
+					if (current && current !== token) return current;
+					rejectedGrant = grant;
+					retryAfter = Date.now() + 30_000;
+					throw new McpOAuthAuthorizationRequiredError();
+				};
+				const signal = AbortSignal.any([options.signal, AbortSignal.timeout(45_000)]);
+				const settings = await options.settings(signal);
+				const { provider, state } = stagedProvider({
+					url: options.url,
+					initial:
+						challenge?.resourceMetadataUrl &&
+						challenge.resourceMetadataUrl.href !== previous.discovery?.resourceMetadataUrl
+							? { ...previous, discovery: undefined }
+							: previous,
+					settings,
+					redirectUrl: settings.callbackUrl ?? redirectUris(previous)[0] ?? "http://127.0.0.1/callback",
+					onRedirect: () => {
+						throw new McpOAuthAuthorizationRequiredError();
+					},
+				});
+				let result: Awaited<ReturnType<typeof authorizeMcp>>;
+				try {
+					result = await authorizeMcp(provider, {
+						...flowOptions({ ...options, signal }, settings, challenge),
+						refreshOnly: true,
+					});
+				} catch (error) {
+					if (
+						error instanceof OAuthError &&
+						["access_denied", "invalid_grant", "invalid_client"].includes(error.code)
+					) {
+						return requireSignIn();
+					}
+					throw error;
+				}
+				const next = state();
+				if (result !== "AUTHORIZED" || !next?.tokens) return requireSignIn();
+				await assertHeld();
+				const committed = await options.store.commit(previous, next);
+				if (committed) return next.tokens.access_token;
+				const current = await options.store.load();
+				if (!current?.tokens) throw new McpOAuthAuthorizationRequiredError();
+				return current.tokens.access_token;
+			}, options.signal)
+			.finally(() => {
+				pending = undefined;
+			});
 		return pending;
 	};
 	return {

@@ -146,7 +146,7 @@ export class TrustStore {
 
 	async update(updates: readonly ProjectTrustUpdate[]): Promise<void> {
 		await mkdir(dirname(this.path), { mode: 0o700, recursive: true });
-		await withFileLock(this.path, async () => {
+		await withFileLock(this.path, async (beforeRename) => {
 			const entries = await this.read();
 			for (const { path, decision } of updates) {
 				for (const key of Object.keys(entries)) {
@@ -154,7 +154,7 @@ export class TrustStore {
 				}
 				if (decision !== null) entries[path] = decision ? "trusted" : "untrusted";
 			}
-			await writeFileAtomic(this.path, formatJson(entries), { mode: 0o600 });
+			await writeFileAtomic(this.path, formatJson(entries), { mode: 0o600, beforeRename });
 		});
 	}
 }

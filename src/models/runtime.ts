@@ -223,14 +223,16 @@ export class ModelRuntime implements Runtime {
 			if (extension) this.#checkPhysicalConflicts(id, composition);
 		} catch (error) {
 			if (!(error instanceof InvalidUserModel) || !this.#inScope(id)) throw error;
-			const { providers, deferred, credentialEnvironment } = this.#config;
+			const { providers, error: previous } = this.#config;
+			const problem = previous
+				? `${previous}\n${error.message}`
+				: `Invalid models.json (${this.#path}): ${error.message}`;
 			this.#config = {
-				providers: new Map(),
-				deferred,
-				credentialEnvironment,
-				error: `Invalid models.json (${this.#path}): ${error.message}`,
+				...this.#config,
+				providers: new Map([...providers].filter(([provider]) => provider !== id)),
+				error: problem,
 			};
-			for (const provider of providers.keys()) this.#publish(provider, undefined);
+			this.#publish(id, undefined);
 			composition = this.#compose(id);
 		}
 		if (composition) this.#publish(id, composition);
@@ -769,9 +771,11 @@ export class ModelRuntime implements Runtime {
 		);
 		const failed = physicalResponse(options.failed);
 		options.signal?.throwIfAborted();
+		// An explicit undefined is the first request on a branch. Standalone callers still use their own state.
+		const scoped = Object.hasOwn(options, "state");
 		const route = await entry.definition.route({
 			...options,
-			state: entry.state,
+			state: scoped ? options.state : entry.state,
 			model: entry.model,
 			messages,
 			thinkingLevel,
@@ -782,7 +786,7 @@ export class ModelRuntime implements Runtime {
 		const physical = this.getPhysicalModel(route.model.provider, route.model.id);
 		if (!physical)
 			throw new Error(`Virtual model routed to unknown physical model "${route.model.provider}/${route.model.id}"`);
-		if (route.state !== undefined) entry.state = route.state;
+		if (!scoped && route.state !== undefined) entry.state = route.state;
 		return {
 			model: physical,
 			thinkingLevel: effectiveThinkingLevel(physical, { explicit: route.thinkingLevel }),

@@ -10,6 +10,7 @@ export type {
 export { createExtensionDiscovery } from "./discovery.ts";
 export type * from "./elicitation.ts";
 export { createEventBus } from "./event-bus.ts";
+export { extensionSource } from "./execution.ts";
 export {
 	defineTool,
 	isBashToolResult,

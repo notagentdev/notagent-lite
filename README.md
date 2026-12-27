@@ -6,18 +6,26 @@ It is the small sibling of [notagent](https://github.com/notagentdev/notagent) a
 notagent-lite keeps the core small: four default tools, one session file per conversation, no plugin
 pile. Features that not every user needs, such as sub-agents, stay in extensions.
 
-## Status
+## What's new in 0.1.12
 
-The version is in `package.json`; every commit raises its patch number by one. Built and tested on
-macOS with Node 26. Windows was tested by hand on Windows 11 with
-Git Bash and Windows PowerShell 5.1. The package is not yet published on npm.
+This patch builds on 0.1.11 with 20 fixes for file writes, session recovery, long runs and integrations.
+
+- If a prompt fails to save, the interactive editor restores the text and attachments so you can retry.
+  The session picker lists readable sessions and reports files it had to skip.
+- When a conversation outgrows the model's context window, the agent summarizes it in parts.
+  Failed automatic attempts are spaced further apart. You can still run `/compact` immediately.
+- If a hook settings file becomes unreadable during a session, its last valid hooks stay active.
+  Other files can still reload. Hooks from active skills survive `/reload`.
+- A bad provider entry in `models.json` produces a diagnostic that names the provider.
+  The other providers still load. Concurrent MCP clients share a token refresh for the same server.
 
 ## Install
 
-Node 22.19 or newer is required.
+Node 22.19 or newer is required. The package is not yet published on npm. To install this build
+from the branch based on 0.1.11, run the following commands.
 
 ```sh
-git clone https://github.com/notagentdev/notagent-lite.git
+git clone --branch restore/0.1.11 https://github.com/notagentdev/notagent-lite.git
 cd notagent-lite
 npm install
 npm run build
@@ -85,9 +93,12 @@ right after `/login`. A `baseUrl` in `models.json` moves Ollama or LM Studio to 
   id. If the agent ignores the reminder to fold, notagent-lite folds on its own (switch: `/settings`,
   "Automatic folding"). The footer shows the cache hit rate (`CHR`). See
   [context folding](docs/spec/context-folding.md).
-- **Compaction** when the context window fills up, as in pi.
+- **Compaction.** When the context window fills up, the agent summarizes older messages and keeps
+  recent ones in context. You can also use `/compact` after switching to a smaller model.
 - **Session goals.** `/goal <objective>` starts work that continues across turns until the goal is done,
-  stalls or reaches a budget. See [goals](docs/spec/goal.md).
+  stalls or reaches a budget. Three consecutive automatic turns without progress block the goal.
+  Repeated replies can trigger this check. New text and checks on running tasks count as progress.
+  Use `/goal resume` to continue. See [goals](docs/spec/goal.md).
 - **Problem reports in unattended runs.** In print, JSON and RPC mode the agent can report a problem with
   its task or environment (a missing file, a rejected credential, a tool that fails silently) with
   `report_problem`. Reports go to stderr and into the session file; the run continues.
@@ -106,7 +117,9 @@ right after `/login`. A `baseUrl` in `models.json` moves Ollama or LM Studio to 
   input in a form or send you to a web page.
 - **Sessions.** An append-only JSONL tree in pi's format under `~/.notagent-lite/agent/sessions/`.
   `/resume`, `/tree` and `/fork` navigate it. `/fork` and `/tree` put the chosen prompt back into the editor with
-  its images.
+  its images. Virtual models keep their router state on the selected branch across restarts.
+  When opening a journal with trailing NUL bytes, the agent saves a private `.bak` copy beside the
+  journal before removing the damaged tail. The recovery notice gives the backup path.
 - **Run modes.** Interactive, print (`-p`), JSON event stream (`--mode json`) and JSON Lines RPC
   (`--mode rpc`).
 - **File changes of shell commands.** In a Git repository, a shell command that changes files lists them
@@ -136,6 +149,7 @@ environment where that is acceptable.
 `/settings` changes the common settings. All of them are in `~/.notagent-lite/agent/settings.json`, and in
 `.notagent-lite/settings.json` for a trusted project. The file may contain comments; a change made by the program
 keeps them. If the file is a symbolic link, the file it points to is changed and the link stays.
+When a setting has the wrong type, the loader reports its path and keeps valid settings from the same file.
 
 - `npmCommand` runs npm for packages through another command, such as `["mise", "exec", "node@24", "--", "npm"]`.
 - `claudeHooks` chooses which hooks of a Claude Code installation run here too: `{"user": true}` for `~/.claude`,
@@ -173,7 +187,10 @@ notagent-lite --approve --session-id <uuid> --append-system-prompt brief.md "Rea
 - One owner per run: a prompt can be aborted from the moment it is accepted, and every tool call gets
   exactly one result.
 - Context folding in addition to compaction, designed to keep the prompt cache.
-- Files are replaced atomically, and one process writes a session at a time.
+- Only one process writes a session at a time. The local `write` tool checks file permissions before
+  replacing a file atomically. For files with multiple hard links it writes in place so every name
+  still points to the same file. This write is not atomic. A temporary copy holds the complete new
+  content until the write succeeds.
 - Project resources require trust.
 - Sub-agents are not built in. The extension API is there, so an extension can add them.
 
@@ -188,12 +205,18 @@ use `start.ps1` or `start.cmd`. `--no-env` removes the providers' credential var
 ## Development
 
 ```sh
-npx vitest run test/<module>     # the tests of one module
-npx vitest run                   # all tests
+npm test -- test/<module>        # the tests of one module
+npm test                         # agent tests for the current platform
 npx tsc --noEmit                 # types
 npx biome check .                # lint and format
 npm test --workspace @notagent-lite/tui   # the renderer fork's own suite
 ```
+
+The [CI workflow](.github/workflows/ci.yml) runs on Linux, macOS and Windows with Node 22 and 26.
+Platform-specific tests run on their target OS. Install `fd` on your `PATH` to include the `@` file
+suggestion tests. The [Linux clipboard tests](packages/tui/native/linux/README.md#testing) use an
+isolated X11 server. The Windows clipboard test requires `PI_TEST_NATIVE_CLIPBOARD=1` because it
+overwrites the system clipboard. Run it only on a test desktop.
 
 `npm install` points Git at the hooks in `.githooks`. The `pre-commit` hook raises the patch version in
 `package.json` and `package-lock.json` by one and adds both files to the commit. A commit that already

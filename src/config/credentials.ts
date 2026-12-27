@@ -152,7 +152,7 @@ export class FileCredentialStore implements CredentialStore {
 		const providerLock = join(this.dir, `auth-${createHash("sha256").update(providerId).digest("hex")}`);
 		return withFileLock(
 			providerLock,
-			async () => {
+			async (checkProvider) => {
 				const document = await this.load(signal);
 				const value = document.get(providerId);
 				const current = this.isolatedProvider
@@ -167,12 +167,18 @@ export class FileCredentialStore implements CredentialStore {
 
 				// Hold the file-wide lock only during commit. Other providers may have changed on disk
 				// while this provider was refreshing. Cancellation no longer applies once update starts.
-				return withFileLock(this.path, async () => {
+				return withFileLock(this.path, async (checkFile) => {
 					const entries = await this.load();
 					if (!this.isolatedProvider) allCredentials(this.path, entries);
 					if (next === null) entries.delete(providerId);
 					else entries.set(providerId, next);
-					await writeFileAtomic(this.path, formatJson(Object.fromEntries(entries)), { mode: 0o600 });
+					await writeFileAtomic(this.path, formatJson(Object.fromEntries(entries)), {
+						mode: 0o600,
+						beforeRename: async () => {
+							await checkProvider();
+							await checkFile();
+						},
+					});
 					if (current?.type === "api_key" && current.key) this.resolver.invalidate(current.key);
 					if (next?.type === "api_key" && next.key) this.resolver.invalidate(next.key);
 					return next ?? undefined;

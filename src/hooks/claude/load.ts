@@ -10,6 +10,7 @@ import {
 	type ClaudeHookConfig,
 	type ClaudeHookDiagnostic,
 	type ClaudeHookEvent,
+	type ClaudeHookLayer,
 	type ClaudeHookOrigin,
 } from "./types.ts";
 
@@ -183,8 +184,9 @@ async function readObject(
 	try {
 		const value: unknown = JSON.parse(clean((await readFile(path, "utf8")).replace(/^\uFEFF/, "")));
 		if (isObject(value)) return value;
-		// The native format allows a plain array. The native loader reports every other shape.
-		return undefined;
+		// A top-level array is a native hooks file.
+		if (Array.isArray(value)) return undefined;
+		throw new Error("Expected an object with hook settings");
 	} catch (error) {
 		if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
 		diagnostics.push({ level: "warning", source: path, message: `Cannot read hooks from ${path}: ${String(error)}` });
@@ -268,8 +270,39 @@ async function pluginHooks(root: string, agentDir: string, diagnostics: ClaudeHo
 	return hooks;
 }
 
-function mergedList(current: string[] | undefined, value: unknown): string[] | undefined {
-	return isStrings(value) ? [...new Set([...(current ?? []), ...value])] : current;
+function combineHooks(
+	files: readonly ClaudeConfigFile[],
+	layers: readonly ClaudeHookLayer[],
+	errors: readonly ClaudeHookDiagnostic[],
+): ClaudeHookConfig {
+	const disabled = layers.findLast((layer) => !layer.foreign && layer.disabled !== undefined)?.disabled;
+	const foreignDisabled = layers.findLast((layer) => layer.foreign && layer.disabled !== undefined)?.disabled;
+	const merged = (key: "allowedHttpHookUrls" | "httpHookAllowedEnvVars") =>
+		layers.some((layer) => layer[key] !== undefined)
+			? [...new Set(layers.flatMap((layer) => layer[key] ?? []))]
+			: undefined;
+	const allowedHttpHookUrls = merged("allowedHttpHookUrls");
+	const httpHookAllowedEnvVars = merged("httpHookAllowedEnvVars");
+	return {
+		hooks: disabled ? [] : layers.flatMap((layer) => (layer.foreign && foreignDisabled ? [] : layer.hooks)),
+		...(allowedHttpHookUrls ? { allowedHttpHookUrls } : {}),
+		...(httpHookAllowedEnvVars ? { httpHookAllowedEnvVars } : {}),
+		files,
+		layers,
+		...(disabled ? { disabled } : {}),
+		...(errors.length ? { loadErrors: errors } : {}),
+	};
+}
+
+/** Only an unreadable file still enabled in this workspace can inherit its last valid settings. */
+export function recoverClaudeHooks(config: ClaudeHookConfig, previous?: ClaudeHookConfig): ClaudeHookConfig {
+	if (!config.loadErrors?.length || !config.layers || !previous?.layers) return config;
+	const failed = new Set(config.loadErrors.map(({ source }) => source));
+	const layers = config.layers.map((layer) => {
+		if (!layer.path || !failed.has(layer.path)) return layer;
+		return previous.layers?.find(({ path, foreign }) => layer.path === path && layer.foreign === foreign) ?? layer;
+	});
+	return combineHooks(config.files, layers, config.loadErrors);
 }
 
 /** Loads every hook in Claude Code format, from the files of notagent-lite and the enabled Claude Code sources. */
@@ -278,41 +311,40 @@ export async function loadClaudeHooks(options: LoadClaudeHooksOptions): Promise<
 	diagnostics: ClaudeHookDiagnostic[];
 }> {
 	const diagnostics: ClaudeHookDiagnostic[] = [];
+	const unreadable: ClaudeHookDiagnostic[] = [];
 	const files = settingsSources(options);
-	const loaded: { hooks: ClaudeHook[]; foreign: boolean }[] = [];
-	let disabled = false;
-	let foreignDisabled = false;
-	let allowedHttpHookUrls: string[] | undefined;
-	let httpHookAllowedEnvVars: string[] | undefined;
+	const layers: ClaudeHookLayer[] = [];
 	for (const { path, foreign, anchor } of files) {
-		// The native loader and the settings manager read our own files too, and report what they cannot read.
-		const content = foreign ? await readObject(path, diagnostics) : await readObject(path, [], options.cleanSettings);
-		if (!content) continue;
-		if (typeof content.disableAllHooks === "boolean") {
-			if (foreign) foreignDisabled = content.disableAllHooks;
-			else disabled = content.disableAllHooks;
-		}
-		allowedHttpHookUrls = mergedList(allowedHttpHookUrls, content.allowedHttpHookUrls);
-		httpHookAllowedEnvVars = mergedList(httpHookAllowedEnvVars, content.httpHookAllowedEnvVars);
+		const faults: ClaudeHookDiagnostic[] = [];
+		const content = await readObject(path, faults, foreign ? undefined : options.cleanSettings);
+		unreadable.push(...faults);
+		// At the start the native loader and the settings manager report what they cannot read of our own files.
+		if (foreign) diagnostics.push(...faults);
 		// An array is the native format.
-		if (content.hooks === undefined || Array.isArray(content.hooks)) continue;
-		const parsed = parseClaudeHooks(content.hooks, { kind: "settings", source: path, anchor });
-		loaded.push({ hooks: parsed.hooks, foreign });
-		diagnostics.push(...parsed.diagnostics);
+		const parsed =
+			content?.hooks === undefined || Array.isArray(content.hooks)
+				? undefined
+				: parseClaudeHooks(content.hooks, { kind: "settings", source: path, anchor });
+		if (parsed) diagnostics.push(...parsed.diagnostics);
+		layers.push({
+			path,
+			foreign,
+			hooks: parsed?.hooks ?? [],
+			disabled: typeof content?.disableAllHooks === "boolean" ? content.disableAllHooks : undefined,
+			allowedHttpHookUrls: isStrings(content?.allowedHttpHookUrls) ? content.allowedHttpHookUrls : undefined,
+			httpHookAllowedEnvVars: isStrings(content?.httpHookAllowedEnvVars) ? content.httpHookAllowedEnvVars : undefined,
+		});
 	}
 	for (const plugin of options.sources?.plugins ?? []) {
 		const root = plugin.startsWith("~/") ? join(homedir(), plugin.slice(2)) : resolve(options.cwd, plugin);
-		loaded.push({ hooks: await pluginHooks(root, options.agentDir, diagnostics), foreign: true });
+		layers.push({ hooks: await pluginHooks(root, options.agentDir, diagnostics), foreign: true });
 	}
-	const active = disabled ? [] : loaded.filter(({ foreign }) => !(foreign && foreignDisabled));
 	return {
-		config: {
-			hooks: active.flatMap(({ hooks }) => hooks),
-			...(allowedHttpHookUrls ? { allowedHttpHookUrls } : {}),
-			...(httpHookAllowedEnvVars ? { httpHookAllowedEnvVars } : {}),
-			files: files.map(({ path, source }) => ({ path, source })),
-			...(disabled ? { disabled } : {}),
-		},
+		config: combineHooks(
+			files.map(({ path, source }) => ({ path, source })),
+			layers,
+			unreadable,
+		),
 		diagnostics,
 	};
 }

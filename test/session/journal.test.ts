@@ -8,7 +8,19 @@ import { parseSessionEntries, SessionFormatError, SessionJournal, SessionManager
 import type { OpenSessionFile } from "../../src/session/migrate.ts";
 import { readJournalBytes } from "../../src/session/torn-tail.ts";
 import { SessionTree } from "../../src/session/tree.ts";
-import { assistant, call, epoch, header, jsonl, message, result, timestamp, usage, user } from "./fixtures.ts";
+import {
+	assistant,
+	call,
+	epoch,
+	header,
+	jsonl,
+	message,
+	requireFile,
+	result,
+	timestamp,
+	usage,
+	user,
+} from "./fixtures.ts";
 
 vi.mock("node:fs/promises", async (importOriginal) => ({
 	...(await importOriginal<typeof import("node:fs/promises")>()),
@@ -390,7 +402,131 @@ describe("asynchronous journal", () => {
 	});
 });
 
+describe("NUL bytes at the end of a session file", () => {
+	const one = message("one", null, user("first"));
+	const two = message("two", "one", user("next"));
+	const nul = "\0".repeat(4096);
+	it.each([
+		["after a complete line", jsonl(two), ["one", "two"]],
+		["after a line without its end", jsonl(two).trimEnd(), ["one", "two"]],
+		["after a cut line", jsonl(two).slice(0, 40), ["one"]],
+	])("are removed %s", async (...[, last, kept]) => {
+		await writeFile(path, jsonl(header(directory), one) + last + nul);
+		expect((await SessionManager.list(directory, directory)).map(({ path }) => path)).toEqual([path]);
+		const session = await SessionManager.open(path);
+		expect(session.getBranch().map(({ id }) => id)).toEqual(kept);
+		expect(session.getTailRecovery()?.bytesRemoved).toBeGreaterThanOrEqual(nul.length);
+		const backup = session.getTailRecovery()?.backupPath;
+		expect(backup).toBeDefined();
+		expect(await readFile(backup ?? "", "utf8")).toBe(jsonl(header(directory), one) + last + nul);
+		await session.appendMessage(user("continued"));
+		await session.close();
+		const text = await readFile(path, "utf8");
+		expect(text).not.toContain("\0");
+		expect(text.trimEnd().split("\n")).toHaveLength(kept.length + 2);
+	});
+});
+
 describe("validation and migration", () => {
+	it.each(["text answer", "partial parallel result"])(
+		"opens and lists a journal after a later checkpoint hides a historical orphan from a %s",
+		async (kind) => {
+			const first = message("a", null, kind === "text answer" ? call("lost") : call("first", "lost"));
+			const boundary = kind === "text answer" ? message("t", "a", assistant()) : message("t", "a", result("first"));
+			const cut = {
+				type: "compaction",
+				timestamp,
+				id: "c",
+				firstKeptEntryId: "c",
+				parentId: "t",
+				tokensBefore: 20,
+				summary: "first",
+			};
+			const before = jsonl(
+				header(directory),
+				first,
+				boundary,
+				cut,
+				message("r", "c", result("lost")),
+				{ ...cut, id: "d", firstKeptEntryId: "d", parentId: "r" },
+				message("u", "d", user("now")),
+			);
+			await writeFile(path, before);
+			const manager = await SessionManager.open(path);
+			try {
+				expect(manager.buildContextEntries().map(({ id }) => id)).toEqual(["d", "u"]);
+				expect(manager.pendingToolCalls()).toEqual([]);
+				await expect(manager.appendMessage(result("lost"))).rejects.toThrow("no matching call");
+				expect(await readFile(path, "utf8")).toBe(before);
+				expect((await SessionManager.list(directory, directory)).map((item) => item.path)).toEqual([path]);
+				await manager.appendMessage(user("continued"));
+			} finally {
+				await manager.close();
+			}
+		},
+	);
+
+	it.each(["a", "b"])("accepts late results for two interrupted exchanges with %s finishing first", async (first) => {
+		const manager = SessionManager.create(directory, directory);
+		let a: string;
+		let b: string;
+		try {
+			a = await manager.appendMessage(call("a"));
+			await manager.appendMessage(assistant());
+			b = await manager.appendMessage(call("b"));
+			expect(manager.pendingToolCalls({ activeOnly: true }).map(({ assistantEntryId }) => assistantEntryId)).toEqual([
+				b,
+			]);
+			await manager.appendMessage({ ...assistant(), stopReason: "aborted" });
+			expect(manager.pendingToolCalls().map(({ assistantEntryId }) => assistantEntryId)).toEqual(
+				expect.arrayContaining([a, b]),
+			);
+		} finally {
+			await manager.close();
+		}
+		const reopened = await SessionManager.open(requireFile(manager));
+		try {
+			expect(reopened.pendingToolCalls()).toEqual(manager.pendingToolCalls());
+			await reopened.appendMessage(result(first));
+			await reopened.appendMessage(result(first === "a" ? "b" : "a"));
+			expect(reopened.pendingToolCalls()).toEqual([]);
+		} finally {
+			await reopened.close();
+		}
+	});
+
+	it("keeps only the interrupted exchanges retained by the checkpoint and restores them on a branch move", async () => {
+		const manager = SessionManager.inMemory(directory);
+		await manager.appendMessage(call("a"));
+		await manager.appendMessage(assistant());
+		const b = await manager.appendMessage(call("b"));
+		const before = await manager.appendMessage(assistant());
+		expect(manager.pendingToolCalls()).toHaveLength(2);
+		const after = await manager.appendCompaction("retain b", b, 20);
+		expect(manager.pendingToolCalls().map(({ toolCall }) => toolCall.id)).toEqual(["b"]);
+		await expect(manager.appendMessage(result("a"))).rejects.toThrow("no matching call");
+		manager.branch(before);
+		expect(manager.pendingToolCalls()).toHaveLength(2);
+		await manager.appendMessage(result("a"));
+		manager.branch(after);
+		expect(manager.pendingToolCalls().map(({ toolCall }) => toolCall.id)).toEqual(["b"]);
+		await manager.appendMessage(result("b"));
+		expect(manager.pendingToolCalls()).toEqual([]);
+	});
+
+	it("refuses a checkpoint that would keep the older late result while cutting its call", async () => {
+		const manager = SessionManager.inMemory(directory);
+		await manager.appendMessage(call("a"));
+		await manager.appendMessage(assistant());
+		const b = await manager.appendMessage(call("b"));
+		await manager.appendMessage(assistant());
+		await manager.appendMessage(result("b"));
+		const last = await manager.appendMessage(result("a"));
+		await expect(manager.appendCompaction("split a", b, 20)).rejects.toThrow("compaction cuts tool exchange");
+		expect(manager.getLeafId()).toBe(last);
+		await expect(manager.appendCompaction("discard both", null, 20)).resolves.toBeDefined();
+	});
+
 	it.each([
 		["malformed unterminated record", '{"type":invalid', 3, "invalid JSON"],
 		[
@@ -646,6 +782,167 @@ describe("validation and migration", () => {
 		expect(manager.pendingToolCalls()).toEqual([]);
 		await manager.close();
 	});
+
+	it("opens and continues a pi journal whose conversation went on after an interrupted call", async () => {
+		const compaction = { type: "compaction", timestamp, summary: "earlier", tokensBefore: 20 };
+		const before = jsonl(
+			header(directory),
+			message("ask", null, user("first")),
+			message("interrupted", "ask", call("lost")),
+			{ ...compaction, id: "cut", parentId: "interrupted", firstKeptEntryId: "ask" },
+			message("next", "cut", user("go on")),
+			message("second", "next", call("kept")),
+			message("result", "second", result("kept")),
+			{ ...compaction, id: "recut", parentId: "result", firstKeptEntryId: "next" },
+			{ type: "branch_summary", id: "side", parentId: "ask", timestamp, fromId: "interrupted", summary: "left it" },
+			{ type: "branch_summary", id: "back", parentId: "interrupted", timestamp, fromId: "next", summary: "came back" },
+			message("answer", "recut", assistant()),
+		);
+		await writeFile(path, before);
+		const manager = await SessionManager.open(path);
+		expect(manager.pendingToolCalls()).toEqual([]);
+		expect(manager.buildSessionContext().messages.map(({ role }) => role)).toEqual([
+			"compactionSummary",
+			"user",
+			"assistant",
+			"toolResult",
+			"assistant",
+		]);
+		await manager.appendMessage(user("continue"));
+		expect(await readFile(path, "utf8")).toContain(before);
+		await manager.close();
+	});
+
+	it("opens a journal again whose interrupted call got its result after a later answer", async () => {
+		const manager = SessionManager.create(directory, directory);
+		await manager.appendMessage(user("first"));
+		await manager.appendMessage(call("lost"));
+		await manager.appendMessage(assistant());
+		expect(manager.pendingToolCalls()).toHaveLength(1);
+		await manager.appendMessage(result("lost"));
+		await manager.close();
+		const reopened = await SessionManager.open(requireFile(manager));
+		expect(reopened.pendingToolCalls()).toEqual([]);
+		expect(reopened.buildSessionContext().messages.map(({ role }) => role)).toEqual([
+			"user",
+			"assistant",
+			"assistant",
+			"toolResult",
+		]);
+		await reopened.appendMessage(user("continue"));
+		await expect(reopened.appendMessage(result("lost"))).rejects.toThrow("no matching call");
+		await reopened.close();
+	});
+
+	it.each([false, true])(
+		"keeps a call recoverable across a text answer and a retaining checkpoint (reopen: %s)",
+		async (reopenFirst) => {
+			let manager = SessionManager.create(directory, directory);
+			const file = requireFile(manager);
+			const reopen = async () => {
+				const pending = manager.pendingToolCalls();
+				await manager.close();
+				manager = await SessionManager.open(file);
+				expect(manager.pendingToolCalls()).toEqual(pending);
+			};
+			await manager.appendMessage(user("first"));
+			const issued = await manager.appendMessage(call("lost"));
+			await reopen();
+			await expect(manager.appendCompaction("too soon", issued, 10)).rejects.toThrow("pending tool exchange");
+			await manager.appendMessage(assistant());
+			if (reopenFirst) await reopen();
+			expect(manager.pendingToolCalls()).toHaveLength(1);
+			await manager.appendCompaction("kept before result", issued, 10);
+			await reopen();
+			await manager.appendMessage({ ...result("lost"), isError: true });
+			await reopen();
+			await manager.appendCompaction("kept", issued, 10);
+			await reopen();
+			await manager.appendCompaction("pruned", null, 10);
+			await expect(manager.appendMessage(result("lost"))).rejects.toThrow("no matching call");
+			await reopen();
+			await manager.close();
+		},
+	);
+
+	it("discards recoverable calls at a retain-none checkpoint before or after reopening the text answer", async () => {
+		for (const reopenFirst of [false, true]) {
+			let manager = SessionManager.create(directory, directory);
+			const file = requireFile(manager);
+			await manager.appendMessage(user("first"));
+			await manager.appendMessage(call("lost"));
+			await manager.appendMessage(assistant());
+			if (reopenFirst) {
+				await manager.close();
+				manager = await SessionManager.open(file);
+				expect(manager.pendingToolCalls()).toHaveLength(1);
+			}
+			await manager.appendCompaction("pruned", null, 10);
+			expect(manager.pendingToolCalls()).toEqual([]);
+			await expect(manager.appendMessage(result("lost"))).rejects.toThrow("no matching call");
+			await manager.close();
+			const reopened = await SessionManager.open(file);
+			expect(reopened.pendingToolCalls()).toEqual([]);
+			await reopened.close();
+		}
+	});
+
+	it("recovers overlapping call IDs in the same order after reopening an aborted answer and a newer exchange", async () => {
+		const live = SessionManager.create(directory, directory);
+		await live.appendMessage(user("first"));
+		const older = await live.appendMessage(call("reused", "other"));
+		await live.appendMessage({ ...assistant(), stopReason: "aborted" });
+		const newer = await live.appendMessage(call("reused"));
+		expect(live.pendingToolCalls().map(({ assistantEntryId, toolCall }) => [assistantEntryId, toolCall.id])).toEqual([
+			[newer, "reused"],
+			[older, "reused"],
+			[older, "other"],
+		]);
+		await live.close();
+		const reopened = await SessionManager.open(requireFile(live));
+		expect(reopened.pendingToolCalls()).toEqual(live.pendingToolCalls());
+		const pending = reopened.pendingToolCalls();
+		for (const { toolCall } of pending) await reopened.appendMessage({ ...result(toolCall.id), isError: true });
+		expect(reopened.pendingToolCalls()).toEqual([]);
+		await reopened.close();
+	});
+
+	it.each([false, true])(
+		"accepts a legacy interruption result only when its call survives the checkpoint (kept: %s)",
+		async (keep) => {
+			const cut = {
+				type: "compaction",
+				id: "cut",
+				parentId: "done",
+				firstKeptEntryId: keep ? "old" : "cut",
+				timestamp,
+				summary: "checkpoint",
+				tokensBefore: 10,
+			};
+			await writeFile(
+				path,
+				jsonl(
+					header(directory),
+					message("root", null, user("first")),
+					message("old", "root", call("lost")),
+					message("new", "old", call("current")),
+					message("done", "new", result("current")),
+					cut,
+				),
+			);
+			const manager = await SessionManager.open(path);
+			expect(manager.pendingToolCalls()).toEqual([]);
+			const late = manager.appendMessage({ ...result("lost"), isError: true });
+			if (keep) await expect(late).resolves.toBeDefined();
+			else await expect(late).rejects.toThrow("no matching call");
+			const context = manager.buildSessionContext();
+			await manager.close();
+			const reopened = await SessionManager.open(path);
+			expect(reopened.pendingToolCalls()).toEqual([]);
+			expect(reopened.buildSessionContext()).toEqual(context);
+			await reopened.close();
+		},
+	);
 
 	it("projects identical timestamps across process timezones", async () => {
 		const naive = "2026-01-01T00:00:00";

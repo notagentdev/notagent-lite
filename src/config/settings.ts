@@ -10,7 +10,7 @@ import { type ExperimentalFeature, isExperimentalFeature, resolveExperimental } 
 import { formatJson, isRecord, linkedFile, parseJsonObject, readOptionalFile, withFileLock } from "./files.ts";
 import { blankComments, updateJsonText } from "./json-text.ts";
 import { expandHome, getAgentDir, getAgentPaths, getProjectPaths } from "./paths.ts";
-import { validateSettings } from "./settings-validation.ts";
+import { removeInvalidSettings, validateSettings } from "./settings-validation.ts";
 import type {
 	CacheWarmingMode,
 	ClaudeHookSettings,
@@ -109,27 +109,18 @@ function parseSettings(content: string | undefined): StoredSettings {
 	}
 	if (isRecord(data.skills)) {
 		const dirs = data.skills.customDirectories;
-		const enable = data.skills.enableSkillCommands;
-		if (
-			(dirs !== undefined && (!Array.isArray(dirs) || dirs.some((value) => typeof value !== "string"))) ||
-			(enable !== undefined && typeof enable !== "boolean")
-		)
-			throw new Error("Invalid legacy skills setting");
-		data.enableSkillCommands ??= enable;
-		if (Array.isArray(dirs) && dirs.length) data.skills = dirs;
-		else delete data.skills;
+		data.enableSkillCommands ??= data.skills.enableSkillCommands;
+		if (dirs === undefined || (Array.isArray(dirs) && !dirs.length)) delete data.skills;
+		else data.skills = dirs;
 	}
-	if (isRecord(data.retry) && Object.hasOwn(data.retry, "maxDelayMs")) {
+	if (isRecord(data.retry) && typeof data.retry.maxDelayMs === "number") {
 		const provider = data.retry.provider;
 		const maxDelayMs = data.retry.maxDelayMs;
-		if (typeof maxDelayMs !== "number" || !Number.isFinite(maxDelayMs))
-			throw new Error("Invalid legacy retry.maxDelayMs setting");
 		if (provider === undefined || (isRecord(provider) && provider.maxRetryDelayMs === undefined)) {
 			data.retry.provider = { ...provider, maxRetryDelayMs: maxDelayMs };
 		}
 		delete data.retry.maxDelayMs;
 	}
-	validateSettings(data);
 	return data;
 }
 
@@ -147,9 +138,9 @@ function fileBackend(path: string): Backend {
 		async write(update) {
 			await mkdir(dirname(path), { recursive: true, mode: 0o700 });
 			const file = await linkedFile(path);
-			await withFileLock(file, async () => {
+			await withFileLock(file, async (beforeRename) => {
 				const next = update(await readOptionalFile(file));
-				await writeFileAtomic(file, next, { mode: 0o600 });
+				await writeFileAtomic(file, next, { mode: 0o600, beforeRename });
 			});
 		},
 	};
@@ -311,6 +302,13 @@ export class SettingsManager implements SettingsManagerContract {
 	private parseLayer(scope: SettingsScope, content: string | undefined): StoredSettings {
 		const snapshot = parseSettings(content);
 		const path = this.backends[scope].path;
+		const location = `${scope} settings${path ? ` (${path})` : ""}`;
+		for (const name of removeInvalidSettings(snapshot)) {
+			const setting = name.replace(/[.[].*$/, "");
+			const detail = `unexpected value or type${name === setting ? "" : ` at ${name}`}`;
+			const error = new Error(`Ignoring part of ${location}: Invalid ${setting} setting: ${detail}`);
+			this.errors.push({ scope, path, error });
+		}
 		for (const name of Object.keys(snapshot.experimental ?? {})) {
 			if (isExperimentalFeature(name)) continue;
 			const error = new Error(`Ignoring unknown experimental.${name} in ${scope} settings${path ? ` (${path})` : ""}`);

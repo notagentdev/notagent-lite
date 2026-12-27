@@ -76,7 +76,7 @@ async function readTail(file: FileHandle, size: number, length: number): Promise
 export async function appendPromptHistory(path: string, entry: PromptHistoryEntry, maxBytes: number): Promise<void> {
 	const line = Buffer.from(`${JSON.stringify(entry)}\n`);
 	await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-	await withFileLock(path, async () => {
+	await withFileLock(path, async (beforeRename) => {
 		const file = await open(path, "a+", 0o600);
 		let replacement: Buffer | undefined;
 		try {
@@ -95,12 +95,13 @@ export async function appendPromptHistory(path: string, entry: PromptHistoryEntr
 					replacement = Buffer.concat([retained, Buffer.from(retained.length ? separator : ""), line]);
 				}
 			} else {
+				await beforeRename();
 				await file.appendFile(separator ? Buffer.concat([Buffer.from(separator), line]) : line);
 			}
 		} finally {
 			await file.close();
 		}
-		if (replacement) await writeFileAtomic(path, replacement, { preserveMode: true });
+		if (replacement) await writeFileAtomic(path, replacement, { preserveMode: true, beforeRename });
 	});
 }
 
