@@ -1,7 +1,7 @@
 import { Markdown } from "@notagent-lite/tui";
 import { describe, expect, it } from "vitest";
 import { ChatMarkdown } from "../../src/ui/markdown/chat-markdown.ts";
-import { formatJsonAnswer, normalizeHeadings } from "../../src/ui/markdown/transform.ts";
+import { formatJsonAnswer } from "../../src/ui/markdown/transform.ts";
 import { getMarkdownTheme } from "../../src/ui/theme/component-themes.ts";
 import { darkTheme, expectWithinWidth, frame, WIDTHS } from "./helpers.ts";
 
@@ -9,7 +9,7 @@ const theme = darkTheme();
 
 function whole(text: string, width: number): readonly string[] {
 	return new Markdown(text, 0, 0, getMarkdownTheme(theme), undefined, {
-		transform: normalizeHeadings,
+		headingMarks: false,
 		tableFallback: "records",
 	}).render(width);
 }
@@ -31,17 +31,25 @@ describe("tables", () => {
 });
 
 describe("headings", () => {
+	it.each([
+		["a list", "- ```sh\n  ### build\n  ```\n\n### After"],
+		["a numbered list", "1. Step\n\n   ```sh\n   ### build\n   ```\n\n### After"],
+		["a quote", "> ```sh\n> ### build\n> ```\n\n### After"],
+		["a quote in a list", "- > ~~~\n  > ### build\n  > ~~~\n\n### After"],
+		["no container", "```code``` inline\n\n```sh\n### build\n```\n\n### After"],
+	])("keeps comments in the code of %s and draws the heading after it", (...[, source]) => {
+		const rows = frame(new ChatMarkdown({ paddingX: 0 }).render(theme, source, false, 60));
+		expect(rows.filter((row) => row.includes("### build"))).toHaveLength(1);
+		expect(rows.at(-1)).toBe("After");
+	});
+
 	it("draws no # prefix at any level", () => {
 		const view = new ChatMarkdown({ paddingX: 0 });
-		expect(frame(view.render(theme, "# One\n\n## Two\n\n### Three\n\n###### Six", false, 40))).toEqual([
-			"One",
-			"",
-			"Two",
-			"",
-			"Three",
-			"",
-			"Six",
-		]);
+		expect(
+			frame(
+				view.render(theme, "# One\n\n## Two\n\n### Three\n\n###### Six\n\n> ### Quoted\n\n- ### Listed", false, 40),
+			),
+		).toEqual(["One", "", "Two", "", "Three", "", "Six", "", "│ Quoted", "", "- Listed"]);
 	});
 
 	it("colours level 1 bold and underlined, deeper levels bold, in mdHeading", () => {
@@ -52,12 +60,6 @@ describe("headings", () => {
 		const [h3] = new ChatMarkdown({ paddingX: 0 }).render(theme, "### Three", false, 20);
 		expect(h3).toContain("\x1b[1m");
 		expect(h3).not.toContain("\x1b[4m");
-	});
-
-	it("leaves heading-like lines inside fenced code untouched", () => {
-		expect(normalizeHeadings("```\n### code\n```\n### real")).toBe("```\n### code\n```\n## real");
-		expect(normalizeHeadings("> ### quoted")).toBe("> ## quoted");
-		expect(normalizeHeadings("####### seven")).toBe("####### seven");
 	});
 });
 

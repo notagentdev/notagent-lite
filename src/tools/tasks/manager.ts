@@ -20,6 +20,8 @@ export interface ShellTask {
 	exitCode?: number;
 	stopReason?: string;
 	cleanupError?: string;
+	/** Processes that the command left running were stopped when it ended. */
+	descendantsStopped?: boolean;
 }
 export interface ShellTaskOutput {
 	preview: string;
@@ -71,7 +73,7 @@ function snapshotOutput(output: OutputAccumulator): ShellTaskOutput {
 		truncated: truncation.truncated || tail.truncated,
 		totalBytes: output.totalOutputBytes,
 		...(fullOutputFile?.kind === "saved" ? { path: fullOutputFile.path } : {}),
-		...(fullOutputFile?.kind === "failed" ? { error: fullOutputFile.error } : {}),
+		...(fullOutputFile?.error ? { error: fullOutputFile.error } : {}),
 	};
 }
 
@@ -135,20 +137,13 @@ export class ShellTaskManager {
 		return changed;
 	}
 
-	list(all: boolean, limit: number): ShellTask[] {
-		const tasks: ShellTask[] = [];
-		for (const work of this.active.values()) {
-			if (!work.detached) continue;
-			tasks.push({ ...work.task, pid: work.child?.pid });
-			if (tasks.length >= limit) return tasks;
-		}
-		if (all) {
-			for (const { task } of this.finished.values()) {
-				tasks.push({ ...task });
-				if (tasks.length >= limit) break;
-			}
-		}
-		return tasks;
+	/** Running tasks and, with `all`, the finished ones after them, the newest first. */
+	list(all: boolean): ShellTask[] {
+		const running = [...this.active.values()]
+			.filter(({ detached }) => detached)
+			.map(({ task, child }) => ({ ...task, pid: child?.pid }));
+		const finished = all ? [...this.finished.values()].map(({ task }) => ({ ...task })).reverse() : [];
+		return [...running, ...finished];
 	}
 
 	get(id: string): ShellTaskSnapshot | undefined {
@@ -251,6 +246,7 @@ export class ShellTaskManager {
 			task.cleanupError =
 				outcome.terminationError?.message ??
 				(outcome.descendantsMayBeRunning ? "Descendant processes may still be running." : undefined);
+			if (outcome.descendantsStopped) task.descendantsStopped = true;
 		}
 		this.active.delete(task.id);
 		if (work.detached) {

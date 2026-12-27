@@ -8,7 +8,7 @@ import type { RenderContext } from "../context.ts";
 import type { EntryState } from "../entry-state.ts";
 import type { ToolItem } from "../items.ts";
 import { fileChangeRows } from "./file-changes.ts";
-import { expandHint, resultText, stringArg, wrapRows } from "./parts.ts";
+import { expandHint, resultText, stringArg, trimOutput, wrapRows } from "./parts.ts";
 import { toolBlock } from "./tool-shell.ts";
 
 const SCRIPT_HEADER = /^Script (completed|failed)\nWall time [\d.]+ seconds\nOutput:\n(?:\n|$)/;
@@ -88,7 +88,7 @@ function resultRows(item: ToolItem, ctx: RenderContext, width: number): string[]
 		);
 	}
 	if (!item.partial) {
-		const output = resultText(item.result).replace(SCRIPT_HEADER, "").trim();
+		const output = trimOutput(resultText(item.result).replace(SCRIPT_HEADER, ""));
 		if (output) {
 			const color = item.status === "error" ? "error" : "toolOutput";
 			appendRows(

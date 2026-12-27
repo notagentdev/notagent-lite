@@ -1,33 +1,3 @@
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
-const DEEP_HEADING = /^( {0,3}(?:>[ \t]?)*)#{3,6}(?=[ \t]|$)/;
-
-/**
- * Rewrites ATX headings of level 3 to 6 as level 2 outside fenced code. Every level from 2 on renders the same
- * (`mdHeading`, bold) except that the renderer prefixes `### ` from level 3, which the chat specification
- * does not show; level 2 has no prefix.
- */
-export function normalizeHeadings(markdown: string): string {
-	if (!markdown.includes("###")) return markdown;
-	let fence: string | undefined;
-	return markdown
-		.split("\n")
-		.map((line) => {
-			const marker = FENCE.exec(line)?.[1];
-			if (fence !== undefined) {
-				if (marker !== undefined && marker[0] === fence[0] && marker.length >= fence.length && line.trim() === marker) {
-					fence = undefined;
-				}
-				return line;
-			}
-			if (marker !== undefined) {
-				fence = marker;
-				return line;
-			}
-			return line.replace(DEEP_HEADING, "$1##");
-		})
-		.join("\n");
-}
-
 /**
  * An assistant answer that is exactly one JSON object or array becomes a fenced `json` block, pretty-printed with
  * two-space indentation. The text is re-indented token by token, never re-serialised, so numbers, duplicate keys

@@ -29,7 +29,7 @@ export async function findFiles(cwd: string, query: string, signal: AbortSignal)
 	const glob = query
 		.split(/[\\/]/)
 		.map((segment) => {
-			const letters = [...segment].map((char) => (/[?*[\]{}()!+@]/.test(char) ? `[${char}]` : char));
+			const letters = [...segment].map((char) => (/[?*[\]{}()+@]/.test(char) ? `[${char}]` : char));
 			return letters.length ? `*${letters.join("*")}*` : "*";
 		})
 		.join("/");
@@ -38,6 +38,21 @@ export async function findFiles(cwd: string, query: string, signal: AbortSignal)
 	return paths && typeof paths === "object" && !Array.isArray(paths) && "paths" in paths && Array.isArray(paths.paths)
 		? paths.paths.filter((path): path is string => typeof path === "string" && !/["\r\n]/.test(path))
 		: [];
+}
+
+async function isFile(name: string, cwd: string): Promise<boolean> {
+	return (await stat(resolve(cwd, expandHome(name))).catch(() => undefined))?.isFile() === true;
+}
+
+/** Marks that can stand directly behind a file name in a sentence. */
+const TRAILING_MARK = /[)\]}>.,;:!?'`*]$/;
+
+/** The file that an unquoted reference names, without the marks of the sentence around it. */
+async function referencedFile(reference: string, cwd: string): Promise<string | undefined> {
+	for (let name = reference; name; name = name.slice(0, -1)) {
+		if (await isFile(name, cwd)) return name;
+		if (!TRAILING_MARK.test(name)) return undefined;
+	}
 }
 
 export async function resolveAttachments(
@@ -50,13 +65,19 @@ export async function resolveAttachments(
 	const files: string[] = [];
 	const seen = new Set<string>();
 	let total = 0;
-	for (const match of text.matchAll(/(?:^|\s)@(?:"([^"\r\n]+)"|([^\s"<>]+))(?=\s|$)/g)) {
-		const name = match[1] ?? match[2];
+	for (const match of text.matchAll(/(?<![^\s([{"'`*])@(?:"([^"\r\n]+)"|([^\s"<>]+))/g)) {
+		const [reference, quoted, plain = ""] = match;
+		let name: string | undefined;
+		if (quoted === undefined) name = await referencedFile(plain, cwd);
+		else {
+			const around = [text[match.index - 1], text[match.index + reference.length]];
+			// Between other characters it can also be code, such as a string in C#.
+			if (around.every((char = " ") => /\s/.test(char)) || (await isFile(quoted, cwd))) name = quoted;
+		}
+		// "@name" can also be plain text, such as a decorator or an npm scope.
 		if (!name) continue;
 		const path = resolve(cwd, expandHome(name));
 		if (seen.has(path)) continue;
-		// Without quotes, "@name" can also be plain text, such as a decorator or an npm scope.
-		if (match[1] === undefined && !(await stat(path).catch(() => undefined))?.isFile()) continue;
 		if (seen.size === MAX_REFERENCES)
 			throw new Error(`At most ${MAX_REFERENCES} file references are allowed per message`);
 		seen.add(path);

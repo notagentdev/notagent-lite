@@ -107,6 +107,7 @@ export async function userShell(
 	let timedOut = false;
 	let outputIncomplete = false;
 	let descendantsMayBeRunning = false;
+	let descendantsStopped = false;
 	let cleanupError: string | undefined;
 	try {
 		if (!signal.aborted) {
@@ -115,6 +116,7 @@ export async function userShell(
 			outputIncomplete = execution.outputIncomplete === true;
 			cleanupError = execution.terminationError;
 			descendantsMayBeRunning = execution.descendantsMayBeRunning === true;
+			descendantsStopped = execution.descendantsStopped === true;
 		}
 	} catch (error) {
 		// Local operations report cancellation as a rejection. The owned process retains pipe
@@ -142,6 +144,7 @@ export async function userShell(
 			...(timedOut ? ["[Command timed out.]"] : []),
 			...(outputIncomplete ? ["[Output was cut off before all pipes closed.]"] : []),
 			...(descendantsMayBeRunning ? ["[Descendant processes may still be running.]"] : []),
+			...(descendantsStopped ? ["[Processes that the command left running were stopped.]"] : []),
 			...(cleanupError ? [`[Process cleanup failed: ${cleanupError}]`] : []),
 		]
 			.filter(Boolean)
@@ -150,6 +153,6 @@ export async function userShell(
 		cancelled: signal.aborted || interrupted,
 		truncated: truncation.truncated || outputIncomplete,
 		fullOutputPath: fullOutputFile?.kind === "saved" ? fullOutputFile.path : undefined,
-		fullOutputError: fullOutputFile?.kind === "failed" ? fullOutputFile.error : undefined,
+		fullOutputError: fullOutputFile?.error,
 	};
 }

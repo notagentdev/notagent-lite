@@ -231,6 +231,8 @@ export class SessionOperations {
 				.entries.filter(({ sourceEntry }) => existing.has(sourceEntry.id))
 				.flatMap(({ messages }) => messages)
 				.filter(isContextMessage);
+			// Labels and model changes need no summary, just like an empty branch.
+			if (!projected.length) return undefined;
 			return await generateBranchSummary(
 				entries,
 				{

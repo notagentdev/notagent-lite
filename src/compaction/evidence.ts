@@ -98,7 +98,7 @@ function serializeMessage(message: AgentMessage, linkTools: boolean): string {
 					? `\n\nCommand exited with code ${message.exitCode}`
 					: "";
 			const truncation = message.fullOutputPath
-				? `Output truncated. Full output: ${message.fullOutputPath}`
+				? `Output truncated. Full output: ${message.fullOutputPath}${message.fullOutputError ? ` (${message.fullOutputError})` : ""}`
 				: message.fullOutputError
 					? `Output truncated. Could not save the full output: ${message.fullOutputError}`
 					: "Output truncated";
@@ -124,11 +124,9 @@ export function serializeEvidence(message: AgentMessage): string {
 	return serializeMessage(message, true);
 }
 
-export function serializeHistory(messages: readonly AgentMessage[]): string {
-	return messages
-		.map((message) => serializeMessage(message, false))
-		.filter(Boolean)
-		.join("\n\n");
+/** The text of each message that has one. */
+export function serializeHistory(messages: readonly AgentMessage[]): string[] {
+	return messages.map((message) => serializeMessage(message, false)).filter(Boolean);
 }
 
 /** Boundaries crossed by a tool call and its result, even when other messages intervene. */

@@ -1,7 +1,8 @@
-import { chmod, mkdir, readdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, readdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
+import { createEditTool } from "../../src/tools/edit.ts";
 import { createWriteTool, createWriteToolDefinition } from "../../src/tools/write.ts";
 import { posixOnly } from "../platform.ts";
 import { filesystem } from "./fs/fixtures.ts";
@@ -15,6 +16,29 @@ describe("write", () => {
 		await createWriteTool(dir).execute("1", { path: "report\u00a0a", content: "new" });
 		expect(await readFile(join(dir, "report a"), "utf8")).toBe("original");
 		expect(await readFile(join(dir, "report\u00a0a"), "utf8")).toBe("new");
+	});
+
+	it("refuses to replace a read-only file, like edit", async () => {
+		const dir = root();
+		const file = join(dir, "locked");
+		await writeFile(file, "original");
+		await chmod(file, 0o444);
+		await expect(createWriteTool(dir).execute("1", { path: "locked", content: "new" })).rejects.toThrow(
+			/locked.*(EACCES|EPERM)/s,
+		);
+		expect(await readFile(file, "utf8")).toBe("original");
+		await chmod(file, 0o644);
+	});
+
+	it("keeps the other names of a file with hard links, like edit", async () => {
+		const dir = root();
+		await writeFile(join(dir, "one"), "a long original");
+		await link(join(dir, "one"), join(dir, "two"));
+		await createWriteTool(dir).execute("1", { path: "one", content: "short" });
+		expect(await readFile(join(dir, "two"), "utf8")).toBe("short");
+		await createEditTool(dir).execute("2", { path: "two", edits: [{ oldText: "short", newText: "changed" }] });
+		expect(await readFile(join(dir, "one"), "utf8")).toBe("changed");
+		expect((await readdir(dir)).sort()).toEqual(["one", "two"]);
 	});
 
 	it("keeps a leading @ in the name of a new file", async () => {

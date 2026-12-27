@@ -37,7 +37,9 @@ and the project files on together.
 `"disableAllHooks": true` in a file of notagent-lite turns off every hook, in native format and of skills too. In a file
 of Claude Code it turns off only the hooks from Claude Code files and plugins. `allowedHttpHookUrls` and
 `httpHookAllowedEnvVars` work as in Claude Code. `/hooks` lists the active hooks. A changed file takes effect in the
-running session, after the `ConfigChange` hooks agreed.
+running session, after the `ConfigChange` hooks agreed. This holds for hooks in Claude Code format and for
+`disableAllHooks`. If a file cannot be read, for example because its JSON is broken, the session reports it and keeps the
+hooks it has until the file is repaired.
 
 ## Events
 
@@ -64,8 +66,8 @@ These events load without a warning but never occur, because notagent-lite does 
 ## Handlers
 
 All five types work: `command` (shell form, and exec form with `args`), `http`, `mcp_tool`, `prompt` and `agent`. `async`
-and `asyncRewake` run a command in the background. In a print or JSON run, which ends after the turn, an `asyncRewake`
-hook runs like an ordinary one. `rewakeMessage` stands before the output of the hook that wakes the model, and
+and `asyncRewake` run a command in the background; `timeout` applies to `asyncRewake` but not to `async`. In a print or
+JSON run, which ends after the turn, an `asyncRewake` hook runs like an ordinary one. `rewakeMessage` stands before the output of the hook that wakes the model, and
 `rewakeSummary` tells the user about it. `prompt` and `agent` hooks send requests to the session's model unless they name
 another one, so they cost tokens. An `agent` hook can read and search files but not change them.
 
@@ -86,7 +88,7 @@ programs. Other tools keep their own name and fields.
   occurs when a hook answers `ask`. Without a user interface such a call is refused.
 - `updatedPermissions` has no effect, since there are no permission rules.
 - `permissionDecision: "defer"` refuses the call with a reason in a print or JSON run, because a run cannot be resumed
-  at a tool call. In an interactive session it has no effect, as in Claude Code.
+  at a tool call. In an interactive session it has no effect, as in Claude Code. An `ask` of another hook then applies.
 - `holdsTools` has no effect: the turn always waits for its `UserPromptSubmit` hooks.
 - In a print, JSON or RPC run, messages of hooks go to stderr. The JSON and RPC event streams do not change.
 

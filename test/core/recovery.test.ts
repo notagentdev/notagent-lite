@@ -134,6 +134,36 @@ it("compacts once and retries overflow without replaying the failed response", a
 	expect(runtime.messages.some((message) => message.role === "assistant" && text(message) === "final")).toBe(true);
 });
 
+it("compacts again when a later prompt of the same run overflows, but not twice for one request", async () => {
+	const overflow = () =>
+		fauxAssistantMessage("rejected", { stopReason: "error", errorMessage: "context length exceeded" });
+	const events: RuntimeEvent[] = [];
+	const { runtime, faux } = await fixture(history, { settings: { compaction }, payload: true });
+	await runtime.prompt("first");
+	await runtime.prompt("second");
+	runtime.subscribe((event) => events.push(event));
+	const compactions = () => events.filter(({ type }) => type === "compaction_start").length;
+	faux.appendResponses([
+		overflow(),
+		fauxAssistantMessage("checkpoint one"),
+		async () => {
+			await runtime.followUp("queued");
+			return fauxAssistantMessage(old);
+		},
+		overflow(),
+		fauxAssistantMessage("checkpoint two"),
+		fauxAssistantMessage("final"),
+	]);
+	await runtime.prompt("third");
+	expect(compactions()).toBe(2);
+	expect(runtime.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
+
+	faux.appendResponses([overflow(), fauxAssistantMessage("checkpoint three"), overflow()]);
+	await runtime.prompt(old);
+	expect(compactions()).toBe(3);
+	expect(runtime.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "error" });
+});
+
 it("CORE-23 records consumption for each summary attempt including transient failures", async () => {
 	const { runtime } = await fixture([...history, transient(), fauxAssistantMessage("checkpoint")], {
 		settings: { compaction, retry },
@@ -357,4 +387,60 @@ it("A transient error after a recovered retry gets its own retry budget, and the
 	await runtime.prompt("work");
 	expect(faux.state.callCount).toBe(4);
 	expect(timeline).toEqual(["retry:1", "end:1:true", "tool", "retry:1", "end:1:true"]);
+});
+
+it("waits longer after every failed automatic compaction instead of paying for one per request", async () => {
+	const answers = 26;
+	let requests = 0;
+	const { runtime, faux } = await fixture([], {
+		models: [{ id: "small", contextWindow: 2400 }],
+		folding: false,
+		settings: { compaction, retry: { enabled: false } },
+	});
+	const step = (context: { messages: readonly unknown[] }) => {
+		if (JSON.stringify(context.messages).includes("<conversation>"))
+			return fauxAssistantMessage("", { stopReason: "error", errorMessage: "summary rejected" });
+		requests++;
+		return requests < answers
+			? fauxAssistantMessage([fauxToolCall("ls", { limit: requests })])
+			: fauxAssistantMessage("finished");
+	};
+	faux.setResponses(Array.from({ length: 80 }, () => step));
+	const failures: RuntimeEvent[] = [];
+	runtime.subscribe((event) => {
+		if (event.type === "compaction_end" && event.errorMessage) failures.push(event);
+	});
+	await runtime.prompt("long request ".repeat(900));
+	expect(requests).toBe(answers);
+	expect(failures.length).toBeGreaterThan(1);
+	expect(failures.length).toBeLessThanOrEqual(3);
+});
+
+it("gives a tool call without an id one id for the message, its events and its result", async () => {
+	const { runtime, session, payloads } = await fixture(
+		[
+			fauxAssistantMessage([
+				fauxToolCall("ls", { path: "." }, { id: "" }),
+				fauxToolCall("ls", { path: "." }, { id: "" }),
+			]),
+			fauxAssistantMessage("done"),
+		],
+		{ payload: true },
+	);
+	const started: string[] = [];
+	runtime.subscribe((event) => {
+		if (event.type === "tool_execution_start") started.push(event.toolCallId);
+	});
+	await runtime.prompt("work");
+	const messages = session.getBranch().flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
+	const calls = messages.flatMap((message) =>
+		message.role === "assistant" ? message.content.flatMap((part) => (part.type === "toolCall" ? [part.id] : [])) : [],
+	);
+	expect(calls).toHaveLength(2);
+	expect(new Set(calls).size).toBe(2);
+	expect(calls.every((id) => /^[\w-]{1,40}$/.test(id))).toBe(true);
+	expect(started).toEqual(calls);
+	expect(messages.flatMap((message) => (message.role === "toolResult" ? [message.toolCallId] : []))).toEqual(calls);
+	expect(payloads).toHaveLength(2);
+	expect(runtime.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
 });

@@ -12,7 +12,16 @@ import type { Generation } from "./generation.ts";
 import { awaitPolicy } from "./policy.ts";
 import { ReadHistory } from "./read-history.ts";
 import { convertToLlm, isContextMessage, projectRequestSystem, streamRequest } from "./request.ts";
+import { errorText } from "./retry.ts";
 import { toolHooks } from "./tool-execution.ts";
+
+/** The session file did not take the prompt, so the sender has to keep it. */
+export class PromptNotSavedError extends Error {
+	constructor(cause: unknown) {
+		super(`Could not save the prompt: ${errorText(cause)}`, { cause });
+		this.name = "PromptNotSavedError";
+	}
+}
 
 export class SessionRunHost implements RunHost {
 	private readonly generation: Generation;
@@ -95,16 +104,22 @@ export class SessionRunHost implements RunHost {
 		signal.throwIfAborted();
 		if (admission === "queue" && !(await this.admitAtStart(signal))) return false;
 		const startup = this.initial;
-		if (startup.length) {
-			const patch = await this.prepareTurn(signal);
-			if (patch) this.turnMessages.push(patch);
-		}
-		this.initial = [];
-		for (const message of startup) {
-			const committed = await this.commitMessage(message, signal);
-			if (generation.nextTurn[0] === message) generation.nextTurn.shift();
-			this.turnMessages.push(committed);
-			generation.publishMessage({ type: "message_end", message: committed });
+		let unsaved = startup.some(({ role }) => role === "user");
+		try {
+			if (startup.length) {
+				const patch = await this.prepareTurn(signal);
+				if (patch) this.turnMessages.push(patch);
+			}
+			this.initial = [];
+			for (const message of startup) {
+				const committed = await this.commitMessage(message, signal);
+				if (message.role === "user") unsaved = false;
+				if (generation.nextTurn[0] === message) generation.nextTurn.shift();
+				this.turnMessages.push(committed);
+				generation.publishMessage({ type: "message_end", message: committed });
+			}
+		} catch (error) {
+			throw unsaved && !signal.aborted ? new PromptNotSavedError(error) : error;
 		}
 		if (admission === "continue") await this.admitAtStart(signal);
 		await this.flushDeferred(signal);
@@ -202,7 +217,7 @@ export class SessionRunHost implements RunHost {
 				const exceedsBudget = (context: Context) =>
 					settings.enabled && model.contextWindow > 0 && shouldCompact(measure(context), model.contextWindow, settings);
 				const leaf = generation.session.getLeafId();
-				if (exceedsBudget(sending) && this.compactionLeaf !== leaf) {
+				if (exceedsBudget(sending) && this.compactionLeaf !== leaf && !generation.compactionBackoff.skip()) {
 					let compacted: Awaited<ReturnType<typeof runCompaction>>;
 					try {
 						compacted = await this.ownMaintenance(runCompaction(generation, model, "threshold", signal));

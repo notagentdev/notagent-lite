@@ -31,6 +31,17 @@ function stripAnsi(line: string): string {
 }
 
 describe("Markdown component", () => {
+	it("draws deep headings without marks when asked and leaves code alone", () => {
+		const source = "### Title\n\n> #### Quoted\n\n- ```sh\n  ### build\n  ```";
+		const draw = (headingMarks?: boolean) =>
+			new Markdown(source, 0, 0, defaultMarkdownTheme, undefined, { headingMarks })
+				.render(40)
+				.map((line) => stripAnsi(line).trim())
+				.filter((line) => /Title|Quoted|build/.test(line));
+		assert.deepStrictEqual(draw(), ["### Title", "│ #### Quoted", "### build"]);
+		assert.deepStrictEqual(draw(false), ["Title", "│ Quoted", "### build"]);
+	});
+
 	it("keeps every wrapped code row aligned with the code block indent", () => {
 		const markdown = new Markdown("```ts\nabcdefghijklmnop\n```", 1, 0, defaultMarkdownTheme);
 		const rows = markdown.render(12);
@@ -2285,4 +2296,27 @@ it("fits padded Markdown and wide graphemes into a one-column viewport", () => {
 	const rows = markdown.render(1);
 	assert.ok(rows.every((line) => visibleWidth(line) === 1));
 	assert.deepEqual(rows.map((line) => line.trim()), ["", "x", "�", "y", ""]);
+});
+
+describe("many open emphasis marks", () => {
+	const plain = (source: string) =>
+		new Markdown(source, 0, 0, defaultMarkdownTheme)
+			.render(100_000)
+			.map((line) => stripAnsi(line).trimEnd())
+			.join("\n");
+
+	for (const unit of ["char **argv, int *p ", "*a ", "_a ", "(*a "]) {
+		it(`renders 56,000 characters of "${unit.trim()}" in well under a second`, () => {
+			const source = unit.repeat(Math.round(56_000 / unit.length)).trimEnd();
+			const start = performance.now();
+			const text = plain(source);
+			assert.ok(performance.now() - start < 1000, `took ${performance.now() - start} ms`);
+			assert.strictEqual(text, source);
+		});
+	}
+
+	it("still closes marks behind many open ones and next to CJK text", () => {
+		assert.strictEqual(plain(`${"*a ".repeat(50)}**bold** end`), `${"*a ".repeat(50)}bold end`);
+		assert.strictEqual(plain("**太字。**文字 *강조*는"), "太字。文字 강조는");
+	});
 });

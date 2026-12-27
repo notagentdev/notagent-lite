@@ -117,6 +117,18 @@ export class SessionManager implements SessionManagerContract {
 		return result;
 	}
 
+	/**
+	 * A failed append rejects the writes that already waited behind it, because they build on it. A write that is
+	 * requested later tries the file again.
+	 */
+	private enqueueWrite<T>(work: () => Promise<T>): Promise<T> {
+		const { failure } = this.journal;
+		return this.enqueue(async () => {
+			if (failure && this.journal.failure === failure) await this.journal.recover();
+			return work();
+		});
+	}
+
 	private requireIdle(): void {
 		if (this.closing) throw new Error("Session manager is closed");
 		if (this.pending > 0) throw new Error("Session operation requires all queued writes to settle");
@@ -374,7 +386,7 @@ export class SessionManager implements SessionManagerContract {
 	/** Steady-state appends resolve once the bytes have been handed to the operating system, without fsync. */
 	private async append(input: EntryInput): Promise<string> {
 		const captured = snapshot(input);
-		return this.enqueue(async () => (await this.commit(this.entry(captured))).id);
+		return this.enqueueWrite(async () => (await this.commit(this.entry(captured))).id);
 	}
 
 	/** Steady-state appends resolve once their bytes have been handed to the operating system, without fsync. */
@@ -392,7 +404,7 @@ export class SessionManager implements SessionManagerContract {
 
 	async appendUsage(kind: string, provider: string, model: string, usage: Usage, note?: string): Promise<UsageEntry> {
 		const captured = snapshot({ type: "usage" as const, kind, provider, model, usage, note });
-		return this.enqueue(async () => {
+		return this.enqueueWrite(async () => {
 			const entry = await this.commit(this.entry(captured));
 			if (entry.type !== "usage") throw new Error("Committed entry is not usage");
 			return entry;
@@ -409,7 +421,7 @@ export class SessionManager implements SessionManagerContract {
 		systemMessage?: SystemMessage,
 	): Promise<string> {
 		const captured = snapshot({ details, usage, systemMessage });
-		return this.enqueue(async () => {
+		return this.enqueueWrite(async () => {
 			const id = this.tree.generateId();
 			const timestamp = new Date().toISOString();
 			const system = captured.systemMessage ?? getCurrentSystemMessage(this.getProjectionView().messages);
@@ -454,7 +466,7 @@ export class SessionManager implements SessionManagerContract {
 
 	async appendContextEdit(targetId: string, replacement: ContextEditEntry["replacement"]): Promise<string> {
 		const captured = snapshot(replacement);
-		return this.enqueue(async () => {
+		return this.enqueueWrite(async () => {
 			const target = this.getEntry(targetId);
 			const role = target?.type === "message" ? target.message.role : undefined;
 			const normalized =
@@ -582,7 +594,7 @@ export class SessionManager implements SessionManagerContract {
 	): Promise<string> {
 		const originalLeaf = this.tree.leafId;
 		const captured = snapshot({ details, usage });
-		return this.enqueue(async () => {
+		return this.enqueueWrite(async () => {
 			signal?.throwIfAborted();
 			if (originalLeaf !== this.tree.leafId) throw new Error("Active branch changed before writing its summary");
 			const entry = this.entry(

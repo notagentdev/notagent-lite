@@ -390,6 +390,28 @@ describe("asynchronous journal", () => {
 	});
 });
 
+describe("NUL bytes at the end of a session file", () => {
+	const one = message("one", null, user("first"));
+	const two = message("two", "one", user("next"));
+	const nul = "\0".repeat(4096);
+	it.each([
+		["after a complete line", jsonl(two), ["one", "two"]],
+		["after a line without its end", jsonl(two).trimEnd(), ["one", "two"]],
+		["after a cut line", jsonl(two).slice(0, 40), ["one"]],
+	])("are removed %s", async (...[, last, kept]) => {
+		await writeFile(path, jsonl(header(directory), one) + last + nul);
+		expect((await SessionManager.list(directory, directory)).map(({ path }) => path)).toEqual([path]);
+		const session = await SessionManager.open(path);
+		expect(session.getBranch().map(({ id }) => id)).toEqual(kept);
+		expect(session.getTailRecovery()?.bytesRemoved).toBeGreaterThanOrEqual(nul.length);
+		await session.appendMessage(user("continued"));
+		await session.close();
+		const text = await readFile(path, "utf8");
+		expect(text).not.toContain("\0");
+		expect(text.trimEnd().split("\n")).toHaveLength(kept.length + 2);
+	});
+});
+
 describe("validation and migration", () => {
 	it.each([
 		["malformed unterminated record", '{"type":invalid', 3, "invalid JSON"],

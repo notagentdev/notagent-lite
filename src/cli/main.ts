@@ -41,7 +41,11 @@ export interface MainOptions {
 	env?: NodeJS.ProcessEnv;
 	extensionFactories?: readonly InlineExtension[];
 	modelOptions?: ModelRuntimeOptions;
+	/** How long a prompt on the command line waits for the first data on a piped stdin. */
+	stdinWaitMs?: number;
 }
+
+const STDIN_WAIT_MS = 10_000;
 
 type Streams = Required<Pick<MainOptions, "stdin" | "stdout" | "stderr" | "signals">>;
 
@@ -169,9 +173,20 @@ export async function main(argv: readonly string[], options: MainOptions = {}): 
 			if (mode !== "interactive" || listing || (options.platform ?? process.platform) === "win32") {
 				watching = watchSignals(streams.signals, controller, abortRuntime, options.platform, options.ipcOnly);
 			}
+			const stdinWaitMs = options.stdinWaitMs ?? STDIN_WAIT_MS;
+			const silence =
+				args.messages.length || args.fileArgs.length
+					? {
+							milliseconds: stdinWaitMs,
+							report: () =>
+								report(
+									`No data on stdin after ${stdinWaitMs / 1000} s, continuing without it. Use "< /dev/null" to skip the wait.`,
+								),
+						}
+					: undefined;
 			const stdinText =
 				!args.help && !args.initOnly && !listing && mode !== "rpc" && !streams.stdin.isTTY
-					? readPipedStdin(streams.stdin, controller.signal).catch((error: unknown) => {
+					? readPipedStdin(streams.stdin, controller.signal, silence).catch((error: unknown) => {
 							controller.abort(error);
 							return "";
 						})
@@ -522,7 +537,10 @@ async function start({
 				onSignalHandoff: onModeHandoff,
 				...initial,
 				themes: themes ? () => themes : undefined,
-				hooks: () => generationResources.get(interactiveRuntime.settingsManager)?.hooks ?? [],
+				hooks: () =>
+					interactiveRuntime.hooksDisabled
+						? []
+						: (generationResources.get(interactiveRuntime.settingsManager)?.hooks ?? []),
 				hookDiagnostics: () => generationResources.get(interactiveRuntime.settingsManager)?.diagnostics ?? [],
 				startupWarnings: () => generationResources.get(interactiveRuntime.settingsManager)?.warnings ?? [],
 				workspaceInFooter: true,

@@ -285,6 +285,74 @@ describe("summarization", () => {
 		expect(faux.state.callCount).toBe(0);
 	});
 
+	const manyMessages = () =>
+		Array.from({ length: 40 }, (...[, index]) => user(`m${index}`, `fact-${index} ${"x".repeat(1000)}`));
+	const summarizeWith = (faux: ReturnType<typeof provider>, entries: Parameters<typeof prepareCompaction>[0]) => {
+		const preparation = prepareCompaction(entries, settings);
+		if (!preparation) throw new Error("Expected a compaction preparation");
+		return compact(preparation, faux.model, undefined, undefined, "focus", undefined, "off", faux.stream);
+	};
+
+	it("summarizes a history larger than the model window in parts that carry the summary along", async () => {
+		const faux = provider(6000);
+		const prompts: string[] = [];
+		faux.setResponses(
+			Array.from({ length: 12 }, () => (context: Parameters<typeof promptOf>[0]) => {
+				prompts.push(promptOf(context));
+				return fauxAssistantMessage(`checkpoint ${prompts.length}`);
+			}),
+		);
+		const result = await summarizeWith(faux, branch(...manyMessages(), user("next", "R".repeat(60))));
+		expect(prompts.length).toBeGreaterThan(1);
+		expect(result.summary).toBe(`checkpoint ${prompts.length}`);
+		expect(result.attempts).toHaveLength(prompts.length);
+		for (let index = 0; index < 40; index++)
+			expect(prompts.filter((prompt) => prompt.includes(`fact-${index} `))).toHaveLength(1);
+		for (const [index, prompt] of prompts.entries()) {
+			expect(prompt.length / 4).toBeLessThan(6000);
+			expect(prompt).toContain("Additional focus: focus");
+			if (index) expect(prompt).toContain(`<previous-summary>\ncheckpoint ${index}\n</previous-summary>`);
+		}
+	});
+
+	it("splits one message and one turn that are larger than the model window", async () => {
+		const faux = provider(6000);
+		const prompts: string[] = [];
+		faux.setResponses(
+			Array.from({ length: 20 }, () => (context: Parameters<typeof promptOf>[0]) => {
+				prompts.push(promptOf(context));
+				return fauxAssistantMessage(`part ${prompts.length}`);
+			}),
+		);
+		const steps = Array.from({ length: 30 }, (...[, index]) =>
+			assistant(`s${index}`, `step-${index} ${"y".repeat(1000)}`),
+		);
+		const entries = branch(user("big", `begin ${"z".repeat(40_000)} end`), ...steps, assistant("kept", "R".repeat(60)));
+		const result = await summarizeWith(faux, entries);
+		expect(result.firstKeptEntryId).toBe("kept");
+		expect(prompts.every((prompt) => prompt.length / 4 < 6000)).toBe(true);
+		expect(prompts[0]).toContain("begin zzz");
+		for (let index = 0; index < 30; index++)
+			expect(prompts.filter((prompt) => prompt.includes(`step-${index} `))).toHaveLength(1);
+		expect(prompts.join("").split("z").length - 1).toBeGreaterThanOrEqual(40_000);
+		expect(result.summary).toContain(`part ${prompts.length}`);
+	});
+
+	it("takes smaller parts when the provider counts more tokens than the estimate", async () => {
+		const faux = provider(20_000);
+		let calls = 0;
+		faux.setResponses(
+			Array.from({ length: 12 }, () => (context: Parameters<typeof promptOf>[0]) => {
+				calls++;
+				return promptOf(context).length > 24_000
+					? fauxAssistantMessage([], { stopReason: "error", errorMessage: "context length exceeded" })
+					: fauxAssistantMessage(`checkpoint ${calls}`);
+			}),
+		);
+		const result = await summarizeWith(faux, branch(...manyMessages(), user("next", "R".repeat(60))));
+		expect(result.summary).toBe(`checkpoint ${calls}`);
+	});
+
 	it("keeps reported usage when aborted while the stream function opens the stream", async () => {
 		const faux = provider();
 		const abort = new AbortController();

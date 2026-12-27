@@ -119,7 +119,10 @@ export function spawnOwned(
 				const cleanup: ProcessCleanup = windowsRootGone ? { descendantsMayBeRunning: true } : {};
 				try {
 					if (pid !== undefined && !windowsRootGone) {
-						if ((await terminateTree(pid, host)) === "unknown") cleanup.descendantsMayBeRunning = true;
+						const tree = await terminateTree(pid, host);
+						if (tree === "unknown") cleanup.descendantsMayBeRunning = true;
+						else if (tree === "terminated" && (outcome.kind === "exited" || outcome.kind === "signaled"))
+							cleanup.descendantsStopped = true;
 						await joinRoot();
 					}
 				} catch (error) {

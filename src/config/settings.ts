@@ -543,7 +543,11 @@ export class SettingsManager implements SettingsManagerContract {
 	}
 
 	getHttpIdleTimeoutMs(): number {
-		return parseTimeout(this.settings.httpIdleTimeoutMs, "httpIdleTimeoutMs") ?? 300_000;
+		return this.getConfiguredHttpIdleTimeoutMs() ?? 300_000;
+	}
+
+	getConfiguredHttpIdleTimeoutMs(): number | undefined {
+		return parseTimeout(this.settings.httpIdleTimeoutMs, "httpIdleTimeoutMs");
 	}
 
 	setHttpIdleTimeoutMs(timeoutMs: number): void {
@@ -768,7 +772,7 @@ export class SettingsManager implements SettingsManagerContract {
 	}
 
 	setClaudeHooks(enabled: boolean): void {
-		this.update("global", { claudeHooks: { ...this.settings.claudeHooks, user: enabled, project: enabled } });
+		this.update("global", { claudeHooks: { user: enabled, project: enabled } });
 	}
 
 	getShellEdits(): boolean {

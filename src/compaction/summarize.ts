@@ -3,6 +3,7 @@ import {
 	type Api,
 	type AssistantMessage,
 	contentText,
+	isContextOverflow,
 	type Model,
 	normalizeContext,
 	type RetryCallbacks,
@@ -13,7 +14,7 @@ import {
 	uuidv7,
 } from "@earendil-works/pi-ai";
 import { fileDetails, formatFiles, serializeHistory } from "./evidence.ts";
-import { type CompactionCheckpoint, estimateRequestTokens } from "./planning.ts";
+import { type CompactionCheckpoint, estimateRequestTokens, estimateSummaryText } from "./planning.ts";
 import {
 	SUMMARIZATION_PROMPT,
 	SUMMARIZATION_SYSTEM_PROMPT,
@@ -37,13 +38,22 @@ export class SummarizationError extends Error implements SummaryAttempts {
 	readonly aborted: boolean;
 	readonly attempts: readonly SummaryAttempt[];
 	readonly usage?: Usage;
+	/** The provider refused the request because it was larger than the model's window. */
+	readonly overflow: boolean;
 
-	constructor(message: string, aborted: boolean, attempts: readonly SummaryAttempt[], cause?: unknown) {
+	constructor(
+		message: string,
+		aborted: boolean,
+		attempts: readonly SummaryAttempt[],
+		cause?: unknown,
+		overflow = false,
+	) {
 		super(message, { cause });
 		this.name = aborted ? "AbortError" : "SummarizationError";
 		this.aborted = aborted;
 		this.attempts = attempts;
 		this.usage = attempts.at(-1)?.usage;
+		this.overflow = overflow;
 	}
 }
 
@@ -211,6 +221,10 @@ export async function requestSummary(
 
 		signal?.throwIfAborted();
 		if (response.stopReason === "aborted") throw new SummarizationError("Summarization aborted", true, attempts);
+		if (response.stopReason !== "stop" && isContextOverflow(response, model.contextWindow)) {
+			const message = response.errorMessage || "Summarization request exceeds the model context window";
+			throw new SummarizationError(message, false, attempts, undefined, true);
+		}
 		if (response.stopReason === "length")
 			throw new Error("Summarization hit the token cap and returned an incomplete summary");
 		if (response.stopReason === "toolUse" || response.content.some((block) => block.type === "toolCall")) {
@@ -230,11 +244,15 @@ export async function requestSummary(
 	}
 }
 
-function historyPrompt(currentMessages: AgentMessage[], customInstructions?: string, previousSummary?: string): string {
+function historyPrompt(history: readonly string[], customInstructions?: string, previousSummary?: string): string {
 	const instructions = previousSummary === undefined ? SUMMARIZATION_PROMPT : UPDATE_SUMMARIZATION_PROMPT;
 	const previous =
 		previousSummary === undefined ? "" : `<previous-summary>\n${previousSummary}\n</previous-summary>\n\n`;
-	return `<conversation>\n${serializeHistory(currentMessages)}\n</conversation>\n\n${previous}${withAdditionalFocus(instructions, customInstructions)}`;
+	return `<conversation>\n${history.join("\n\n")}\n</conversation>\n\n${previous}${withAdditionalFocus(instructions, customInstructions)}`;
+}
+
+function turnPrompt(turn: readonly string[], customInstructions?: string): string {
+	return `# Conversation\n${turn.join("\n\n")}\n\n# Instructions\n${withAdditionalFocus(TURN_PREFIX_SUMMARIZATION_PROMPT, customInstructions)}`;
 }
 
 /** The reserve argument is kept for pi callers. Model capacity bounds the actual output. */
@@ -255,7 +273,7 @@ export function generateSummaryWithUsage(
 	sessionId?: string,
 	cancellation?: SummaryCancellationOptions,
 ): Promise<{ text: string; usage: Usage } & SummaryAttempts> {
-	return requestSummary(historyPrompt(currentMessages, customInstructions, previousSummary), {
+	return requestSummary(historyPrompt(serializeHistory(currentMessages), customInstructions, previousSummary), {
 		model,
 		apiKey,
 		headers,
@@ -308,6 +326,31 @@ export async function generateSummary(
 	return result.text;
 }
 
+/** The first messages that fit into the token budget. A message that alone is larger is cut and goes on in the rest. */
+function takePart(pieces: readonly string[], tokens: number): { part: string[]; rest: string[] } {
+	let used = 0;
+	for (const [index, piece] of pieces.entries()) {
+		const size = estimateSummaryText(`${piece}\n\n`);
+		if (used + size <= tokens) {
+			used += size;
+			continue;
+		}
+		if (index > 0) return { part: pieces.slice(0, index), rest: pieces.slice(index) };
+		const end = Math.floor((piece.length * tokens) / size);
+		const splitsPair = /[\ud800-\udbff]/.test(piece.charAt(end - 1));
+		const cut = splitsPair ? end - 1 : end;
+		return { part: [piece.slice(0, cut)], rest: [piece.slice(cut), ...pieces.slice(1)] };
+	}
+	return { part: [...pieces], rest: [] };
+}
+
+/** How often a request that the provider found too large is repeated with half the size. */
+const MAX_HALVINGS = 3;
+
+/**
+ * Summarizes the messages with one request if they fit into the model's window. Otherwise, for example after a switch
+ * to a smaller model, several requests go through them from old to new, and each one updates the summary so far.
+ */
 export async function compact(
 	preparation: CompactionPreparation & CompactionCheckpoint,
 	model: Model<Api>,
@@ -326,40 +369,69 @@ export async function compact(
 	const { firstKeptEntryId, tokensBefore, previousSummary, turnPrefixMessages, messagesToSummarize, isSplitTurn } =
 		preparation;
 	if (!firstKeptEntryId) throw new Error("Compaction requires a first kept entry");
-	const hasPrefix = isSplitTurn && turnPrefixMessages.length > 0;
-	const prefixOnly = hasPrefix && messagesToSummarize.length === 0;
-	const history = prefixOnly ? "" : historyPrompt(messagesToSummarize, customInstructions, previousSummary);
-	const prefix = hasPrefix
-		? `# Conversation\n${serializeHistory(turnPrefixMessages)}\n\n# Instructions\n${withAdditionalFocus(TURN_PREFIX_SUMMARIZATION_PROMPT, customInstructions)}`
-		: "";
-	const prompt =
-		history && prefix
-			? `${history}\n\n---\n\nWrite the history checkpoint above first, then write a separate section headed **Turn Context (split turn):** using only the conversation and instructions below.\n\n${prefix}`
-			: history || prefix;
-	const result = await requestSummary(prompt, {
-		model,
-		apiKey,
-		headers,
-		signal,
-		thinkingLevel,
-		streamFn,
-		env,
-		retry,
-		callbacks,
-		sessionId,
-		...cancellation,
-	});
-	if (signal?.aborted) throw new SummarizationError("Summarization aborted", true, result.attempts, signal.reason);
+	let history = serializeHistory(messagesToSummarize);
+	let turn = isSplitTurn ? serializeHistory(turnPrefixMessages) : [];
+	let previous = previousSummary;
+	let turnOnly = false;
+	let window = model.contextWindow;
+	let halvings = 0;
+	const attempts: SummaryAttempt[] = [];
+	const request = async (prompt: string) => {
+		const options = { model, apiKey, headers, signal, thinkingLevel, streamFn, env, retry, callbacks, sessionId };
+		try {
+			const result = await requestSummary(prompt, { ...options, ...cancellation });
+			attempts.push(...result.attempts);
+			return result;
+		} catch (error) {
+			if (!(error instanceof SummarizationError)) throw error;
+			attempts.push(...error.attempts);
+			throw new SummarizationError(error.message, error.aborted, attempts, error.cause, error.overflow);
+		}
+	};
+	const step = async () => {
+		turnOnly = history.length === 0 && turn.length > 0;
+		const prompts = [
+			...(turnOnly ? [] : [historyPrompt(history, customInstructions, previous)]),
+			...(turn.length ? [turnPrompt(turn, customInstructions)] : []),
+		];
+		const prompt = prompts.join(
+			"\n\n---\n\nWrite the history checkpoint above first, then write a separate section headed **Turn Context (split turn):** using only the conversation and instructions below.\n\n",
+		);
+		const answer = Math.min(model.maxTokens, preparation.settings.reserveTokens, Math.floor(window / 4));
+		if (summaryRequestTokens(prompt) + answer <= window) return request(prompt);
+
+		const budget = window - answer - summaryRequestTokens(historyPrompt([], customInstructions, previous));
+		if (budget < window / 16)
+			throw new SummarizationError("Summarization request exceeds the model context window", false, attempts);
+		const { part, rest } = takePart(turnOnly ? turn : history, budget);
+		const result = await request(historyPrompt(part, customInstructions, previous));
+		previous = result.text;
+		if (turnOnly) turn = rest;
+		else history = rest;
+		if (history.length || turn.length) return undefined;
+		turnOnly = false;
+		return result;
+	};
+	let result: Awaited<ReturnType<typeof step>>;
+	while (!result) {
+		try {
+			result = await step();
+		} catch (error) {
+			if (!(error instanceof SummarizationError) || !error.overflow || ++halvings > MAX_HALVINGS) throw error;
+			window = Math.floor(window / 2);
+		}
+	}
+	if (signal?.aborted) throw new SummarizationError("Summarization aborted", true, attempts, signal.reason);
 
 	const details = fileDetails(preparation.fileOps);
-	const summary = prefixOnly
-		? `${previousSummary ?? "No prior history."}\n\n---\n\n**Turn Context (split turn):**\n\n${result.text}`
+	const summary = turnOnly
+		? `${previous ?? "No prior history."}\n\n---\n\n**Turn Context (split turn):**\n\n${result.text}`
 		: result.text;
 	return {
 		firstKeptEntryId,
 		tokensBefore,
 		usage: result.usage,
-		attempts: result.attempts,
+		attempts,
 		details,
 		summary: summary + formatFiles(details),
 		previousCompactionId: preparation.previousCompactionId,

@@ -109,7 +109,7 @@ it("serializes simultaneous writers and stores every submitted line independentl
 	if (process.platform !== "win32") expect((await stat(path)).mode & 0o777).toBe(0o600);
 });
 
-it("evicts the oldest complete records and retains an oversized newest record", async () => {
+it("evicts the oldest complete records, but not for a prompt that takes more than half of the space", async () => {
 	const { cwd } = await fixture();
 	const path = join(cwd, "history.jsonl");
 	const record = (ts: number, text = "abc") => ({ session_id: "session", ts, text });
@@ -117,7 +117,10 @@ it("evicts the oldest complete records and retains an oversized newest record", 
 	expect(await readPromptHistory(path)).toEqual([record(3), record(4)]);
 	const large = record(5, "🙂".repeat(100));
 	await appendPromptHistory(path, large, 165);
-	expect(await readPromptHistory(path)).toEqual([large]);
+	expect(await readPromptHistory(path)).toEqual([record(3), record(4)]);
+	const half = record(6, "x".repeat(40));
+	await appendPromptHistory(path, half, 165);
+	expect(await readPromptHistory(path)).toEqual([record(4), half]);
 	if (process.platform !== "win32") expect((await stat(path)).mode & 0o777).toBe(0o600);
 });
 

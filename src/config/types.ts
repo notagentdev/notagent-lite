@@ -462,6 +462,9 @@ export interface SettingsManager {
 
 	getHttpIdleTimeoutMs(): number;
 
+	/** The value from the settings, or undefined when none is set. */
+	getConfiguredHttpIdleTimeoutMs(): number | undefined;
+
 	setHttpIdleTimeoutMs(timeoutMs: number): void;
 
 	/** Read from global settings only because warming costs money. */

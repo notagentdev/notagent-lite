@@ -2,7 +2,7 @@ import type { Dirent } from "node:fs";
 import { stat } from "node:fs/promises";
 import Type from "typebox";
 import { type FileToolDefinition, wrapFileTool } from "./fs/definition.ts";
-import { checkAbort, hasCode, literalPath, localExists, numericLimit, resolveToolPath } from "./fs/paths.ts";
+import { checkAbort, literalPath, localExists, numericLimit, resolveToolPath } from "./fs/paths.ts";
 import { searchOutput } from "./fs/search-output.ts";
 import { sortedPrefix } from "./fs/sorted-prefix.ts";
 import { directoryEntries } from "./fs/walk.ts";
@@ -70,10 +70,10 @@ export function createLsToolDefinition(
 				if (!output.exceeded && (typeof entry === "string" || entry.isSymbolicLink())) {
 					try {
 						directory = (await metadata(literalPath(name, root))).isDirectory();
-					} catch (error) {
+					} catch {
 						checkAbort(signal);
+						// A link is listed even when its target cannot be read.
 						if (typeof entry === "string") continue;
-						if (!hasCode(error, "ENOENT") && !hasCode(error, "ELOOP")) throw error;
 					}
 				}
 				output.add(directory ? `${name}/` : name);

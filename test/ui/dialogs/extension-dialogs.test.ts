@@ -212,6 +212,28 @@ describe("editor dialog", () => {
 		expect(frame(dialog.render(60)).join("\n")).toContain("ctrl+g external editor");
 	});
 
+	it("hands pasted text to the external editor instead of its marker", async () => {
+		const pasted = Array.from({ length: 30 }, (...[, index]) => `line ${index}`).join("\n");
+		const opened: string[] = [];
+		const results: (string | undefined)[] = [];
+		const dialog = new EditorDialog(tui(), dialogContext(), {
+			title: "Edit",
+			onDone: (value) => results.push(value),
+			openExternalEditor: async (text) => {
+				opened.push(text);
+				return { kind: "complete", text: `${text}\nmore` };
+			},
+		});
+		dialog.handleInput(`\x1b[200~${pasted}\x1b[201~`);
+		expect(frame(dialog.render(60)).join("\n")).toContain("[paste #1");
+		dialog.handleInput(KEY.ctrlG);
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(opened).toEqual([pasted]);
+		dialog.handleInput(KEY.enter);
+		expect(results).toEqual([`${pasted}\nmore`]);
+	});
+
 	it("resolves undefined on cancel", () => {
 		const results: (string | undefined)[] = [];
 		const dialog = new EditorDialog(tui(), dialogContext(), { title: "Edit", onDone: (value) => results.push(value) });

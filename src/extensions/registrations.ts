@@ -24,19 +24,29 @@ const protectedBindings = new Set([
 	"tui.editor.deleteToLineEnd",
 ]);
 
+const KEY_ALIASES: Readonly<Record<string, string>> = { esc: "escape", return: "enter" };
+
+/** One spelling for every key id that names the same key: `shift+ctrl+p` and `ctrl+shift+p`, `esc` and `escape`. */
+function canonicalKey(id: string): string {
+	const [, modifiers = "", key = ""] = /^((?:(?:ctrl|shift|alt|super)\+)*)(.*)$/.exec(id.toLowerCase()) ?? [];
+	return [...modifiers.split("+").filter(Boolean).sort(), KEY_ALIASES[key] ?? key].join("+");
+}
+
 export function resolveShortcuts(extensions: readonly Extension[], keybindings: KeybindingsConfig) {
 	const blocked = new Map<string, string>();
 	const builtIn = new Map<string, string>();
 	for (const [action, bindings] of Object.entries(keybindings)) {
 		if (bindings === undefined) continue;
 		const target = protectedBindings.has(action) ? blocked : builtIn;
-		for (const key of Array.isArray(bindings) ? bindings : [bindings]) target.set(key.toLowerCase(), action);
+		for (const key of Array.isArray(bindings) ? bindings : [bindings]) target.set(canonicalKey(key), action);
 	}
 	const shortcuts = new Map<KeyId, ExtensionShortcut>();
+	const owners = new Map<string, string>();
 	const diagnostics: ResourceDiagnostic[] = [];
 	for (const extension of extensions) {
 		for (const [key, shortcut] of extension.shortcuts) {
-			const winner = blocked.get(key) ?? shortcuts.get(key)?.extensionPath;
+			const canonical = canonicalKey(key);
+			const winner = blocked.get(canonical) ?? owners.get(canonical);
 			if (winner) {
 				diagnostics.push({
 					type: "warning",
@@ -45,13 +55,14 @@ export function resolveShortcuts(extensions: readonly Extension[], keybindings: 
 				});
 				continue;
 			}
-			const action = builtIn.get(key);
+			const action = builtIn.get(canonical);
 			if (action)
 				diagnostics.push({
 					type: "warning",
 					path: extension.path,
 					message: `Extension shortcut "${key}" from ${extension.path} overrides ${action}.`,
 				});
+			owners.set(canonical, shortcut.extensionPath);
 			shortcuts.set(key, shortcut);
 		}
 	}

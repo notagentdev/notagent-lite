@@ -1,7 +1,7 @@
 import { readFile, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import lockfile from "proper-lockfile";
+import lockfile, { type LockOptions } from "proper-lockfile";
 
 export function hasErrorCode(error: unknown, code: string): boolean {
 	return error instanceof Error && "code" in error && error.code === code;
@@ -40,6 +40,26 @@ export function formatJson(data: object): string {
 	return `${JSON.stringify(data, null, 2)}\n`;
 }
 
+/**
+ * Locks `key` and returns the release. When the lock is lost, for example because its directory was deleted, the
+ * library throws from a timer by default, which ends the program. The holder finishes instead: files are replaced
+ * atomically, and the lock can belong to another process by then, so it is not released.
+ */
+export async function acquireLock(key: string, retries?: LockOptions["retries"]): Promise<() => Promise<void>> {
+	let lost = false;
+	const release = await lockfile.lock(key, {
+		realpath: false,
+		stale: 30_000,
+		retries,
+		onCompromised: () => {
+			lost = true;
+		},
+	});
+	return async () => {
+		if (!lost) await release();
+	};
+}
+
 export async function withFileLock<T>(path: string, task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
 	// Resolve the parent only. The destination might be absent or replaced while the lock is held.
 	const key = join(await realpath(dirname(path)), basename(path));
@@ -48,7 +68,7 @@ export async function withFileLock<T>(path: string, task: () => Promise<T>, sign
 		signal?.throwIfAborted();
 		let release: () => Promise<void>;
 		try {
-			release = await lockfile.lock(key, { realpath: false, stale: 30_000 });
+			release = await acquireLock(key);
 		} catch (error) {
 			if (!hasErrorCode(error, "ELOCKED") || Date.now() >= deadline) throw error;
 			await setTimeout(25 + Math.random() * 25, undefined, { signal });

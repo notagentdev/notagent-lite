@@ -100,9 +100,12 @@ function lastAssistant(messages: readonly AgentMessage[]): AssistantMessage | un
 	return messages.findLast((message) => message.role === "assistant");
 }
 
+/** A number is a status at the start, in parentheses or after a word for it. A port or a duration is none. */
+const HTTP_STATUS = /(?:^\s*|\(|\b(?:https?(?:\/[\d.]+)?|status|code|error)["']?[\s:=]+)([45]\d\d)\b(?!\s*m?s\b)/i;
+
 /** The `error` value of a StopFailure hook for a provider error text. */
 export function stopFailureKind(text: string): string {
-	const status = /\b([45]\d\d)\b/.exec(text)?.[1];
+	const status = HTTP_STATUS.exec(text)?.[1];
 	if (/credit|billing|payment|insufficient.{0,20}(?:funds|balance|quota)/i.test(text) || status === "402")
 		return "billing_error";
 	if (status === "429" || /rate.?limit|too many requests|usage limit/i.test(text)) return "rate_limit";
@@ -134,7 +137,6 @@ export class ClaudeHooks {
 	readonly #lifetime = new AbortController();
 	readonly #watch: FileWatch;
 	#watchPaths: readonly string[] = [];
-	#disabled: boolean;
 	#directory?: Promise<string>;
 	#ready: Promise<void> = Promise.resolve();
 	#modelContext?: ModelContext;
@@ -157,7 +159,6 @@ export class ClaudeHooks {
 		this.#mode = mode;
 		const { dependencies, events, cwd } = generation;
 		const config = dependencies.claudeHooks ?? { hooks: [], files: [] };
-		this.#disabled = config.disabled === true;
 		this.#watch = new FileWatch(
 			(path, kind) => generation.detach(this.#fileChanged(path, kind)),
 			(error) => events.emit({ type: "observer_error", error }),
@@ -169,6 +170,7 @@ export class ClaudeHooks {
 			cwd,
 			projectDir: cwd,
 			singleRun: mode === "print" || mode === "json",
+			interactive: mode === "tui" || mode === "rpc",
 			shells: () => (shells ??= this.resolveShells()),
 			envFile: async () => join(await this.#scratch(), "env.sh"),
 			outputDir: () => this.#scratch(),
@@ -186,6 +188,11 @@ export class ClaudeHooks {
 
 	get hooks(): readonly ClaudeHook[] {
 		return this.#dispatcher.hooks;
+	}
+
+	/** `disableAllHooks` of a notagent-lite file, which applies to hooks in native format too. */
+	get disabled(): boolean {
+		return this.#dispatcher.disabled;
 	}
 
 	has(event: ClaudeHookEvent): boolean {
@@ -409,10 +416,7 @@ export class ClaudeHooks {
 		previous.#directory = undefined;
 		this.#promptId = previous.#promptId;
 		this.#watchPaths = previous.#watchPaths;
-		if (!this.#disabled) {
-			for (const hook of previous.hooks)
-				if (hook.origin.kind === "skill") this.#dispatcher.activateSkill(hook.origin.source, [hook]);
-		}
+		this.#dispatcher.inheritSkills(previous.#dispatcher);
 		this.#generation.detach(this.#refreshWatch());
 	}
 
@@ -501,7 +505,7 @@ export class ClaudeHooks {
 	}
 
 	#activateSkill({ name, filePath, hooks }: Skill): void {
-		if (hooks === undefined || this.#disabled) return;
+		if (hooks === undefined) return;
 		const parsed = skillHooks(name, filePath, hooks, this.#generation.cwd);
 		for (const diagnostic of parsed.diagnostics)
 			this.#generation.events.emit({ type: "hook_load_diagnostic", diagnostic });
@@ -569,7 +573,7 @@ export class ClaudeHooks {
 				`${label} hook error: [${describeHandler(permission.hook)}]: ${permission.reason ?? "Denied by hook"}`,
 			);
 		if (reasons.length) return { deny: reasons.join("\n") };
-		if (permission?.decision === "defer" && this.#mode !== "tui" && this.#mode !== "rpc") return { deny: NO_UI_DEFER };
+		if (permission?.decision === "defer") return { deny: NO_UI_DEFER };
 		let changed: unknown;
 		try {
 			changed = this.#changedArguments(toolCall, args, updatedInput);
@@ -773,15 +777,15 @@ export class ClaudeHooks {
 			{
 				stop_hook_active: continuations > 0,
 				last_assistant_message: contentText(lastAssistant(messages)?.content ?? [], "\n"),
-				background_tasks: (this.#generation.shellTasks?.list(false, 100) ?? []).map(
-					({ id, status, description, command }) => ({
+				background_tasks: (this.#generation.shellTasks?.list(false) ?? [])
+					.slice(0, 100)
+					.map(({ id, status, description, command }) => ({
 						id,
 						type: "shell",
 						status,
 						description: shorten(description),
 						command: shorten(command),
-					}),
-				),
+					})),
 				session_crons: [],
 			},
 			{ signal },
@@ -1015,8 +1019,7 @@ export class ClaudeHooks {
 		if (this.#closed) return;
 		const files = this.#generation.dependencies.claudeHooks?.files ?? [];
 		await this.#watch.set([
-			// A session without hooks in this format needs no watcher.
-			...(this.hooks.length ? files.map(({ path }) => path) : []),
+			...files.map(({ path }) => path),
 			...(this.has("FileChanged") ? [...this.#dispatcher.watchedFiles(), ...this.#watchPaths] : []),
 		]);
 	}
@@ -1047,14 +1050,16 @@ export class ClaudeHooks {
 		const { dependencies, settings, cwd, events } = this.#generation;
 		const { agentDir, projectTrusted } = dependencies;
 		if (!agentDir || this.#closed) return;
-		const { config, diagnostics } = await loadConfiguredClaudeHooks({
+		const { config, diagnostics, unreadable } = await loadConfiguredClaudeHooks({
 			agentDir,
 			cwd,
 			projectTrusted: projectTrusted ?? settings.isProjectTrusted(),
 			settings,
 		});
-		for (const diagnostic of diagnostics) events.emit({ type: "hook_load_diagnostic", diagnostic });
-		this.#disabled = config.disabled === true;
+		for (const diagnostic of new Set([...diagnostics, ...unreadable]))
+			events.emit({ type: "hook_load_diagnostic", diagnostic });
+		// A half-edited file must not switch off the hooks that guard the session.
+		if (unreadable.length || this.#closed) return;
 		this.#dispatcher.reconfigure(config);
 		await this.#refreshWatch();
 	}

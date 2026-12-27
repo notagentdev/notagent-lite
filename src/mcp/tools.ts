@@ -10,6 +10,7 @@ import {
 import { type TSchema, Type } from "typebox";
 import { isRecord } from "../config/index.ts";
 import type { AgentToolResult, McpExposure, ToolAnnotations, ToolDefinition } from "../extensions/index.ts";
+import { detectImage, inlineImage } from "../tools/index.ts";
 import { toToolExposure } from "./exposure.ts";
 import type { SaveMcpOutput } from "./output.ts";
 import { createMcpResultSchema } from "./result-schema.ts";
@@ -30,15 +31,27 @@ export function jsonValue(value: unknown): JsonValue {
 	return JSON.parse(JSON.stringify(value));
 }
 
-async function binary(data: string, mimeType: unknown, saveOutput: SaveMcpOutput): Promise<LlmContent> {
-	if (typeof mimeType === "string" && /^image\/(png|jpe?g|gif|webp)$/.test(mimeType) && data.length <= 1024 * 1024) {
-		return { type: "image", data, mimeType };
+const MAX_IMAGE_DATA = 1024 * 1024;
+
+/**
+ * An image goes to the model only when it decodes, with the type its bytes have. A provider refuses a broken one, and
+ * with it every later request of the session, because the image stays in the history.
+ */
+async function binary(data: string, mimeType: unknown, saveOutput: SaveMcpOutput): Promise<LlmContent[]> {
+	const type = typeof mimeType === "string" ? mimeType : "unknown type";
+	const bytes = Buffer.from(data, "base64");
+	const isImage = type.startsWith("image/");
+	const small = data.length <= MAX_IMAGE_DATA;
+	const detected = isImage && small ? detectImage(bytes) : undefined;
+	const image =
+		detected && (await inlineImage({ bytes, mimeType: detected, resize: true, options: { maxBytes: MAX_IMAGE_DATA } }));
+	if (image) {
+		const hints = image.hints.map((text) => ({ type: "text" as const, text }));
+		return [{ type: "image", data: image.data, mimeType: image.mimeType }, ...hints];
 	}
-	const path = await saveOutput(Buffer.from(data, "base64"), "bin");
-	return {
-		type: "text",
-		text: `MCP binary content (${typeof mimeType === "string" ? mimeType : "unknown type"}) saved to ${path}`,
-	};
+	const path = await saveOutput(bytes, "bin");
+	const problem = isImage && small ? " is not a readable image. It was" : "";
+	return [{ type: "text", text: `MCP binary content (${type})${problem} saved to ${path}` }];
 }
 
 async function resultBlock(
@@ -46,8 +59,8 @@ async function resultBlock(
 	server: string,
 	resources: boolean,
 	saveOutput: SaveMcpOutput,
-): Promise<LlmContent> {
-	const text = (value: string): LlmContent => ({ type: "text", text: value });
+): Promise<LlmContent[]> {
+	const text = (value: string): LlmContent[] => [{ type: "text", text: value }];
 	if (!isRecord(block) || typeof block.type !== "string") return text("MCP returned a malformed content block.");
 	switch (block.type) {
 		case "text":
@@ -92,10 +105,11 @@ export async function convertMcpResult(
 	let imageCount = 0;
 	for (const block of result.content) {
 		const converted = await resultBlock(block, server, options.readableResources ?? false, options.saveOutput);
-		if (converted.type === "image" && ++imageCount > 4) {
-			const path = await options.saveOutput(Buffer.from(converted.data, "base64"), "bin");
+		const [image] = converted;
+		if (image?.type === "image" && ++imageCount > 4) {
+			const path = await options.saveOutput(Buffer.from(image.data, "base64"), "bin");
 			blocks.push({ type: "text", text: `MCP image saved to ${path}` });
-		} else blocks.push(converted);
+		} else blocks.push(...converted);
 	}
 	if (!blocks.length && result.structuredContent !== undefined) {
 		blocks.push({ type: "text", text: JSON.stringify(result.structuredContent) });

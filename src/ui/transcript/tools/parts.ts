@@ -14,6 +14,11 @@ export function resultText(result: ToolResultData | undefined): string {
 	return result.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
 }
 
+/** Output without the empty lines around it. The first line keeps its indent, which can align it with the next ones. */
+export function trimOutput(text: string): string {
+	return text.replace(/^(?:[^\S\n]*\n)+/, "").trimEnd();
+}
+
 /** Whether a result has visible text, which makes an expanded block end with the collapse hint. */
 export function hasTextOutput(result: ToolResultData | undefined): boolean {
 	return resultText(result).trim() !== "";

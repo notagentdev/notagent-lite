@@ -50,7 +50,8 @@ export function createGoalExtension(options: GoalExtensionOptions): ExtensionFac
 		let startedAt: number | undefined;
 		let automatic = false;
 		let activity = false;
-		let emptyRuns = 0;
+		/** Automatic runs in a row that used no tool. */
+		let idleRuns = 0;
 		let interval: NodeJS.Timeout | undefined;
 		let statusText: string | undefined;
 		let ui: ExtensionContext["ui"] | undefined;
@@ -80,8 +81,8 @@ export function createGoalExtension(options: GoalExtensionOptions): ExtensionFac
 			}
 			paint();
 		};
-		const resetEmptyRuns = () => {
-			emptyRuns = 0;
+		const resetIdleRuns = () => {
+			idleRuns = 0;
 			automatic = false;
 		};
 		const cancelContinuation = () => {
@@ -106,7 +107,7 @@ export function createGoalExtension(options: GoalExtensionOptions): ExtensionFac
 		};
 		const save = (next?: GoalEntry) => {
 			cancelContinuation();
-			resetEmptyRuns();
+			resetIdleRuns();
 			entry = next;
 			journal();
 			updateClock();
@@ -219,7 +220,7 @@ export function createGoalExtension(options: GoalExtensionOptions): ExtensionFac
 			epoch++;
 			cancelContinuation();
 			running = false;
-			resetEmptyRuns();
+			resetIdleRuns();
 			ui = ctx.mode === "tui" ? ctx.ui : undefined;
 			entry = undefined;
 			journaled = undefined;
@@ -249,10 +250,8 @@ export function createGoalExtension(options: GoalExtensionOptions): ExtensionFac
 		});
 		pi.on("message_end", ({ message }) => {
 			if (message.role !== "assistant" || message.stopReason === "aborted") return;
-			activity ||= message.content.some((part) => {
-				if (part.type === "toolCall") return true;
-				return part.type === "thinking" ? !!part.thinking.trim() : !!part.text.trim();
-			});
+			// Words alone change nothing: a model that waits for an answer would repeat them without end.
+			activity ||= message.content.some((part) => part.type === "toolCall" && part.name !== "get_goal");
 			accountResponse(message);
 		});
 		pi.on("agent_end", ({ messages }) => {
@@ -276,9 +275,9 @@ export function createGoalExtension(options: GoalExtensionOptions): ExtensionFac
 				return;
 			}
 			if (!ran) return;
-			emptyRuns = automatic && !activity ? emptyRuns + 1 : 0;
+			idleRuns = automatic && !activity ? idleRuns + 1 : 0;
 			automatic = false;
-			if (emptyRuns >= 3) changeStatus("blocked");
+			if (idleRuns >= 3) changeStatus("blocked");
 			else continueIfIdle(ctx);
 		});
 		pi.on("session_shutdown", () => {

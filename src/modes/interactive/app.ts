@@ -1352,6 +1352,15 @@ export class InteractiveApp {
 				this.finish(1);
 			}
 		};
+		// Extensions run in this process. A promise error that one of them did not catch breaks nothing here.
+		const rejected = (error: unknown) => {
+			if (this.lifetime.signal.aborted) {
+				this.failures.push(error);
+				return;
+			}
+			this.notices.show(`Uncaught promise error: ${errorText(error)}`, "error");
+			this.tui.requestRender();
+		};
 		const onAbort = () => this.finish(130);
 		const signal = this.options.signal;
 		if (signal?.aborted) onAbort();
@@ -1362,7 +1371,7 @@ export class InteractiveApp {
 			this.options.platform,
 		);
 		process.on("uncaughtException", fatal);
-		process.on("unhandledRejection", fatal);
+		process.on("unhandledRejection", rejected);
 		let exitCode = 1;
 		const unsubscribe = this.runtime.subscribe((event) => {
 			withHostKeybindings(this.keys, () => {
@@ -1461,7 +1470,7 @@ export class InteractiveApp {
 				signal?.removeEventListener("abort", onAbort);
 				unbindSignals();
 				process.off("uncaughtException", fatal);
-				process.off("unhandledRejection", fatal);
+				process.off("unhandledRejection", rejected);
 				setActiveTheme(previousTheme);
 			}
 		}

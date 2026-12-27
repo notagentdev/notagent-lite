@@ -14,6 +14,7 @@ import {
 	createUserMessageSelector,
 	type DialogContext,
 	InputDialog,
+	isBookkeeping,
 	ListSelector,
 	lastRequestCacheHitRate,
 	type ModelOption,
@@ -214,7 +215,11 @@ export function createCommands(host: CommandHost) {
 		while (runtime.sessionManager === session && !host.signal.aborted) {
 			const id = await chooseTreeEntry(session, selectedId);
 			if (!id || runtime.sessionManager !== session) return;
-			if (id === session.getLeafId()) return notices.show("Already at this point");
+			const branch = session.getBranch();
+			const position = branch.findIndex((entry) => entry.id === id);
+			// Labels and settings changes move the leaf, but the tree does not show them.
+			if (position >= 0 && branch.slice(position + 1).every(isBookkeeping))
+				return notices.show("Already at this point");
 			selectedId = id;
 			let options: Parameters<SessionRuntime["navigateTree"]>[1];
 			if (!runtime.settingsManager.getBranchSummarySkipPrompt()) {
@@ -241,7 +246,6 @@ export function createCommands(host: CommandHost) {
 
 	const name = async (args: string) => {
 		const currentName = runtime.sessionName ?? runtime.sessionTitlePreview;
-		runtime.cancelSessionTitle();
 		const value =
 			args ||
 			(await choose<string>(

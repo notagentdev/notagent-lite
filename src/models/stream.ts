@@ -11,6 +11,7 @@ import {
 	type ProviderHeaders,
 	type ProviderResponse,
 } from "@earendil-works/pi-ai";
+import { endSilentStream, fetchWithIdleLimit, type IdleLimits, responseTimeout } from "./idle.ts";
 import { mergeHeaders, requestBaseUrl } from "./provider.ts";
 import { effectiveThinkingLevel, isThinkingLevel } from "./thinking.ts";
 import type { ModelRoute, ModelRouteReason } from "./types.ts";
@@ -33,6 +34,7 @@ export type StreamOptions = (
 	| (ApiRequestOptions & { streamMode: "api" })
 ) & {
 	baseUrl?: string;
+	idle?: IdleLimits;
 	/** Called with the physical destination before dispatch. May replace the context. */
 	beforeDispatch?: (route: ModelRoute, context: Context) => MaybePromise<Context | undefined>;
 	route?: {
@@ -63,7 +65,7 @@ export function dispatchStream(
 	options: StreamOptions = {},
 	observers: ProviderObservers = {},
 ): AssistantMessageEventStream {
-	const { route, beforeDispatch, baseUrl, streamMode, ...request } = options;
+	const { route, beforeDispatch, baseUrl, streamMode, idle = { eventMs: 0 }, ...request } = options;
 	return lazyStream(
 		model,
 		async () => {
@@ -98,46 +100,53 @@ export function dispatchStream(
 					? Math.min(request.maxTokens ?? selected.model.maxTokens, selected.model.maxTokens)
 					: request.maxTokens;
 			const useSimple = model.api === VIRTUAL_MODEL_API || streamMode !== "api";
-			return dispatch(
-				selected.model,
-				transcript,
-				{
-					...requestOptions,
-					...auth,
-					...endpoint,
-					maxTokens,
-					...(useSimple && { reasoning: selected.thinkingLevel === "off" ? undefined : selected.thinkingLevel }),
-					onPayload: onPayload
-						? async (payload, physical) => {
-								const replaced = await request.onPayload?.(payload, physical);
-								const input = replaced === undefined ? payload : replaced;
-								const observed = await onPayload(input, physical);
-								return observed === undefined ? input : observed;
-							}
-						: request.onPayload,
-					transformHeaders: onHeaders
-						? async (headers) => {
-								const assembled = (await request.transformHeaders?.(headers)) ?? headers;
-								const mutable = { ...assembled };
-								await onHeaders(mutable);
-								return mergeHeaders(mutable);
-							}
-						: request.transformHeaders,
-					onResponse: onResponse
-						? async (response, physical) => {
-								await request.onResponse?.(response, physical);
-								await onResponse(response, physical);
-							}
-						: request.onResponse,
-					onProviderStreamEvent: onStreamEvent
-						? async (data, physical) => {
-								await request.onProviderStreamEvent?.(data, physical);
-								await onStreamEvent(data, physical);
-							}
-						: request.onProviderStreamEvent,
-				},
-				useSimple ? undefined : streamMode,
-			);
+			// The AWS SDK sends its requests itself and takes no fetch.
+			const usesFetch = selected.model.api !== "bedrock-converse-stream";
+			const fetch = request.fetch ?? (usesFetch ? await fetchWithIdleLimit(idle.dataMs) : undefined);
+			const send = (signal: AbortSignal | undefined, active: () => void) =>
+				dispatch(
+					selected.model,
+					transcript,
+					{
+						...requestOptions,
+						signal,
+						fetch,
+						timeoutMs: request.timeoutMs ?? responseTimeout(idle),
+						...auth,
+						...endpoint,
+						maxTokens,
+						...(useSimple && { reasoning: selected.thinkingLevel === "off" ? undefined : selected.thinkingLevel }),
+						onPayload: onPayload
+							? async (payload, physical) => {
+									const replaced = await request.onPayload?.(payload, physical);
+									const input = replaced === undefined ? payload : replaced;
+									const observed = await onPayload(input, physical);
+									return observed === undefined ? input : observed;
+								}
+							: request.onPayload,
+						transformHeaders: onHeaders
+							? async (headers) => {
+									const assembled = (await request.transformHeaders?.(headers)) ?? headers;
+									const mutable = { ...assembled };
+									await onHeaders(mutable);
+									return mergeHeaders(mutable);
+								}
+							: request.transformHeaders,
+						onResponse: onResponse
+							? async (response, physical) => {
+									await request.onResponse?.(response, physical);
+									await onResponse(response, physical);
+								}
+							: request.onResponse,
+						onProviderStreamEvent: async (data, physical) => {
+							active();
+							await request.onProviderStreamEvent?.(data, physical);
+							await onStreamEvent?.(data, physical);
+						},
+					},
+					useSimple ? undefined : streamMode,
+				);
+			return endSilentStream(idle, request.signal, send);
 		},
 		undefined,
 		options.signal,

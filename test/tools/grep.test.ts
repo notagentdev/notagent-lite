@@ -104,6 +104,42 @@ describe("grep", () => {
 		}
 	});
 
+	it.each(["ripgrep", "JavaScript"])("ignores the byte order mark and the CR of CRLF line ends: %s", async (engine) => {
+		const base = root();
+		const searchBackend = engine === "ripgrep" ? await resolveSearchBackend() : "none";
+		if (engine === "ripgrep" && searchBackend === "none") return;
+		await writeFile(join(base, "crlf.ts"), "\uFEFFimport a;\r\nnext\r\n");
+		await writeFile(join(base, "lf.ts"), "import b;\nnext\n");
+		const tool = createGrepToolDefinition(base, { searchBackend });
+		const search = async (input: { pattern: string; literal?: boolean }) => {
+			const { content } = await tool.execute("1", input);
+			return content[0]?.type === "text" ? content[0].text.split("\n").sort() : [];
+		};
+		const imports = ["crlf.ts:1: import a;", "lf.ts:1: import b;"];
+		expect(await search({ pattern: ";$" })).toEqual(imports);
+		expect(await search({ pattern: "^import" })).toEqual(imports);
+		expect(await search({ pattern: "^next$" })).toEqual(["crlf.ts:2: next", "lf.ts:2: next"]);
+		// A search for the CR itself still finds the files that contain it.
+		expect(await search({ pattern: ";\\r$" })).toEqual(["crlf.ts:1: import a;"]);
+		expect(await search({ pattern: ";\r", literal: true })).toEqual(["crlf.ts:1: import a;"]);
+	});
+
+	it("skips a file with a line too long for the built-in search and searches the others", async () => {
+		const base = root();
+		await writeFile(join(base, "a.txt"), "needle\n");
+		await writeFile(join(base, "huge.txt"), Buffer.alloc(17 * 1024 * 1024, "x"));
+		await writeFile(join(base, "z.txt"), "needle\n");
+		const tool = createGrepToolDefinition(base, { searchBackend: "none" });
+		const { content } = await tool.execute("1", { pattern: "needle" });
+		expect(content[0]?.type === "text" && content[0].text.split("\n").sort()).toEqual([
+			"",
+			"[Some files or directories could not be read and were skipped]",
+			"a.txt:1: needle",
+			"z.txt:1: needle",
+		]);
+		await expect(tool.execute("2", { pattern: "needle", path: "huge.txt" })).rejects.toThrow("size limit");
+	});
+
 	posixOnly("uses an executable rg fixture with a /bin/sh shebang").test(
 		"standalone grep uses JavaScript without probing PATH",
 		async () => {

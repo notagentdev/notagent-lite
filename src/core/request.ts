@@ -20,7 +20,7 @@ function bashText(message: BashExecutionMessage): string {
 	else if (message.exitCode) text += `\n\nCommand exited with code ${message.exitCode}`;
 	if (message.truncated) {
 		const note = message.fullOutputPath
-			? `. Full output: ${message.fullOutputPath}`
+			? `. Full output: ${message.fullOutputPath}${message.fullOutputError ? ` (${message.fullOutputError})` : ""}`
 			: message.fullOutputError
 				? `. Could not save the full output: ${message.fullOutputError}`
 				: "";
@@ -126,6 +126,12 @@ export function projectRequestSystem(
 		: messages;
 }
 
+/**
+ * How long a server may keep a connection open without output of the model. Longer than the limit for a connection
+ * without any data, because a slow local model or a long hidden reasoning looks the same.
+ */
+const DEFAULT_EVENT_IDLE_MS = 900_000;
+
 export function streamRequest(
 	generation: Generation,
 	model: Model<string>,
@@ -133,13 +139,16 @@ export function streamRequest(
 	options: StreamOptions = {},
 	scope: "session" | "isolated" = "session",
 ) {
-	if (scope === "isolated") return generation.models.streamSimple(model, context, options);
-	const runner = generation.extensions;
 	const { settings } = generation;
+	const dataMs = settings.getConfiguredHttpIdleTimeoutMs();
+	const idle = { dataMs, eventMs: dataMs ?? DEFAULT_EVENT_IDLE_MS };
+	if (scope === "isolated") return generation.models.streamSimple(model, context, { ...options, idle });
+	const runner = generation.extensions;
 	const outgoing = (request: Context) => (settings.getBlockImages() ? withoutImages(request) : request);
 	const { beforeDispatch } = options;
 	return generation.models.streamSimple(model, outgoing(context), {
 		...options,
+		idle,
 		websocketConnectTimeoutMs: options.websocketConnectTimeoutMs ?? settings.getWebSocketConnectTimeoutMs(),
 		beforeDispatch:
 			beforeDispatch &&

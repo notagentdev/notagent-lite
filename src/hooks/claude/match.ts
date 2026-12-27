@@ -165,17 +165,76 @@ export function splitShell(source: string): ShellParts | undefined {
 const ASSIGNMENT = /^[A-Za-z_]\w*\+?=(?:'[^']*'|"(?:[^"\\]|\\.)*"|\$\([^)]*\)|`[^`]*`|\\.|[^\s'"\\])*(?:\s+|$)/;
 const WRAPPERS = [
 	/^(?:if|then|elif|else|while|until|do|!|\{)\s+/,
-	/^timeout\s+(?:-\S+\s+)*\d[\d.]*[smhd]?\s+/,
+	/^timeout\s+(?:(?:-[a-z]*[ks]|--kill-after|--signal)\s+\S+\s+|-\S+\s+)*[\d.]+[smhd]?\s+/,
 	/^time\s+(?:-p\s+)?/,
 	/^nice\s+(?:-n\s*-?\d+\s+|-\d+\s+|--adjustment=\S+\s+)?/,
 	/^(?:nohup|builtin|noglob)\s+/,
-	/^stdbuf\s+(?:-\S+\s+)+/,
+	/^stdbuf\s+(?:(?:-[ioe]|--(?:input|output|error))\s+\S+\s+|-\S+\s+)+/,
 	/^command\s+(?!-)/,
 	/^xargs\s+(?!-)/,
 ];
 
+const REDIRECTION = /(?:\d*(?:<<<|<<-?|<>|<&|>>|>\||>&|<|>)|&>>?)\s*/y;
+
+/** The words of a simple command as they are written, without redirections. */
+function shellWords(command: string): string[] {
+	const words: string[] = [];
+	let word = "";
+	let target = false;
+	const finish = () => {
+		if (!word) return;
+		if (!target) words.push(word);
+		target = false;
+		word = "";
+	};
+	for (let index = 0; index < command.length; ) {
+		const char = command[index] ?? "";
+		const group = command[index + 1] === "(" && /[$<>]/.test(char);
+		if (/\s/.test(char)) {
+			finish();
+			index++;
+			continue;
+		}
+		if (!group && (/[<>&]/.test(char) || (word === "" && /\d/.test(char)))) {
+			REDIRECTION.lastIndex = index;
+			if (REDIRECTION.test(command)) {
+				finish();
+				target = true;
+				index = REDIRECTION.lastIndex;
+				continue;
+			}
+		}
+		let end = index + 1;
+		if (char === "\\") end++;
+		else if (char === "'") end = command.indexOf("'", end) + 1;
+		else if (char === '"' || char === "`") end = closing(command, end, char);
+		else if (group) end = closing(command, index + 2, ")");
+		if (end <= 0) end = command.length;
+		word += command.slice(index, end);
+		index = end;
+	}
+	finish();
+	return words;
+}
+
+/** A word without its quotes, unless they hold spaces: those would look like the end of the word. */
+function unquoted(word: string): string {
+	const text = word.replace(
+		/\\([\s\S])|'([^']*)'|"((?:[^"\\]|\\[\s\S])*)"/g,
+		(...[, escaped, single, double]: (string | undefined)[]) =>
+			escaped ?? single ?? double?.replace(/\\(["\\$`])/g, "$1") ?? "",
+	);
+	return /\s/.test(text) ? word : text;
+}
+
+/** The ways to write a simple command that mean the same to Bash. */
+function bashSpellings(command: string): Set<string> {
+	const words = shellWords(command);
+	return new Set([command, words.join(" "), words.map(unquoted).join(" ")]);
+}
+
 /** A simple command and what is left of it without assignments and wrappers in front of it. */
-function* spellings(command: string): Generator<string> {
+function* withoutPrefixes(command: string): Generator<string> {
 	let text = command;
 	for (;;) {
 		yield text;
@@ -206,8 +265,10 @@ export function matchesCommand(pattern: string, command: string, dialect: "bash"
 	const commandNameOnly = /^\S+$/.test(normalized.replace(/\s*\*$/, "")) && !/\*./.test(normalized);
 	if (parts.dynamic && !commandNameOnly) return true;
 	return parts.commands.some((part) => {
-		for (const spelling of spellings(part)) {
-			if (expressions.some((expression) => expression.test(spelling))) return true;
+		for (const spelling of dialect === "bash" ? bashSpellings(part) : [part]) {
+			for (const text of withoutPrefixes(spelling)) {
+				if (expressions.some((expression) => expression.test(text))) return true;
+			}
 		}
 		return false;
 	});
@@ -224,7 +285,7 @@ function splitPowerShell(command: string): ShellParts | undefined {
 	return {
 		commands: masked
 			.split(/&&|\|\||[;|\n(){}]/)
-			.map((part) => restore(part).trim())
+			.flatMap((part) => [restore(part).trim(), restore(part.replace(/\s+/g, " ")).trim()])
 			.filter(Boolean),
 		dynamic: /\$/.test(masked) || texts.some((quote) => quote.startsWith('"') && quote.includes("$")),
 	};

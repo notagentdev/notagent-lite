@@ -67,7 +67,7 @@ export {
 	type UserMessageSelectorOptions,
 } from "./dialogs/simple-selectors.ts";
 export { taskMessageRenderer, taskToolRenderer } from "./dialogs/tasks.ts";
-export { layoutTree, TREE_FILTERS, type TreeFilter, type TreeRow } from "./dialogs/tree-model.ts";
+export { isBookkeeping, layoutTree, TREE_FILTERS, type TreeFilter, type TreeRow } from "./dialogs/tree-model.ts";
 export { TreeSelector, type TreeSelectorOptions } from "./dialogs/tree-selector.ts";
 export { diffInfoLine, renderDiffRows, washedAddedRow } from "./diff/diff.ts";
 export {
@@ -82,7 +82,7 @@ export {
 	usesWindowsKeybindings,
 } from "./keybindings.ts";
 export { ChatMarkdown, type MarkdownStats, type MarkdownStyle } from "./markdown/chat-markdown.ts";
-export { formatJsonAnswer, normalizeHeadings } from "./markdown/transform.ts";
+export { formatJsonAnswer } from "./markdown/transform.ts";
 export { BorderedLoader } from "./shared/bordered-loader.ts";
 export { DynamicBorder } from "./shared/dynamic-border.ts";
 export {

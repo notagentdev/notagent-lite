@@ -265,8 +265,9 @@ export interface ParsedSkillBlock {
 	userMessage: string | undefined;
 }
 
+/** Reads a message of `expandSkillCommand`. The text of the skill can contain a closing tag, so the last one counts. */
 export function parseSkillBlock(text: string): ParsedSkillBlock | null {
-	const match = /^<skill name="([^"]+)" location="([^"]+)">\n([\s\S]*?)\n<\/skill>(?:\n\n([\s\S]+))?$/.exec(text);
+	const match = /^<skill name="([^"]+)" location="([^"]+)">\n([\s\S]*)\n<\/skill>(?:\n\n([\s\S]+))?$/.exec(text);
 	const [, name, location, content, userMessage] = match ?? [];
 	if (name === undefined || location === undefined || content === undefined) return null;
 	return {

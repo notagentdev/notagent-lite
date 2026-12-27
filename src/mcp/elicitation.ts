@@ -60,12 +60,43 @@ const range = (min: unknown, max: unknown) =>
 		.filter(Boolean)
 		.join(" and ");
 
+/** `Date.parse` moves a day such as February 30 into the next month. */
+function isCalendarDay(text: string): boolean {
+	const time = Date.parse(text);
+	return !Number.isNaN(time) && new Date(time).toISOString().startsWith(text);
+}
+
 const FORMATS: Record<string, (text: string) => boolean> = {
 	email: (text) => /^[^\s@]+@[^\s@]+$/.test(text),
 	uri: (text) => URL.canParse(text),
-	date: (text) => /^\d{4}-\d{2}-\d{2}$/.test(text) && !Number.isNaN(Date.parse(text)),
-	"date-time": (text) => /^\d{4}-\d{2}-\d{2}T/i.test(text) && !Number.isNaN(Date.parse(text)),
+	date: (text) => /^\d{4}-\d{2}-\d{2}$/.test(text) && isCalendarDay(text),
+	"date-time": (text) =>
+		/^\d{4}-\d{2}-\d{2}T/i.test(text) && isCalendarDay(text.slice(0, 10)) && !Number.isNaN(Date.parse(text)),
 };
+
+/** The names of the choices, apart from each other even when a name contains commas. */
+function nameChoices(options: readonly Choice[]): string {
+	const labels = options.map(({ label }) => label);
+	return labels.join(labels.some((label) => label.includes(",")) ? " | " : ", ");
+}
+
+/** Splits typed text at the commas between choices. A name can contain commas, so longer names go first. */
+function pickChoices(text: string, options: readonly Choice[]): string[] | undefined {
+	const typed = text.trim();
+	const names = options
+		.flatMap(({ value, label }) => [
+			{ name: value, value },
+			{ name: label, value },
+		])
+		.sort((a, b) => b.name.length - a.name.length);
+	for (const { name, value } of names) {
+		if (!name || !typed.startsWith(name)) continue;
+		const rest = typed.slice(name.length).trimStart();
+		if (!rest) return [value];
+		const others = rest.startsWith(",") ? pickChoices(rest.slice(1), options) : undefined;
+		if (others) return [value, ...others];
+	}
+}
 
 /** Turns typed text into the value of a field, or explains what is wrong with it. */
 function readText(schema: Schema, text: string): { value: unknown } | { problem: string } {
@@ -80,9 +111,8 @@ function readText(schema: Schema, text: string): { value: unknown } | { problem:
 	}
 	if (type === "array") {
 		const options = isRecord(items) ? (choices(items) ?? []) : [];
-		const picked = text.split(",").map((name) => name.trim());
-		const values = picked.map((name) => options.find(({ value, label }) => name === value || name === label)?.value);
-		if (values.includes(undefined)) return { problem: `Choose from: ${options.map(({ label }) => label).join(", ")}` };
+		const values = pickChoices(text, options);
+		if (!values) return { problem: `Choose from: ${nameChoices(options)}` };
 		if (outside(values.length, schema.minItems, schema.maxItems))
 			return { problem: `The number of choices must be ${range(schema.minItems, schema.maxItems)}` };
 		return { value: values };
@@ -122,7 +152,7 @@ async function askField(
 	}
 	const fallback = schema.default === undefined ? undefined : String(schema.default);
 	const known = schema.type === "array" && isRecord(schema.items) ? choices(schema.items) : undefined;
-	const hint = known ? `Separate with commas: ${known.map(({ label }) => label).join(", ")}` : undefined;
+	const hint = known ? `Separate with commas: ${nameChoices(known)}` : undefined;
 	for (let problem = ""; ; ) {
 		const title = [heading, problem].filter(Boolean).join("\n");
 		const typed = await ui.input(title, fallback === undefined ? hint : plain(fallback), { signal });

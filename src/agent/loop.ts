@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, AssistantMessageEventStream, ToolResultMessage } from "@earendil-works/pi-ai";
 import { type AbortGrace, createAbortGrace } from "./abort-grace.ts";
@@ -21,6 +22,19 @@ function markFailed(message: AssistantMessage, error: unknown): AssistantMessage
 	};
 }
 
+/**
+ * Some OpenAI-compatible servers send tool calls without an id. The result has to name its call, so each one gets an
+ * id. It depends only on the position, because a stream can deliver the same call as several objects.
+ */
+function toolCallNamer() {
+	const prefix = `call_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
+	return (message: AssistantMessage) => {
+		for (const [index, block] of message.content.entries()) {
+			if (block.type === "toolCall" && !block.id) block.id = `${prefix}_${index}`;
+		}
+	};
+}
+
 async function receiveAssistant(
 	host: RunHost,
 	signal: AbortSignal,
@@ -40,6 +54,7 @@ async function receiveAssistant(
 		message: { ...(signal.aborted ? markAborted(message) : message), thinkingLevel: request.thinkingLevel },
 	});
 
+	const nameToolCalls = toolCallNamer();
 	const textOnly = host.repeatBreaker?.needsTextReply;
 	const receive = async () => {
 		const stream = await host.stream(request.model, request.context, {
@@ -55,6 +70,7 @@ async function receiveAssistant(
 		response = stream;
 		for await (const event of stream) {
 			if (expired.aborted) break;
+			nameToolCalls(event.type === "done" ? event.message : event.type === "error" ? event.error : event.partial);
 			switch (event.type) {
 				case "start":
 					partial = event.partial;

@@ -65,9 +65,9 @@ export class EditorDialog implements Component, Focusable {
 		} else this.editor.handleInput(data);
 	}
 
-	/** The current text, as an external edit or the host may need it. */
+	/** The current text with the content of pastes, as an external edit or the host may need it. */
 	getText(): string {
-		return this.editor.getText();
+		return this.editor.getExpandedText();
 	}
 
 	checkExpiry(): void {
@@ -105,7 +105,7 @@ export class EditorDialog implements Component, Focusable {
 	}
 
 	private async editExternally(open: (text: string) => Promise<ExternalEditResult>): Promise<void> {
-		const result = await open(this.editor.getText()).catch(
+		const result = await open(this.getText()).catch(
 			(error: unknown): ExternalEditResult => ({
 				kind: "failed",
 				message: `External editor failed: ${error instanceof Error ? error.message : String(error)}`,

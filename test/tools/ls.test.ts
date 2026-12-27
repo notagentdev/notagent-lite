@@ -1,4 +1,4 @@
-import { mkdir, readdir, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { localExists } from "../../src/tools/fs/paths.ts";
@@ -29,6 +29,21 @@ describe("ls", () => {
 			details: { entryLimitReached: 4 },
 		});
 		await expect(tool.execute("3", { path: "z" })).rejects.toThrow("Not a directory");
+	});
+
+	it.skipIf(process.platform === "win32")("lists links whose target cannot be read", async () => {
+		await writeFile(join(root(), "file"), "x");
+		await symlink(join(root(), "file", "child"), join(root(), "broken"));
+		await mkdir(join(root(), "locked", "inner"), { recursive: true });
+		await symlink(join(root(), "locked", "inner"), join(root(), "denied"));
+		await chmod(join(root(), "locked"), 0);
+		try {
+			await expect(createLsToolDefinition(root()).execute("1", {})).resolves.toMatchObject({
+				content: [{ text: "broken\ndenied\nfile\nlocked/" }],
+			});
+		} finally {
+			await chmod(join(root(), "locked"), 0o700);
+		}
 	});
 
 	it("TOOL-11 selects the alphabetical prefix of a large directory and truncates long names by bytes", async () => {

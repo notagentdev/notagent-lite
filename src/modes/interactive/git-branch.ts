@@ -1,10 +1,12 @@
 import { execFile } from "node:child_process";
 import { type FSWatcher, watch } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
+/** HEAD holds this when the repository keeps its refs in reftable files. */
+const REFTABLE_HEAD = "ref: refs/heads/.invalid";
 
 export async function watchGitBranch(
 	cwd: string,
@@ -28,8 +30,20 @@ export async function watchGitBranch(
 			return;
 		throw error;
 	}
+	const readHead = async () => (await readFile(head, { encoding: "utf8", signal })).trim();
+	const reftable = (await readHead()) === REFTABLE_HEAD;
+	/** The content that HEAD has in a repository without reftable files. */
+	const askGit = async () => {
+		const reference = await exec("git", ["symbolic-ref", "--quiet", "HEAD"], options).catch((error: unknown) => {
+			// This code reports a detached HEAD.
+			if (error instanceof Error && "code" in error && error.code === 1) return undefined;
+			throw error;
+		});
+		if (reference) return `ref: ${reference.stdout.trim()}`;
+		return (await exec("git", ["rev-parse", "HEAD"], options)).stdout.trim();
+	};
 	const refresh = async () => {
-		const content = (await readFile(head, { encoding: "utf8", signal })).trim();
+		const content = await (reftable ? askGit() : readHead());
 		if (!signal.aborted)
 			changed(
 				content.startsWith("ref: refs/heads/")
@@ -41,14 +55,24 @@ export async function watchGitBranch(
 	};
 	await refresh();
 	if (signal.aborted) return;
-	const watcher = watch(dirname(head), { signal, persistent: false }, (eventType, name) => {
-		if (name && name !== basename(head)) return;
-		void refresh().catch((error: unknown) => {
-			if (!signal.aborted) {
-				const detail = error instanceof Error ? error.message : String(error);
-				report(new Error(`Could not read Git HEAD after ${eventType}: ${detail}`, { cause: error }));
-			}
-		});
+	let running = Promise.resolve();
+	let waiting = false;
+	const directory = reftable ? join(dirname(head), "reftable") : dirname(head);
+	const watcher = watch(directory, { signal, persistent: false }, (eventType, name) => {
+		if (waiting || (!reftable && name && name !== basename(head))) return;
+		// Git changes several files at once. One more look after the current one is enough.
+		waiting = true;
+		running = running
+			.then(() => {
+				waiting = false;
+				return refresh();
+			})
+			.catch((error: unknown) => {
+				if (!signal.aborted) {
+					const detail = error instanceof Error ? error.message : String(error);
+					report(new Error(`Could not read Git HEAD after ${eventType}: ${detail}`, { cause: error }));
+				}
+			});
 	});
 	watcher.on("error", report);
 	return watcher;

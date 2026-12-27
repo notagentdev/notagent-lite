@@ -223,14 +223,16 @@ export class ModelRuntime implements Runtime {
 			if (extension) this.#checkPhysicalConflicts(id, composition);
 		} catch (error) {
 			if (!(error instanceof InvalidUserModel) || !this.#inScope(id)) throw error;
-			const { providers, deferred, credentialEnvironment } = this.#config;
+			const { providers, error: previous } = this.#config;
+			const problem = previous
+				? `${previous}\n${error.message}`
+				: `Invalid models.json (${this.#path}): ${error.message}`;
 			this.#config = {
-				providers: new Map(),
-				deferred,
-				credentialEnvironment,
-				error: `Invalid models.json (${this.#path}): ${error.message}`,
+				...this.#config,
+				providers: new Map([...providers].filter(([provider]) => provider !== id)),
+				error: problem,
 			};
-			for (const provider of providers.keys()) this.#publish(provider, undefined);
+			this.#publish(id, undefined);
 			composition = this.#compose(id);
 		}
 		if (composition) this.#publish(id, composition);

@@ -51,6 +51,8 @@ export class TreeSelector implements Component, Focusable {
 	private readonly maxVisible: number;
 	private filter: TreeFilter;
 	private query = "";
+	/** The last selected entry outside a search, for when a search or filter shows nothing. */
+	private origin: string | undefined;
 	private showLabelTimestamps = false;
 
 	constructor(ctx: DialogContext, options: TreeSelectorOptions) {
@@ -60,7 +62,8 @@ export class TreeSelector implements Component, Focusable {
 		this.maxVisible = options.maxVisible ?? DEFAULT_MAX_VISIBLE;
 		this.toolCalls = collectToolCalls(options.roots);
 		this.list = new ScrollList((row, selected) => this.renderRow(row, selected), this.maxVisible);
-		this.relayout(options.initialSelectedId ?? options.currentLeafId ?? undefined);
+		this.origin = options.initialSelectedId ?? options.currentLeafId ?? undefined;
+		this.relayout(this.origin);
 	}
 
 	get stats(): ScrollListStats {
@@ -97,7 +100,7 @@ export class TreeSelector implements Component, Focusable {
 		} else if (keys.matches(data, "app.tree.toggleLabelTimestamp")) {
 			this.showLabelTimestamps = !this.showLabelTimestamps;
 		} else if (keys.matches(data, "tui.editor.deleteCharBackward")) {
-			if (this.query !== "") this.setQuery(this.query.slice(0, -1));
+			if (this.query !== "") this.setQuery(withoutLastCharacter(this.query));
 		} else if (!this.handleFilterKey(data) && !this.list.handleNavigation(this.ctx, data)) {
 			const text = typedText(data);
 			if (text !== undefined) this.setQuery(this.query + text);
@@ -155,16 +158,24 @@ export class TreeSelector implements Component, Focusable {
 		else if (keys.matches(data, "app.tree.filter.cycleForward")) next = step(1);
 		else if (keys.matches(data, "app.tree.filter.cycleBackward")) next = step(-1);
 		else return false;
+		const selected = this.selectedEntry();
 		this.filter = next;
 		this.folded.clear();
-		this.relayout(this.list.selectedItem()?.node.entry.id);
+		this.relayout(selected);
 		return true;
 	}
 
 	private setQuery(query: string): void {
+		const selected = this.selectedEntry();
 		this.query = query;
 		this.folded.clear();
-		this.relayout(this.list.selectedItem()?.node.entry.id);
+		this.relayout(selected);
+	}
+
+	private selectedEntry(): string | undefined {
+		const selected = this.list.selectedItem()?.node.entry.id;
+		if (this.query === "") this.origin = selected ?? this.origin;
+		return selected ?? this.origin;
 	}
 
 	private foldOrUp(selected: TreeRow | undefined): void {
@@ -226,6 +237,11 @@ export class TreeSelector implements Component, Focusable {
 		const line = `${cursor}${theme.fg("dim", row.prefix)}${foldMark}${pathMark}${label}${time}${content}`;
 		return selected ? theme.bg("selectedBg", line) : line;
 	}
+}
+
+function withoutLastCharacter(text: string): string {
+	const last = [...new Intl.Segmenter().segment(text)].at(-1);
+	return text.slice(0, last?.index);
 }
 
 /** `id` when it is visible, else its closest visible ancestor (undefined when none is). */

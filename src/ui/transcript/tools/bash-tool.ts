@@ -5,7 +5,7 @@ import type { RenderContext } from "../context.ts";
 import type { EntryState } from "../entry-state.ts";
 import type { ToolItem } from "../items.ts";
 import { fileChangeRows } from "./file-changes.ts";
-import { expandHint, formatTimeout, resultText, stringArg, wrapRows } from "./parts.ts";
+import { expandHint, formatTimeout, resultText, stringArg, trimOutput, wrapRows } from "./parts.ts";
 import { toolBlock } from "./tool-shell.ts";
 
 const COLLAPSED_LINES = 5;
@@ -83,7 +83,7 @@ function outputRows(item: ToolItem, ctx: RenderContext, width: number): string[]
 	const text = resultText(resultWithoutNotice);
 	const legacy =
 		index === undefined && !item.partial && result?.content.length === 1 ? legacyTruncation(text, details) : undefined;
-	const output = (legacy?.output ?? text).trim();
+	const output = trimOutput(legacy?.output ?? text);
 	const warning = notice?.type === "text" ? notice.text : (legacy?.notice ?? truncationWarning(item));
 	const visual =
 		output === "" ? [] : output.split("\n").flatMap((line) => wrapRows(theme.fg("toolOutput", line), width));

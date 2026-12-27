@@ -540,6 +540,11 @@ export class SessionRuntime {
 		return this.generation.claude.hooks;
 	}
 
+	/** Whether `disableAllHooks` turns off the hooks of every format. */
+	get hooksDisabled(): boolean {
+		return this.generation.claude.disabled;
+	}
+
 	/** Waits for the SessionStart hooks. Returns the first prompt when one supplied it. */
 	async sessionReady(signal?: AbortSignal): Promise<string | undefined> {
 		const { claude } = this.generation;

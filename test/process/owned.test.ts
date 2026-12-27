@@ -117,7 +117,7 @@ posixOnly("requires POSIX process groups, signals, and process semantics").suite
 		const result = await execFileCaptured(node, ["-e", root], { cwd, ownTreeUntilExit: true, maxBytes: 100 });
 		const pid = Number(result.stdout.trim());
 		try {
-			expect(result.outcome).toEqual({ kind: "exited", code: 0, drained: true });
+			expect(result.outcome).toEqual({ kind: "exited", code: 0, drained: true, descendantsStopped: true });
 			expect(pid).toBeGreaterThan(0);
 			await expect
 				.poll(async () => {
@@ -162,7 +162,12 @@ posixOnly("requires POSIX process groups, signals, and process semantics").suite
 		});
 		const pid = Number(result.stdout.trim());
 		try {
-			expect(result.outcome).toEqual({ kind: "signaled", signal: "SIGTERM", drained: false });
+			expect(result.outcome).toEqual({
+				kind: "signaled",
+				signal: "SIGTERM",
+				drained: false,
+				descendantsStopped: true,
+			});
 			expect(pid).toBeGreaterThan(0);
 			await expect
 				.poll(async () => {

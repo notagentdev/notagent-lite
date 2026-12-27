@@ -288,6 +288,18 @@ it("defaults shell edits off and validates and persists the boolean", async () =
 	expect(invalid.drainErrors()[0]?.error.message).toContain("shellEdits");
 });
 
+it("saves the switch for Claude Code hooks without the plugins of the project", async () => {
+	await writeFile(global, JSON.stringify({ claudeHooks: { plugins: ["~/mine"] } }));
+	await writeFile(project, JSON.stringify({ claudeHooks: { plugins: ["./theirs"] } }));
+	const settings = await SettingsManager.create(cwd, agent, { projectTrusted: true });
+	settings.setClaudeHooks(true);
+	await settings.flush();
+	expect(JSON.parse(await readFile(global, "utf8"))).toEqual({
+		claudeHooks: { user: true, project: true, plugins: ["~/mine"] },
+	});
+	expect(settings.getClaudeHooks()).toEqual({ user: true, project: true, plugins: ["./theirs"] });
+});
+
 it("honors a trusted project override for automatic session naming", async () => {
 	await writeFile(project, '{"autoSessionName":false}');
 	expect((await SettingsManager.create(cwd, agent)).getAutoSessionName()).toBe(true);

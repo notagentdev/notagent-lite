@@ -39,10 +39,13 @@ export function createTaskToolDefinitions(tasks: ShellTaskManager): ToolDef[] {
 			].join("\n\n"),
 			parameters: listParameters,
 			async execute(...[, { all = false, limit = 20 }]) {
-				const listed = tasks.list(all, limit);
+				const found = tasks.list(all);
+				const listed = found.slice(0, limit);
+				const hidden = found.length - listed.length;
 				const header = all ? "Background tasks" : "Running background tasks";
 				const text = listed.length ? listed.map(renderTask).join("\n---\n") : "(none)";
-				return result(`${header} (${listed.length}):\n${text}`, { count: listed.length, all });
+				const note = hidden ? `\n\n[${hidden} more. Raise \`limit\` to see them.]` : "";
+				return result(`${header} (${listed.length}):\n${text}${note}`, { count: listed.length, all });
 			},
 		} satisfies TaskTool<typeof listParameters>,
 		{

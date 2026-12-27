@@ -3,6 +3,9 @@ import type { Theme } from "../../config/index.ts";
 import { pluralize } from "../text/format.ts";
 import { highlightCode } from "../theme/highlight.ts";
 
+/** Beyond this many changes the marks no longer help, and the time to find them grows with their square. */
+const MAX_WORD_CHANGES = 500;
+
 type Span = readonly [start: number, end: number];
 
 interface DiffLine {
@@ -137,25 +140,34 @@ function changedSpans(removed: DiffLine, added: DiffLine): [Span[], Span[]] {
 	const newText = added.content.replace(/\t/g, "   ");
 	const removedSpans: Span[] = [];
 	const addedSpans: Span[] = [];
+	/** The end of the compared part of the old text, in UTF-16 units and in characters. */
+	let oldEnd = 0;
 	let oldPosition = 0;
+	const advance = (end: number) => {
+		oldPosition += [...oldText.slice(oldEnd, end)].length;
+		oldEnd = end;
+	};
 	let newPosition = 0;
 	let firstRemoved = true;
 	let firstAdded = true;
-	for (const part of diffWords(oldText, newText)) {
+	for (const part of diffWords(oldText, newText, { maxEditLength: MAX_WORD_CHANGES }) ?? []) {
 		const length = [...part.value].length;
 		const leading = [...(/^\s*/.exec(part.value)?.[0] ?? "")].length;
 		if (part.removed) {
-			const start = oldPosition + (firstRemoved ? leading : 0);
+			advance(oldText.indexOf(part.value, oldEnd));
+			removedSpans.push([oldPosition + (firstRemoved ? leading : 0), oldPosition + length]);
+			advance(oldEnd + part.value.length);
 			firstRemoved = false;
-			oldPosition += length;
-			if (oldPosition > start) removedSpans.push([start, oldPosition]);
 		} else if (part.added) {
 			const start = newPosition + (firstAdded ? leading : 0);
 			firstAdded = false;
 			newPosition += length;
 			if (newPosition > start) addedSpans.push([start, newPosition]);
 		} else {
-			oldPosition += length;
+			// A common part has the spaces of the new text, so only its other characters lead through the old one.
+			let end = oldEnd;
+			for (const character of part.value.replace(/\s/g, "")) end = oldText.indexOf(character, end) + character.length;
+			advance(end);
 			newPosition += length;
 		}
 	}

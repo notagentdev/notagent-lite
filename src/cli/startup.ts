@@ -383,7 +383,7 @@ export async function buildServices(options: GenerationOptions) {
 			resources,
 			shell,
 			hookShell,
-			hooks: claudeConfig.config.disabled ? [] : hookConfig.hooks,
+			hooks: hookConfig.hooks,
 			claudeHooks: claudeConfig.config,
 			agentDir,
 			projectTrusted,

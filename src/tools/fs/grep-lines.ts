@@ -14,6 +14,13 @@ export interface GrepLine {
 
 const MAX_REGEX_LINE_BYTES = 16 * 1024 * 1024;
 
+class OversizedLineError extends Error {}
+
+/** Whether a pattern names the CR itself. Every other pattern sees CRLF as one line end. */
+export function namesCarriageReturn(pattern: string): boolean {
+	return /\r|\\(?:r|x0d|x\{0*d\}|u000d|u\{0*d\})/i.test(pattern);
+}
+
 async function* fileLines(path: string, signal?: AbortSignal): AsyncGenerator<string> {
 	const stream = createReadStream(path, { signal });
 	let parts: Buffer[] = [];
@@ -27,7 +34,8 @@ async function* fileLines(path: string, signal?: AbortSignal): AsyncGenerator<st
 			const end = newline < 0 ? buffer.length : newline;
 			const part = buffer.subarray(cursor, end);
 			length += part.length;
-			if (length > MAX_REGEX_LINE_BYTES) throw new Error(`Search line exceeds the built-in regex size limit: ${path}`);
+			if (length > MAX_REGEX_LINE_BYTES)
+				throw new OversizedLineError(`Search line exceeds the built-in regex size limit: ${path}`);
 			if (part.length) parts.push(part);
 			if (newline < 0) break;
 			yield Buffer.concat(parts, length).toString("utf8");
@@ -50,9 +58,10 @@ async function* searchFile(
 	let current = 0;
 	let shown = 0;
 	let trailing = 0;
-	for await (const text of fileLines(path, signal)) {
+	for await (const line of fileLines(path, signal)) {
 		checkAbort(signal);
 		const number = ++current;
+		const text = number === 1 ? line.replace(/^\uFEFF/, "") : line;
 		const match = test(text);
 		const row = { path: display, number, text, match };
 		if (match) {
@@ -90,7 +99,8 @@ export async function* grepLocal(
 	} catch (error) {
 		throw new Error(`Invalid JavaScript regular expression: ${String(error)}`, { cause: error });
 	}
-	const test = (line: string) => pattern.test(line);
+	const keepsCr = namesCarriageReturn(input.pattern);
+	const test = (line: string) => pattern.test(keepsCr ? line : line.replace(/\r$/, ""));
 	if (!directory) {
 		if ((await stat(root)).isFile()) yield* searchFile(root, basename(root), test, context, signal);
 		return;
@@ -101,7 +111,7 @@ export async function* grepLocal(
 			try {
 				yield* searchFile(path, relativePath, test, context, signal);
 			} catch (error) {
-				if (!isUnreadable(error)) throw error;
+				if (!isUnreadable(error) && !(error instanceof OversizedLineError)) throw error;
 				onSkip?.();
 			}
 		}

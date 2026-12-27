@@ -223,4 +223,4 @@ export function createAllTools(cwd: string, options?: ToolsOptions): Record<Tool
 
 export { type AttachmentImageOptions, attachedImage, readAttachment } from "./fs/attachment.ts";
 export { writePreviewLines } from "./fs/diff.ts";
-export { detectImage } from "./fs/image.ts";
+export { detectImage, inlineImage } from "./fs/image.ts";

@@ -203,7 +203,12 @@ for (const { shell, script, available } of [
 			const pid = Number(await readFile(join(cwd(), "child.pid"), "utf8"));
 			expect(Number.isInteger(pid) && pid > 0).toBe(true);
 			try {
-				expect(await processRun?.done).toEqual({ kind: "exited", code: 0, drained: false });
+				expect(await processRun?.done).toEqual({
+					kind: "exited",
+					code: 0,
+					drained: false,
+					descendantsStopped: true,
+				});
 				if (shell === "pwsh" && processRun) {
 					await Promise.all([finished(processRun.stdout), finished(processRun.stderr)]);
 				}

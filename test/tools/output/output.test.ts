@@ -109,6 +109,25 @@ test("spools huge output with pipe back-pressure and retains a bounded preview",
 	}
 });
 
+test("stops writing the output file at its limit, says so and keeps the tail", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "nal-output-test-"));
+	try {
+		const output = new OutputAccumulator({ maxLines: 2, tempDirectory: directory, maxFileBytes: 1000 });
+		for (let index = 0; index < 100; index++) await output.append(Buffer.from(`line ${index} ${"x".repeat(50)}\n`));
+		await output.finish();
+		const { content, fullOutputFile } = output.snapshot();
+		expect(content).toContain("line 99");
+		if (fullOutputFile?.kind !== "saved") throw new Error("Missing output file");
+		expect(fullOutputFile.error).toBe("Only the first 1000B of the output were saved");
+		const saved = await readFile(fullOutputFile.path, "utf8");
+		expect(saved.startsWith("line 0 ")).toBe(true);
+		expect(saved.length).toBeLessThan(1100);
+		expect(saved).toMatch(/\n\[Only the first 1000B of the output were saved\.\]\n$/);
+	} finally {
+		await rm(directory, { force: true, recursive: true });
+	}
+});
+
 test("reports an exclusive spooling failure and retains the tail", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "nal-output-test-"));
 	try {

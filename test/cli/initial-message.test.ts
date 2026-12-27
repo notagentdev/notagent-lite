@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { expect, it } from "vitest";
 import { prepareInitialMessage, readPipedStdin } from "../../src/cli/initial-message.ts";
 import { imageAttachment, resolveAttachments } from "../../src/modes/interactive/attachments.ts";
@@ -64,6 +65,34 @@ it("returns exit status 1 for a piped stream failure without sending a prompt", 
 	expect(result.stdout.text()).toBe("");
 	expect(result.stderr.text()).toContain("Could not read piped stdin: input disconnected");
 	expect(faux.state.callCount).toBe(0);
+});
+
+it("starts without stdin when an open pipe stays silent beside a prompt", async () => {
+	const { baseArgs, faux, run } = await fixture([fauxAssistantMessage("one"), fauxAssistantMessage("two")]);
+	const silent = piped();
+	const result = run([...baseArgs, "--no-session", "-p", "question"], { stdin: silent, stdinWaitMs: 50 });
+	expect(await result.done).toBe(0);
+	expect(result.stdout.text()).toContain("one");
+	expect(result.stderr.text()).toContain("No data on stdin");
+	expect(silent.listenerCount("data")).toBe(0);
+
+	// Input that has begun is read to its end, however slow it is.
+	const slow = piped();
+	const reading = run([...baseArgs, "--no-session", "-p", "question"], { stdin: slow, stdinWaitMs: 50 });
+	slow.write("begin ");
+	setTimeout(() => slow.end("end"), 300);
+	expect(await reading.done).toBe(0);
+	expect(reading.stderr.text()).toBe("");
+	expect(faux.state.callCount).toBe(2);
+});
+
+it("waits for stdin without a limit when it is the whole prompt", async () => {
+	const { baseArgs, run } = await fixture([fauxAssistantMessage("answer")]);
+	const stdin = piped();
+	const result = run([...baseArgs, "--no-session", "-p"], { stdin, stdinWaitMs: 50 });
+	setTimeout(() => stdin.end("late prompt"), 300);
+	expect(await result.done).toBe(0);
+	expect(result.stdout.text()).toContain("answer");
 });
 
 it("preserves whitespace-only stdin and its terminal newlines", async () => {

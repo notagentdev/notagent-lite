@@ -8,12 +8,22 @@ import type { Args } from "./args.ts";
 const MAX_STDIN_BYTES = 8 * 1024 * 1024;
 const MAX_ATTACHMENT_BYTES = 32 * 1024 * 1024;
 
-export async function readPipedStdin(stdin: Readable, signal?: AbortSignal): Promise<string> {
+/**
+ * Reads stdin to its end. With `silence`, a pipe without any data in that time counts as empty: a program that starts
+ * this one often leaves the pipe open and never writes to it.
+ */
+export async function readPipedStdin(
+	stdin: Readable,
+	signal?: AbortSignal,
+	silence?: { milliseconds: number; report: () => void },
+): Promise<string> {
 	signal?.throwIfAborted();
 	const chunks: Buffer[] = [];
 	let bytes = 0;
 	return new Promise((resolve, reject) => {
+		let timer: NodeJS.Timeout | undefined;
 		const cleanup = () => {
+			clearTimeout(timer);
 			stdin.off("data", onData).off("end", onEnd).off("error", onError).off("close", onClose);
 			signal?.removeEventListener("abort", onAbort);
 		};
@@ -23,6 +33,7 @@ export async function readPipedStdin(stdin: Readable, signal?: AbortSignal): Pro
 			reject(error);
 		};
 		const onData = (chunk: unknown) => {
+			clearTimeout(timer);
 			if (typeof chunk !== "string" && !(chunk instanceof Uint8Array)) {
 				fail(new Error("Piped stdin must contain text or bytes."));
 				return;
@@ -43,6 +54,14 @@ export async function readPipedStdin(stdin: Readable, signal?: AbortSignal): Pro
 		if (stdin.readableEnded) return onEnd();
 		if (stdin.destroyed) return onClose();
 		signal?.addEventListener("abort", onAbort, { once: true });
+		if (silence)
+			timer = setTimeout(() => {
+				cleanup();
+				// The pipe can still break later, which no longer matters.
+				stdin.pause().on("error", () => undefined);
+				silence.report();
+				resolve("");
+			}, silence.milliseconds);
 		stdin.on("error", onError).on("close", onClose).on("end", onEnd).on("data", onData);
 	});
 }

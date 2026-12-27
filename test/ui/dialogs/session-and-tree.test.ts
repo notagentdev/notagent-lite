@@ -301,6 +301,43 @@ describe("tree selector", () => {
 		expect(cancelled).toBe(1);
 	});
 
+	it("returns to the entry before a search without a match", () => {
+		const calls: string[] = [];
+		const selector = new TreeSelector(dialogContext(), {
+			roots: sampleTree(),
+			currentLeafId: "a3",
+			onSelect: (id) => calls.push(id),
+			onCancel: () => undefined,
+		});
+		const selectAfter = (query: string, clear: string) => {
+			typeText(selector, query);
+			expect(treeRows(selector).join("\n")).toContain("No entries found");
+			for (const _ of clear === KEY.escape ? [0] : query) selector.handleInput(clear);
+			selector.handleInput(KEY.enter);
+		};
+		// The first letter alone still matches other entries.
+		selectAfter("fzz", KEY.escape);
+		selectAfter("zz", KEY.backspace);
+		selector.handleInput(KEY.up);
+		selectAfter("zz", KEY.escape);
+		expect(calls).toEqual(["a3", "a3", "u3"]);
+	});
+
+	it("deletes a whole character of the search with one key press", () => {
+		const selector = new TreeSelector(dialogContext(), {
+			roots: sampleTree(),
+			currentLeafId: "a3",
+			onSelect: () => undefined,
+			onCancel: () => undefined,
+		});
+		const query = () => frame(selector.render(70))[3]?.replace("  Type to search:", "").trim();
+		typeText(selector, "a👍🏽e\u0301");
+		selector.handleInput(KEY.backspace);
+		expect(query()).toBe("a👍🏽");
+		selector.handleInput(KEY.backspace);
+		expect(query()).toBe("a");
+	});
+
 	it("selects an entry and edits labels through callbacks", () => {
 		const calls: string[] = [];
 		const roots = sampleTree();

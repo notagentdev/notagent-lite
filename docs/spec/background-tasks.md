@@ -49,3 +49,7 @@ session have no live task records. Logs remain available at their temporary path
 Code mode can start and inspect tasks through the same tools. A detached shell call returns
 `task_id`, `status`, `description`, capped `output` and the log path when available. A foreground
 shell call that returns when the command ends keeps its existing structured result.
+
+On POSIX the process group of a command ends with it. Processes that it left running, for example with `&` or `nohup`,
+are stopped. The result then carries `descendants_stopped` and a line that names `run_in_background`, and the notice of a
+background task carries the same note.

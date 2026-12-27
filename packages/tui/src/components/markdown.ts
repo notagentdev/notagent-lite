@@ -236,12 +236,53 @@ function removeHtmlCommentBlocks(tokens: Token[]): void {
 	}
 }
 
+/**
+ * marked asks for every `*` and `_` whether it opens emphasis, and the CJK rules answer by a search for its end through
+ * the rest of the paragraph. With many marks that have no end this takes quadratic time.
+ */
+const MAX_EMPHASIS_SEARCH = 1_000_000;
+
+interface EmphasisSearch {
+	/** Behind the last mark that can end an emphasis: one after a non-space character or before a CJK one. */
+	end: Record<"*" | "_", number>;
+	/** Characters that searches without a result went through. */
+	searched: number;
+}
+
+const emphasisSearches = new Map<string, EmphasisSearch>();
+
+function lastEmphasisEnd(source: string, mark: "*" | "_"): number {
+	for (let index = source.lastIndexOf(mark); index > 0; index = source.lastIndexOf(mark, index - 1)) {
+		const before = source.charAt(index - 1);
+		const canEnd = (before !== mark && /\S/.test(before)) || source.charCodeAt(index + 1) > 127;
+		if (canEnd) return index + 1;
+	}
+	return 0;
+}
+
+const cjkEmphasis = markedCjkFriendly().tokenizer?.emStrong;
+
+/** The emphasis of marked-cjk-friendly without searches that cannot find an end, and with a limit for the others. */
+function emStrong(this: Tokenizer, src: string, maskedSrc: string, prevChar?: string): Tokens.Em | Tokens.Strong | false | undefined {
+	const mark = src.charAt(0);
+	if (mark !== "*" && mark !== "_") return undefined;
+	let search = emphasisSearches.get(maskedSrc);
+	if (!search) {
+		search = { end: { "*": lastEmphasisEnd(maskedSrc, "*"), _: lastEmphasisEnd(maskedSrc, "_") }, searched: 0 };
+		emphasisSearches.set(maskedSrc, search);
+	}
+	if (maskedSrc.length - src.length >= search.end[mark] || search.searched > MAX_EMPHASIS_SEARCH) return undefined;
+	const token = cjkEmphasis?.call(this, src, maskedSrc, prevChar);
+	if (!token) search.searched += src.length;
+	return token;
+}
+
 const markdownParser = new Marked();
 markdownParser.setOptions({
 	tokenizer: new MarkdownTokenizer(),
 });
 markdownParser.use({
-	tokenizer: { emStrong: markedCjkFriendly().tokenizer?.emStrong },
+	tokenizer: { emStrong },
 	extensions: [...LATEX_MARKDOWN_EXTENSIONS],
 });
 
@@ -292,6 +333,7 @@ function lexReusingInline(source: string, previous: ReadonlyMap<string, Token> |
 	}
 	// Entries in a token shape collectTokenArrays does not know: lex them as lex() would.
 	for (; next < queue.length; next++) lexer.inlineTokens(queue[next].src, queue[next].tokens);
+	emphasisSearches.clear();
 	return { tokens, reusable };
 }
 
@@ -372,6 +414,8 @@ export interface MarkdownOptions {
 	transform?: (markdown: string, availableWidth: number) => string;
 	/** Render supported LaTeX math expressions as Unicode text (default: true). */
 	renderLatex?: boolean;
+	/** Show the `###` marks of headings from level 3 on (default: true). */
+	headingMarks?: boolean;
 	/** Render cramped tables as records. */
 	tableFallback?: "records";
 }
@@ -684,7 +728,8 @@ export class Markdown implements Component {
 				};
 
 				const headingText = this.renderInlineTokens(token.tokens || [], headingStyleContext);
-				const styledHeading = headingLevel >= 3 ? headingStyleFn(headingPrefix) + headingText : headingText;
+				const showMarks = headingLevel >= 3 && this.options.headingMarks !== false;
+				const styledHeading = showMarks ? headingStyleFn(headingPrefix) + headingText : headingText;
 				lines.push(styledHeading);
 				if (nextTokenType && nextTokenType !== "space") {
 					lines.push(""); // Add spacing after headings (unless space token follows)

@@ -48,7 +48,7 @@ and JSON sessions store and account model-created goals without automatic runs.
 | --- | --- |
 | `active` | The user or model creates a goal, or the user edits or resumes it with budget remaining. |
 | `paused` | The user or model pauses it, or an active run is interrupted. |
-| `blocked` | The model marks it blocked, an active or budget-limited goal sees a final run error, or three consecutive automatic runs finish with no text, thinking, or tool calls. User runs, productive runs, and outside goal changes including edits reset the empty-run count. |
+| `blocked` | The model marks it blocked, an active or budget-limited goal sees a final run error, or three consecutive automatic runs finish without a tool call other than `get_goal`. Text and thinking alone do not count as progress, because a model that waits for an answer would repeat them without end. User runs, runs with a tool call, and outside goal changes including edits reset the count. |
 | `budget_limited` | Usage reaches the budget. If the run makes another model request, the budget message is delivered once unless the crossing response called `update_goal`. This status takes precedence over manual pause and block. |
 | `complete` | The model marks the goal complete. |
 

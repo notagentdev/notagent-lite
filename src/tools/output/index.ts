@@ -12,6 +12,7 @@ export interface OutputAccumulatorOptions {
 	maxBytes?: number;
 	tempFilePrefix?: string;
 	tempDirectory?: string;
+	maxFileBytes?: number;
 	structuredMaxBytes?: number;
 	compactPreview?: boolean;
 }
@@ -33,6 +34,7 @@ export class OutputAccumulator {
 	private readonly preview?: StructuredOutput;
 	private readonly prefix: string;
 	private readonly directory: string | undefined;
+	private readonly maxFileBytes: number | undefined;
 	private readonly decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
 	private raw: Buffer[] = [];
 	private rawBytes = 0;
@@ -56,6 +58,7 @@ export class OutputAccumulator {
 		this.retainedBytes = this.maxBytes + 4;
 		this.prefix = options.tempFilePrefix ?? "notagent-lite-output";
 		this.directory = options.tempDirectory;
+		this.maxFileBytes = options.maxFileBytes;
 	}
 
 	private record(text: string) {
@@ -92,7 +95,7 @@ export class OutputAccumulator {
 	}
 
 	private spill(chunks: Buffer[], bytes: number): Promise<void> {
-		this.spool ??= new OutputSpool(this.prefix, this.directory);
+		this.spool ??= new OutputSpool(this.prefix, this.directory, this.maxFileBytes);
 		const spool = this.spool;
 		if (this.spoolFailed) return this.writes;
 		// Older custom operations can ignore the onData return value. Bound their write queue

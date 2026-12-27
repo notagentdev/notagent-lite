@@ -94,6 +94,27 @@ it("shows the fallback in the footer, then persists the generated title as sessi
 	await ui.quit();
 });
 
+it("keeps the pending title request when the user closes the /name dialog", async () => {
+	const { runtime, faux } = await fixture();
+	const release = deferred();
+	const hidden = script(faux, async () => {
+		await release.promise;
+		return fauxAssistantMessage("Generated title");
+	});
+	const ui = await open(runtime);
+	ui.terminal.enter("Choose a good name");
+	await vi.waitFor(() => expect(hidden).toHaveLength(1));
+	await ui.see("Conversation answer");
+	ui.terminal.enter("/name");
+	await ui.see("Session name");
+	ui.terminal.key("\x1b");
+	await vi.waitFor(() => expect(ui.screen()).not.toContain("Session name"));
+	expect(hidden[0]?.signal?.aborted).toBe(false);
+	release.resolve();
+	await vi.waitFor(() => expect(runtime.sessionName).toBe("Generated title"));
+	await ui.quit();
+});
+
 it.each(["slash command", "extension"] as const)(
 	"lets a manual name from the %s cancel the pending request",
 	async (source) => {

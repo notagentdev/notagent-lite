@@ -5,6 +5,7 @@ import { isMissing, readSession } from "./journal.ts";
 import { parseSessionHeader } from "./migrate.ts";
 import { SessionFormatError } from "./tree.ts";
 import type { SessionHeader, SessionInfo, SessionListProgress } from "./types.ts";
+import { hasCode } from "./writer-lock.ts";
 
 export function getSessionsDir(
 	agentDir = process.env.NOTAGENT_LITE_AGENT_DIR || join(homedir(), ".notagent-lite", "agent"),
@@ -28,6 +29,13 @@ export function pathsEqual(first: string, second: string): boolean {
 
 function matchesCwd(header: Pick<SessionHeader, "cwd">, cwd?: string): boolean {
 	return cwd === undefined || (Boolean(header.cwd) && pathsEqual(header.cwd, cwd));
+}
+
+const UNREADABLE = ["ENOENT", "ENOTDIR", "EISDIR", "ELOOP", "EACCES", "EPERM"];
+
+/** One file or directory that cannot be read must not hide the other sessions. */
+function isUnusable(error: unknown): boolean {
+	return error instanceof SessionFormatError || UNREADABLE.some((code) => hasCode(error, code));
 }
 
 async function sessionFiles(directory: string): Promise<string[]> {
@@ -60,7 +68,7 @@ async function readHeader(path: string): Promise<SessionHeader | undefined> {
 			await file.close();
 		}
 	} catch (error) {
-		if (isMissing(error) || error instanceof SessionFormatError) return undefined;
+		if (isUnusable(error)) return undefined;
 		throw error;
 	}
 }
@@ -72,7 +80,7 @@ export async function findMostRecentSession(sessionDir: string, cwd: string): Pr
 		try {
 			candidates.push({ path, modified: (await stat(path)).mtimeMs });
 		} catch (error) {
-			if (!isMissing(error)) throw error;
+			if (!isUnusable(error)) throw error;
 		}
 	}
 	candidates.sort((a, b) => b.modified - a.modified || b.path.localeCompare(a.path));
@@ -132,7 +140,7 @@ async function describeSession(path: string, cwd?: string, signal?: AbortSignal)
 		};
 	} catch (error) {
 		signal?.throwIfAborted();
-		if (isMissing(error) || error instanceof SessionFormatError) return undefined;
+		if (isUnusable(error)) return undefined;
 		throw error;
 	}
 }
@@ -146,7 +154,7 @@ async function projectSessionFiles(): Promise<string[]> {
 				try {
 					for (const file of await sessionFiles(join(root, entry.name))) files.push(file);
 				} catch (error) {
-					if (!(error instanceof Error && "code" in error && error.code === "ENOTDIR")) throw error;
+					if (!isUnusable(error)) throw error;
 				}
 			}
 		}

@@ -1,11 +1,5 @@
 import { readFile, stat } from "node:fs/promises";
-import {
-	type FauxResponseStep,
-	fauxAssistantMessage,
-	fauxThinking,
-	fauxToolCall,
-	getCurrentTools,
-} from "@earendil-works/pi-ai";
+import { type FauxResponseStep, fauxAssistantMessage, fauxToolCall, getCurrentTools } from "@earendil-works/pi-ai";
 import { expect, it, vi } from "vitest";
 import { parseArgs } from "../../src/cli/args.ts";
 import { startupBuiltins } from "../../src/cli/builtins.ts";
@@ -136,20 +130,37 @@ it("pauses an interrupted run and leaves the account and goal available", async 
 	expect(payloads).toHaveLength(1);
 });
 
-it("blocks after three consecutive automatic empty runs and resets the count after thinking", async () => {
+it("blocks after three consecutive automatic empty runs and resets the count after a tool call", async () => {
 	const empty = fauxAssistantMessage([]);
 	const { runtime, session, payloads } = await goalFixture([
 		empty,
 		empty,
-		fauxAssistantMessage(fauxThinking("Thinking")),
+		call("ls", { path: "." }),
+		empty,
 		empty,
 		empty,
 		empty,
 	]);
 	await runtime.prompt("/goal Empty work");
 	await runtime.waitForIdle();
-	expect(payloads).toHaveLength(6);
+	expect(payloads).toHaveLength(7);
 	await vi.waitFor(() => expect(readGoal(session.getBranch())?.goal.status).toBe("blocked"));
+});
+
+it("blocks after three automatic runs in a row that only talk, however often the goal is read", async () => {
+	const talk = Array.from({ length: 12 }, () => fauxAssistantMessage("I cannot continue. I need your answer."));
+	const { runtime, session, payloads } = await goalFixture([
+		fauxAssistantMessage("Starting"),
+		fauxAssistantMessage("Thinking about it"),
+		call("task_list"),
+		...talk.slice(0, 1),
+		call("get_goal"),
+		...talk,
+	]);
+	await runtime.prompt("/goal Work that needs an answer");
+	await runtime.waitForIdle();
+	await vi.waitFor(() => expect(readGoal(session.getBranch())?.goal.status).toBe("blocked"));
+	expect(payloads.length).toBeLessThan(10);
 });
 
 it("blocks a final provider error and can resume after it", async () => {

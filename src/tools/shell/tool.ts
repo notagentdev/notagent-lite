@@ -74,6 +74,9 @@ const outputSchema = Type.Object({
 	truncated: Type.Boolean(),
 	output_incomplete: Type.Optional(Type.Boolean()),
 	descendants_may_be_running: Type.Optional(Type.Boolean()),
+	descendants_stopped: Type.Optional(
+		Type.Boolean({ description: "Processes that the command left running were stopped when it ended" }),
+	),
 	termination_error: Type.Optional(Type.String()),
 	full_output_path: Type.Optional(Type.String({ description: "Full output, when truncated" })),
 	full_output_error: Type.Optional(
@@ -183,6 +186,7 @@ function localExecution(outcome: ProcessOutcome, timeout: number | undefined): B
 		exitCode,
 		...(outcome.drained ? {} : { outputIncomplete: true }),
 		...(outcome.descendantsMayBeRunning ? { descendantsMayBeRunning: true } : {}),
+		...(outcome.descendantsStopped ? { descendantsStopped: true } : {}),
 		...(outcome.terminationError ? { terminationError: outcome.terminationError.message } : {}),
 	};
 }
@@ -255,7 +259,7 @@ function outputDetails(snapshot: OutputSnapshot): Details {
 	return {
 		truncation: snapshot.truncation,
 		...(file?.kind === "saved" ? { fullOutputPath: file.path } : {}),
-		...(file?.kind === "failed" ? { fullOutputError: file.error } : {}),
+		...(file?.error ? { fullOutputError: file.error } : {}),
 	};
 }
 
@@ -264,7 +268,7 @@ function truncationNotice(snapshot: OutputSnapshot): string {
 	const file = snapshot.fullOutputFile;
 	const location =
 		file?.kind === "saved"
-			? `Full output: ${file.path}`
+			? `Full output: ${file.path}${file.error ? ` (${file.error})` : ""}`
 			: `Could not save the full output${file ? `: ${file.error}` : ""}`;
 	if (snapshot.headAndTail) return `[Condensed shell output. ${location}]`;
 	const start = truncation.totalLines - truncation.outputLines + 1;
@@ -333,7 +337,7 @@ function metadata(name: ToolName, cwd: string, options: ShellToolOptions, backen
 			}`
 		: "The optional timeout is in seconds.";
 	const background = tasks
-		? `\n\nWith \`run_in_background\` the command starts as a task and returns its ID immediately. A short \`description\` is required. Background commands default to ${DEFAULT_SHELL_TIMEOUT}s and allow up to ${MAX_BACKGROUND_TIMEOUT}s, or no deadline with \`disable_timeout\`. Use this for builds, tests, watchers and servers. The result arrives on its own. Keep working or end your turn instead of polling task_output. Use task_stop only to cancel.`
+		? `\n\nWith \`run_in_background\` the command starts as a task and returns its ID immediately. A short \`description\` is required. Background commands default to ${DEFAULT_SHELL_TIMEOUT}s and allow up to ${MAX_BACKGROUND_TIMEOUT}s, or no deadline with \`disable_timeout\`. Use this for builds, tests, watchers and servers. Processes that a command leaves running with \`&\` or \`nohup\` are stopped when it ends. The result arrives on its own. Keep working or end your turn instead of polling task_output. Use task_stop only to cancel.`
 		: "";
 	const preview = options.shellPreview
 		? `head and tail, capped at ${PREVIEW_LINES} lines or ${PREVIEW_BYTES / 1024}KB for foreground commands. Long output is condensed.`
@@ -375,7 +379,7 @@ function shellParameters(options: ShellToolOptions): ShellParameters {
 function quietText(snapshot: OutputSnapshot): string | undefined {
 	if (!snapshot.truncation.totalBytes) return "ok";
 	const file = snapshot.fullOutputFile;
-	if (file?.kind !== "saved") return undefined;
+	if (file?.kind !== "saved" || file.error) return undefined;
 	const lines = snapshot.truncation.totalLines;
 	return `ok (${lines} ${lines === 1 ? "line" : "lines"} of output saved to ${file.path})`;
 }
@@ -526,25 +530,34 @@ async function runCommand(
 	await output.finish();
 	emit();
 	const snapshot = output.finalSnapshot();
-	const { exitCode, outputIncomplete, descendantsMayBeRunning, terminationError } = execution;
+	const { exitCode, outputIncomplete, descendantsMayBeRunning, descendantsStopped, terminationError } = execution;
 	let text = snapshot.content || "(no output)";
 	if (outputIncomplete) {
 		text = withStatus(
 			text,
-			"[Output was cut off because a descendant kept a pipe open. A descendant may still be running.]",
+			`[Output was cut off because a descendant kept a pipe open.${descendantsStopped ? "" : " A descendant may still be running."}]`,
+		);
+	}
+	if (descendantsStopped) {
+		text = withStatus(
+			text,
+			`[Processes that the command left running were stopped when it ended.${tasks ? " To keep a process running, start it with run_in_background, without & or nohup." : ""}]`,
 		);
 	}
 	if (terminationError) text = withStatus(text, `[Process cleanup failed: ${terminationError}]`);
 	const cleanup = {
 		...(outputIncomplete ? { outputIncomplete } : {}),
 		...(descendantsMayBeRunning ? { descendantsMayBeRunning } : {}),
+		...(descendantsStopped ? { descendantsStopped } : {}),
 		...(terminationError ? { terminationError } : {}),
 	};
 	if (exitCode === null) {
 		throw shellFailure(snapshot, text, "Command terminated without an exit code");
 	}
 	const quietResult =
-		quietRun && exitCode === 0 && !outputIncomplete && !terminationError ? quietText(snapshot) : undefined;
+		quietRun && exitCode === 0 && !outputIncomplete && !descendantsStopped && !terminationError
+			? quietText(snapshot)
+			: undefined;
 	const { content, details } = quietResult
 		? { content: [{ type: "text" as const, text: quietResult }], details: undefined }
 		: shellOutput(snapshot, exitCode === 0 ? text : withStatus(text, `Command exited with code ${exitCode}`));
@@ -556,9 +569,10 @@ async function runCommand(
 		truncated: full.truncated,
 		...(outputIncomplete ? { output_incomplete: true } : {}),
 		...(descendantsMayBeRunning ? { descendants_may_be_running: true } : {}),
+		...(descendantsStopped ? { descendants_stopped: true } : {}),
 		...(terminationError ? { termination_error: terminationError } : {}),
 		...(full.truncated && file?.kind === "saved" ? { full_output_path: file.path } : {}),
-		...(full.truncated && file?.kind === "failed" ? { full_output_error: file.error } : {}),
+		...(full.truncated && file?.error ? { full_output_error: file.error } : {}),
 		exit_code: exitCode,
 		wall_time_seconds: Math.round((performance.now() - started) / 100) / 10,
 	};

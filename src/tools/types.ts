@@ -42,6 +42,7 @@ export interface BashToolDetails {
 	taskId?: string;
 	outputIncomplete?: boolean;
 	descendantsMayBeRunning?: boolean;
+	descendantsStopped?: boolean;
 	terminationError?: string;
 	truncation?: TruncationResult;
 	/** Index of the text block that carries the model-facing truncation notice. */
@@ -61,6 +62,7 @@ export interface BashExecutionResult {
 	exitCode: number | null;
 	outputIncomplete?: boolean;
 	descendantsMayBeRunning?: boolean;
+	descendantsStopped?: boolean;
 	terminationError?: string;
 }
 
@@ -529,7 +531,7 @@ export interface EditDiffError {
 }
 
 /** Where streamed output ended up: a complete file, or why it could not be saved. */
-export type OutputFileResult = { kind: "saved"; path: string } | { kind: "failed"; error: string };
+export type OutputFileResult = { kind: "saved"; path: string; error?: string } | { kind: "failed"; error: string };
 
 export type ToolRenderResultLike<TDetails> = {
 	content: (TextContent | ImageContent)[];

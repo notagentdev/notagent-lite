@@ -3,7 +3,7 @@ import type { Theme } from "../../config/index.ts";
 import { appendRows, blankRow } from "../text/layout.ts";
 import { getMarkdownTheme } from "../theme/component-themes.ts";
 import { openStreamingFence, type StreamingFence } from "./streaming-fence.ts";
-import { formatJsonAnswer, normalizeHeadings } from "./transform.ts";
+import { formatJsonAnswer } from "./transform.ts";
 
 /** How a markdown slot is drawn. */
 export interface MarkdownStyle {
@@ -195,7 +195,7 @@ export class ChatMarkdown {
 			this.style.defaultStyle?.(theme),
 			{
 				...this.style.options,
-				transform: normalizeHeadings,
+				headingMarks: false,
 				tableFallback: "records",
 			},
 		);

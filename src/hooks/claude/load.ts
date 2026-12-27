@@ -276,8 +276,11 @@ function mergedList(current: string[] | undefined, value: unknown): string[] | u
 export async function loadClaudeHooks(options: LoadClaudeHooksOptions): Promise<{
 	config: ClaudeHookConfig;
 	diagnostics: ClaudeHookDiagnostic[];
+	/** Settings files that exist but cannot be read. */
+	unreadable: ClaudeHookDiagnostic[];
 }> {
 	const diagnostics: ClaudeHookDiagnostic[] = [];
+	const unreadable: ClaudeHookDiagnostic[] = [];
 	const files = settingsSources(options);
 	const loaded: { hooks: ClaudeHook[]; foreign: boolean }[] = [];
 	let disabled = false;
@@ -285,8 +288,11 @@ export async function loadClaudeHooks(options: LoadClaudeHooksOptions): Promise<
 	let allowedHttpHookUrls: string[] | undefined;
 	let httpHookAllowedEnvVars: string[] | undefined;
 	for (const { path, foreign, anchor } of files) {
-		// The native loader and the settings manager read our own files too, and report what they cannot read.
-		const content = foreign ? await readObject(path, diagnostics) : await readObject(path, [], options.cleanSettings);
+		const faults: ClaudeHookDiagnostic[] = [];
+		const content = await readObject(path, faults, foreign ? undefined : options.cleanSettings);
+		unreadable.push(...faults);
+		// At the start the native loader and the settings manager report what they cannot read of our own files.
+		if (foreign) diagnostics.push(...faults);
 		if (!content) continue;
 		if (typeof content.disableAllHooks === "boolean") {
 			if (foreign) foreignDisabled = content.disableAllHooks;
@@ -314,6 +320,7 @@ export async function loadClaudeHooks(options: LoadClaudeHooksOptions): Promise<
 			...(disabled ? { disabled } : {}),
 		},
 		diagnostics,
+		unreadable,
 	};
 }
 

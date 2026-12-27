@@ -113,6 +113,29 @@ describe("file references", () => {
 		expect(await complete(`${directory}a`, "my dir/a.txt")).toBe('see @"my dir/a.txt" ');
 	});
 
+	it("replaces a closing quote directly behind the cursor", async () => {
+		const provider = new FileReferenceProvider(async () => ["my file.ts", "my.ts", "my dir/", "mydir/"]);
+		const complete = async (before: string, after: string, label: string) => {
+			const result = await provider.getSuggestions([before + after], 0, before.length, { signal });
+			const item = result?.items.find((candidate) => candidate.label === label);
+			if (!result || !item) throw new Error(`No suggestion ${label}`);
+			const edit = provider.applyCompletion([before + after], 0, before.length, item, result.prefix);
+			return `${edit.lines[0]?.slice(0, edit.cursorCol)}|${edit.lines[0]?.slice(edit.cursorCol)}`;
+		};
+		expect(await complete('see @"my', '" now', "my file.ts")).toBe('see @"my file.ts" | now');
+		expect(await complete('see @"my', '" now', "my.ts")).toBe("see @my.ts | now");
+		expect(await complete('see @"my', '" now', "mydir/")).toBe("see @mydir/| now");
+		// The quote still closes a directory that waits for its next segment.
+		expect(await complete('see @"my', '" now', "my dir/")).toBe('see @"my dir/|" now');
+		expect(await complete("say @my", '" now', "my.ts")).toBe('say @my.ts |" now');
+	});
+
+	it("quotes paths that an unquoted reference cannot hold", async () => {
+		const provider = new FileReferenceProvider(async () => ["a<b>.ts", "a.ts"]);
+		const result = await provider.getSuggestions(["@a"], 0, 2, { signal });
+		expect(result?.items.map(({ value }) => value).sort()).toEqual(['@"a<b>.ts"', "@a.ts"]);
+	});
+
 	it("drops results that arrive after the request was aborted", async () => {
 		const controller = new AbortController();
 		const provider = new FileReferenceProvider(async () => {

@@ -87,7 +87,10 @@ export function threadTitlePrompt(message: string): string {
 
 export function parseThreadTitle(response: string): string | undefined {
 	const clean = trimWhitespace(cleanTitleText(response));
-	const title = singleLine(clean.replace(/^["'`“”‘’]+|["'`“”‘’]+$/g, ""))
+	const unquoted = clean.replace(/^["'`“”‘’]+/, "");
+	// The mark of the sentence can stand behind the closing quote.
+	const end = unquoted === clean ? /["'`“”‘’]+$/ : /["'`“”‘’]+[.?!]*$/;
+	const title = singleLine(unquoted.replace(end, ""))
 		.replace(/[.?!]+$/, "")
 		.trimEnd();
 	return takeCharacters(title, TITLE_MAX_CHARS) || undefined;

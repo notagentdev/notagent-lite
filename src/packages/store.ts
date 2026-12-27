@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, realpath, rm, rmdir, writeFile } from "node:fs/promises";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
-import lockfile from "proper-lockfile";
+import { acquireLock } from "../config/index.ts";
 import { renameWithRetry, writeFileAtomic } from "../fs/index.ts";
 import { execFileCaptured } from "../process/index.ts";
 import { fileStat, isMissing, isRecord, readManifest, readText } from "./files.ts";
@@ -40,11 +40,7 @@ function legacyGitDirectory(root: string, source: Extract<ManagedSource, { kind:
 export async function withPackageLock<T>(root: string, action: () => Promise<T>): Promise<T> {
 	await mkdir(root, { recursive: true, mode: 0o700 });
 	const key = join(await realpath(root), ".packages");
-	const release = await lockfile.lock(key, {
-		realpath: false,
-		stale: 30_000,
-		retries: { retries: 600, minTimeout: 250, maxTimeout: 500 },
-	});
+	const release = await acquireLock(key, { retries: 600, minTimeout: 250, maxTimeout: 500 });
 	try {
 		for (const entry of await readdir(root)) {
 			if (/^\.remove-[A-Za-z0-9]+$/.test(entry)) await rm(join(root, entry), { recursive: true, force: true });
@@ -252,10 +248,19 @@ async function prepareGit(
 		await git([...clone, "--", source.url, path], stage, stage, local);
 	}
 	const fetchRef = source.ref ?? (previous ? "HEAD" : undefined);
+	let target = fetchRef ? "FETCH_HEAD" : "HEAD";
 	if (fetchRef) {
-		await git(["fetch", "--no-tags", "--no-recurse-submodules", "--", "origin", fetchRef], path, stage, local);
+		try {
+			await git(["fetch", "--no-tags", "--no-recurse-submodules", "--", "origin", fetchRef], path, stage, local);
+		} catch (error) {
+			// A server does not resolve an abbreviated commit, but a clone with all its commits does.
+			if (!/^[\da-f]{4,63}$/i.test(fetchRef)) throw error;
+			target = await git(["rev-parse", "--verify", "--quiet", `${fetchRef}^{commit}`], path, stage, local).catch(() => {
+				throw error;
+			});
+		}
 	}
-	await git(["reset", "--hard", fetchRef ? "FETCH_HEAD" : "HEAD"], path, stage, local);
+	await git(["reset", "--hard", target], path, stage, local);
 	const revision = await git(["rev-parse", "HEAD"], path, stage, local);
 	if (!/^(?:[\da-f]{40}|[\da-f]{64})$/.test(revision)) throw new Error("Git did not return a commit ID");
 	const manifest = await readManifest(join(path, "package.json"));

@@ -281,6 +281,24 @@ it("renders tools, changes their expansion, and runs shell commands in fullscree
 	await ui.quit();
 });
 
+it("puts a shell line back into the editor when another command is still running", async () => {
+	const { runtime, cwd } = await fixture();
+	const ui = await run(runtime);
+	const editor = () => runtime.extensionRunner.getUIContext().getEditorText();
+	const release = JSON.stringify(join(cwd, "release"));
+	ui.terminal.enter(
+		`!const t=setInterval(()=>{if(require("node:fs").existsSync(${release})){clearInterval(t);console.log("ended")}},20)`,
+	);
+	await vi.waitFor(() => expect(runtime.isBashRunning).toBe(true));
+	ui.terminal.enter("!second --flag");
+	await ui.see("A shell command is already running");
+	expect(editor()).toBe("!second --flag");
+	runtime.extensionRunner.getUIContext().setEditorText("");
+	await writeFile(join(cwd, "release"), "");
+	await vi.waitFor(() => expect(runtime.isBashRunning).toBe(false), { timeout: 5_000 });
+	await ui.quit();
+});
+
 it("asks the terminal for its background and fades the working shimmer toward it", async () => {
 	const answer = deferred();
 	const { runtime } = await fixture(
@@ -914,4 +932,37 @@ it("replaces provisional write and edit rows with the arguments actually execute
 	expect(await readFile(join(cwd, "proposed-edit.txt"), "utf8")).toBe("original");
 	await expect(readFile(join(cwd, "proposed-write.txt"))).rejects.toMatchObject({ code: "ENOENT" });
 	await ui.quit();
+});
+
+it("shows a promise error that an extension did not catch and goes on", async () => {
+	const { runtime } = await fixture([fauxAssistantMessage("still here")], {
+		extensions: [
+			{
+				name: "rejecting",
+				factory: (pi) => {
+					pi.registerCommand("reject", {
+						description: "Rejects later",
+						handler: async () => {
+							setTimeout(() => void Promise.reject(new Error("extension timer failed")), 0);
+						},
+					});
+				},
+			},
+		],
+	});
+	const listeners = process.listeners("unhandledRejection");
+	const ui = await run(runtime);
+	// Vitest's own listener would report the error as a failure of this file.
+	const own = process.listeners("unhandledRejection").filter((listener) => !listeners.includes(listener));
+	for (const listener of listeners) process.off("unhandledRejection", listener);
+	try {
+		expect(own).toHaveLength(1);
+		ui.terminal.enter("/reject");
+		await ui.see("extension timer failed");
+		ui.terminal.enter("hello");
+		await ui.see("still here");
+		await ui.quit();
+	} finally {
+		for (const listener of listeners) process.on("unhandledRejection", listener);
+	}
 });

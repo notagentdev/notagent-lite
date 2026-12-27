@@ -104,6 +104,16 @@ test("Takes the strictest permission decision", async () => {
 	expect(result.permission?.decision).toBe("deny");
 });
 
+test("An interactive session ignores defer, so the question of another hook stays", async () => {
+	const decide = (permissionDecision: string) =>
+		hook("PreToolUse", run(emit(specific("PreToolUse", { permissionDecision }))));
+	const hooks = [decide("defer"), decide("ask")];
+	const interactive = { interactive: true };
+	expect((await setup(hooks, interactive).dispatch("PreToolUse")).permission?.decision).toBe("ask");
+	expect((await setup([decide("defer")], interactive).dispatch("PreToolUse")).permission).toBeUndefined();
+	expect((await setup(hooks).dispatch("PreToolUse")).permission?.decision).toBe("defer");
+});
+
 test("onFailure block turns failures and timeouts into blocks", async () => {
 	const strict = { onFailure: "block" };
 	const { dispatch } = setup([
@@ -176,6 +186,18 @@ test("Background hooks report later, and asyncRewake wakes the model", async () 
 			expect.objectContaining({ wake: "wake up" }),
 		]),
 	);
+});
+
+test("Enforces a timeout on asyncRewake hooks but not on async hooks", async () => {
+	const late = (code: number) =>
+		command(`setTimeout(()=>{process.stdout.write('{"systemMessage":"late"}');process.exitCode=${code}},600)`);
+	const { dispatch, background } = setup([
+		hook("PostToolUse", run(late(2), { asyncRewake: true, timeout: 0.1 })),
+		hook("PostToolUse", run(late(0), { async: true, timeout: 0.1 })),
+	]);
+	await dispatch("PostToolUse");
+	await expect.poll(() => background.length, { timeout: 5_000 }).toBe(1);
+	expect(background).toMatchObject([{ context: ["late"] }]);
 });
 
 test("asyncRewake adds its message and summary, and waits when the process ends after the turn", async () => {

@@ -12,7 +12,7 @@ import {
 } from "../../process/index.ts";
 import { GREP_MAX_LINE_LENGTH } from "../output/index.ts";
 import type { GrepToolInput } from "../types.ts";
-import type { GrepLine } from "./grep-lines.ts";
+import { type GrepLine, namesCarriageReturn } from "./grep-lines.ts";
 import { checkAbort, hasCode, slashPath } from "./paths.ts";
 import { pathGlob } from "./walk.ts";
 
@@ -183,6 +183,8 @@ export async function* grepWithRipgrep(
 	if (process.platform === "win32") args.push("--ignore-file-case-insensitive");
 	if (input.ignoreCase) args.push("--ignore-case");
 	if (input.literal) args.push("--fixed-strings");
+	// With this option ripgrep refuses a pattern that contains a CR.
+	if (!namesCarriageReturn(input.pattern)) args.push("--crlf");
 	if (context) args.push("--context", String(context));
 	args.push("--", input.pattern, directory ? "." : root);
 	const matcher = input.glob && directory ? pathGlob(input.glob, false, true) : undefined;

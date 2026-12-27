@@ -93,6 +93,8 @@ export interface ClaudeDispatcherOptions extends HandlerPorts {
 	cwd: string;
 	/** The process ends after the turn, so `asyncRewake` hooks run like ordinary hooks. */
 	singleRun?: boolean;
+	/** A user can answer, so a call that a hook defers follows the other hooks. */
+	interactive?: boolean;
 	/** A directory for output that is too long for the conversation. */
 	outputDir: () => Promise<string>;
 	onBackground: (result: BackgroundResult) => void;
@@ -147,8 +149,13 @@ export class ClaudeHookDispatcher {
 		this.#config = options.config;
 	}
 
+	/** The active hooks: none while `disableAllHooks` is set. */
 	get hooks(): readonly ClaudeHook[] {
-		return [...this.#hooks, ...this.#skillHooks];
+		return this.disabled ? [] : [...this.#hooks, ...this.#skillHooks];
+	}
+
+	get disabled(): boolean {
+		return this.#config.disabled === true;
 	}
 
 	/** Takes over the hooks of changed settings files. Hooks of invoked skills stay. */
@@ -162,6 +169,12 @@ export class ClaudeHookDispatcher {
 		if (this.#skills.has(source)) return;
 		this.#skills.add(source);
 		this.#skillHooks.push(...hooks);
+	}
+
+	/** Takes over the skills of the dispatcher that this one replaces. */
+	inheritSkills(previous: ClaudeHookDispatcher): void {
+		for (const source of previous.#skills) this.#skills.add(source);
+		this.#skillHooks.push(...previous.#skillHooks);
 	}
 
 	has(event: ClaudeHookEvent): boolean {
@@ -251,6 +264,7 @@ export class ClaudeHookDispatcher {
 		const ports = { ...this.#options, config: this.#config };
 		let started: StartedCommand;
 		try {
+			// A background hook has no deadline unless it can wake the model.
 			const deadline = handler.asyncRewake ? timeoutMs(hook) : undefined;
 			started = await startCommand(hook, input, this.#options.cwd, ports, controller.signal, deadline);
 		} catch (error) {
@@ -353,9 +367,10 @@ export class ClaudeHookDispatcher {
 			const decision =
 				specific?.permissionDecision ??
 				(event === "PreToolUse" && output?.decision === "approve" ? ("allow" as const) : undefined);
+			if (specific?.updatedInput && decision !== "defer") updatedInput = specific.updatedInput;
+			if (decision === "defer" && this.#options.interactive) continue;
 			if (decision && (!permission || DECISIONS.indexOf(decision) < DECISIONS.indexOf(permission.decision)))
 				permission = { decision, reason: specific?.permissionDecisionReason ?? output?.reason, hook };
-			if (specific?.updatedInput && decision !== "defer") updatedInput = specific.updatedInput;
 		}
 		return {
 			runs,

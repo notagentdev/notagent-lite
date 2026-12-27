@@ -3,6 +3,8 @@ export type ProcessExit = { kind: "exited"; code: number } | { kind: "signaled";
 export interface ProcessCleanup {
 	terminationError?: Error;
 	descendantsMayBeRunning?: boolean;
+	/** The command ended by itself, and processes that it left running were stopped after it. */
+	descendantsStopped?: boolean;
 }
 
 export type ProcessOutcome =

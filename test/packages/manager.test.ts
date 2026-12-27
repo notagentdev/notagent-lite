@@ -253,6 +253,22 @@ it("installs separate git refs, updates the remote default branch, and removes t
 	expect(await readdir(join(getProjectPaths(cwd).dir, "packages"))).toEqual([]);
 }, 30_000);
 
+it("installs and updates a package at an abbreviated commit", async () => {
+	const { source, publish, first } = await gitFixture();
+	const { packages } = await manager();
+	await publish("second");
+	const pinned = await packages.install(`${source}@${first.slice(0, 8)}`);
+	expect(pinned).toMatchObject({ status: "installed", revision: first });
+	expect(await readFile(join(pinned.installedPath ?? "", "extensions", "main.ts"), "utf8")).toBe("first");
+	expect(await packages.update(`${source}@${first.slice(0, 8)}`)).toMatchObject({
+		results: [{ status: "unchanged", revision: first }],
+	});
+	expect(await packages.install(`${source}@0123abc`)).toMatchObject({
+		status: "error",
+		message: expect.stringContaining("git failed"),
+	});
+}, 30_000);
+
 it("installs a git package's runtime dependencies while keeping their lifecycle scripts disabled", async () => {
 	await pack("1.0.0");
 	const { source } = await gitFixture(join(dir, "fixture.tgz"));

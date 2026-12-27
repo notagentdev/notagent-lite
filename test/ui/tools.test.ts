@@ -38,7 +38,22 @@ describe("then_run", () => {
 	});
 });
 
+it.each(["constructor", "x.constructor", "src/a.toString", "b.__proto__"])("draws a write to the file %s", (path) => {
+	const item = tool("write", { path, content: "one line" }, { status: "success", result: textResult("ok") });
+	expect(frame(renderAlone(item, 60)).join("\n")).toContain("one line");
+});
+
 describe("bash tool", () => {
+	it("keeps the indent of the first output line", () => {
+		const table = "\n   \n      12 a.ts\n     345 b.ts\n     357 total\n\n";
+		const item = tool("bash", { command: "wc -l *.ts" }, { status: "success", result: textResult(table) });
+		const rows = frame(renderAlone(item, 60)).map((row) => row.trimEnd());
+		const first = rows.findIndex((row) => row.endsWith("12 a.ts"));
+		expect(rows[first]?.indexOf("12 a.ts")).toBe((rows[first + 1]?.indexOf("345 b.ts") ?? 0) + 1);
+		// The empty lines before it are gone.
+		expect(rows[first - 1]).toContain("wc -l");
+	});
+
 	it("shows the files that changed with their diffs under the output", () => {
 		const long = Array.from({ length: 12 }, (...[, index]) => `+${String(index + 1).padStart(2)} x`).join("\n");
 		const fileChanges = {

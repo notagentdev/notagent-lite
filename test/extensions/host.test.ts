@@ -943,3 +943,28 @@ it("replaces an owner's tool set in one refresh and restores the next owner of a
 	await flush();
 	expect(refreshTools).toHaveBeenCalledOnce();
 });
+
+it("recognizes a protected or taken shortcut in every spelling", async () => {
+	const register = (pi: ExtensionAPI, ...keys: Parameters<ExtensionAPI["registerShortcut"]>[0][]) => {
+		for (const key of keys) pi.registerShortcut(key, { description: key, handler: noop });
+	};
+	const loaded = await inline(
+		(pi) => register(pi, "esc", "return", "shift+ctrl+p", "alt+shift+x", "ctrl+y"),
+		(pi) => register(pi, "shift+alt+x"),
+	);
+	const runner = await bindHost(loaded, cwd, {});
+	const shortcuts = runner.getShortcuts({
+		"app.interrupt": "escape",
+		"tui.input.submit": "enter",
+		"app.model.cycleBackward": ["ctrl+shift+p"],
+		"tui.editor.yank": "ctrl+y",
+	});
+	expect([...shortcuts.keys()]).toEqual(["alt+shift+x", "ctrl+y"]);
+	const messages = runner.getShortcutDiagnostics().map(({ message }) => message);
+	expect(messages).toHaveLength(5);
+	expect(messages[0]).toContain("app.interrupt");
+	expect(messages[1]).toContain("tui.input.submit");
+	expect(messages[2]).toContain("app.model.cycleBackward");
+	expect(messages[3]).toContain("overrides tui.editor.yank");
+	expect(messages[4]).toContain("<inline:1>");
+});

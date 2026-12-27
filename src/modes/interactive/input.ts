@@ -1,6 +1,6 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { type EditorComponent, getNativeClipboard } from "@notagent-lite/tui";
-import type { QueuedInput } from "../../core/index.ts";
+import { PromptNotSavedError, type QueuedInput } from "../../core/index.ts";
 import type { AppKeybinding } from "../../ui/index.ts";
 import { type AppKeybindingsManager, CustomEditor, type ExternalEditResult } from "../../ui/index.ts";
 import { imageAttachment, resolveAttachments } from "./attachments.ts";
@@ -77,11 +77,17 @@ export function createInput(host: InputHost) {
 			}
 			if (text.startsWith("!")) {
 				attachments = [...images, ...attachments];
-				launch(() => host.shell(text));
+				launch(() =>
+					host.shell(text).catch((error: unknown) => {
+						if (signal.aborted) return;
+						restore([{ text: raw, images: [] }]);
+						host.notices.error(error, { restoredDraft: true });
+					}),
+				);
 				return;
 			}
 			try {
-				const resolved = /(?:^|\s)@\S/.test(text)
+				const resolved = text.includes("@")
 					? await resolveAttachments(text, runtime.sessionManager.getCwd(), imageOptions(), signal)
 					: { text, images: [] };
 				if (signal.aborted) return;
@@ -97,8 +103,9 @@ export function createInput(host: InputHost) {
 					})
 					.catch((error: unknown) => {
 						if (signal.aborted) return;
-						if (!accepted) restore([{ text: raw, images }]);
-						host.notices.error(error, { restoredDraft: !accepted });
+						const restoredDraft = !accepted || error instanceof PromptNotSavedError;
+						if (restoredDraft) restore([{ text: raw, images }]);
+						host.notices.error(error, { restoredDraft });
 					})
 					.finally(host.changed);
 			} catch (error) {

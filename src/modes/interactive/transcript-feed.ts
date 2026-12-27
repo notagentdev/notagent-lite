@@ -5,6 +5,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, AssistantMessageEvent, Usage } from "@earendil-works/pi-ai";
 import type { RuntimeEvent, SessionRuntime } from "../../core/index.ts";
 import { readFoldRecord } from "../../fold/index.ts";
+import { parseSkillBlock } from "../../resources/index.ts";
 import { estimateTokens, type SessionEntry } from "../../session/index.ts";
 import { previewEdit, TASK_NOTIFICATION_TYPE, writePreviewLines } from "../../tools/index.ts";
 import type {
@@ -362,10 +363,10 @@ export class TranscriptFeed {
 				this.groups.clear();
 				this.heldReads.clear();
 				const text = messageText(message.content);
-				const skill = /^<skill name="([^"]+)" location="[^"]*">\s*([\s\S]*?)<\/skill>\s*([\s\S]*)$/.exec(text);
-				if (skill?.[1] && skill[2] !== undefined)
-					this.upsert({ kind: "skill", id: `${id}:skill`, revision: 0, name: skill[1], content: skill[2] });
-				const body = skill ? (skill[3] ?? "") : text;
+				const skill = parseSkillBlock(text);
+				if (skill)
+					this.upsert({ kind: "skill", id: `${id}:skill`, revision: 0, name: skill.name, content: skill.content });
+				const body = skill ? (skill.userMessage ?? "") : text;
 				const images =
 					typeof message.content === "string" ? 0 : message.content.filter((part) => part.type === "image").length;
 				const display = [body, images ? `[${images} image attachment${images === 1 ? "" : "s"}]` : ""]

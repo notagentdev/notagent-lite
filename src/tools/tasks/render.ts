@@ -3,6 +3,9 @@ import type { DetachedShell, ShellTask, ShellTaskOutput, ShellTaskSnapshot } fro
 
 export const TASK_NOTIFICATION_TYPE = "notagent-lite.task-finished";
 
+const STOPPED_DESCENDANTS =
+	"note: Processes that the command left running were stopped when it ended. To keep a process running, make it the command itself, without & or nohup.";
+
 export function renderDetachedResult({ task, reason, output }: DetachedShell) {
 	const opening = {
 		deadline: "The command reached its foreground deadline and was moved to the background.",
@@ -44,6 +47,7 @@ export function renderTask(task: ShellTask): string {
 		...(task.exitCode === undefined ? [] : [`exit_code: ${task.exitCode}`]),
 		...(task.stopReason ? [`stop_reason: ${task.stopReason}`] : []),
 		...(task.cleanupError ? [`cleanup_error: ${task.cleanupError}`] : []),
+		...(task.descendantsStopped ? [STOPPED_DESCENDANTS] : []),
 		`${task.status === "running" ? "running_for" : "ran_for"}: ${elapsed}s`,
 	].join("\n");
 }
@@ -91,6 +95,7 @@ export function taskNotification({ task, output }: ShellTaskSnapshot) {
 			sentence,
 			...(task.exitCode === undefined ? [] : [`exit_code: ${task.exitCode}`]),
 			...(task.cleanupError ? [`cleanup_error: ${task.cleanupError}`] : []),
+			...(task.descendantsStopped ? [STOPPED_DESCENDANTS] : []),
 			...(output.path
 				? [
 						`<output-file path="${escapeAttribute(output.path)}" bytes="${output.totalBytes}">`,

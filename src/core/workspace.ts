@@ -44,10 +44,10 @@ export async function prepareWorkspace(
 	for (const diagnostic of [...(hookConfig?.diagnostics ?? []), ...(claudeConfig?.diagnostics ?? [])])
 		report({ type: "hook_load_diagnostic", diagnostic });
 	const claudeHooks = dependencies.claudeHooks ?? claudeConfig?.config;
-	const hooks = claudeHooks?.disabled ? [] : (dependencies.hooks ?? hookConfig?.hooks);
+	const hooks = dependencies.hooks ?? hookConfig?.hooks;
 	const hookShell =
 		dependencies.hookShell ??
-		((hooks?.length || claudeHooks?.hooks.length) && settings.getShellCommandPrefix() && shell.executable
+		((agentDir || hooks?.length || claudeHooks?.hooks.length) && settings.getShellCommandPrefix() && shell.executable
 			? await resolveShellBackend({ shell: shell.dialect, shellPath: shell.executable })
 			: shell);
 	const searchBackend = toolOptions?.searchBackend ?? (await resolveSearchBackend({ cwd, signal }));

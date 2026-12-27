@@ -84,16 +84,15 @@ export async function appendPromptHistory(path: string, entry: PromptHistoryEntr
 			if (process.platform !== "win32" && (mode & 0o777) !== 0o600) await file.chmod(0o600);
 			const separator = size && (await readTail(file, size, 1))[0] !== 10 ? "\n" : "";
 			if (maxBytes > 0 && size + separator.length + line.length > maxBytes) {
+				// One huge prompt must not push out all the others. Its session still holds it.
+				if (line.length > maxBytes / 2) return;
 				const keep = Math.floor(maxBytes * 0.8) - separator.length - line.length;
-				if (keep <= 0) replacement = line;
-				else {
-					// Include the preceding byte so a whole line at the cutoff can be kept.
-					const tail = await readTail(file, size, Math.min(size, keep + 1));
-					const newline = tail.indexOf(10);
-					const start = tail.length === size ? 0 : newline < 0 ? tail.length : newline + 1;
-					const retained = tail.subarray(start);
-					replacement = Buffer.concat([retained, Buffer.from(retained.length ? separator : ""), line]);
-				}
+				// Include the preceding byte so a whole line at the cutoff can be kept.
+				const tail = await readTail(file, size, Math.min(size, keep + 1));
+				const newline = tail.indexOf(10);
+				const start = tail.length === size ? 0 : newline < 0 ? tail.length : newline + 1;
+				const retained = tail.subarray(start);
+				replacement = Buffer.concat([retained, Buffer.from(retained.length ? separator : ""), line]);
 			} else {
 				await file.appendFile(separator ? Buffer.concat([Buffer.from(separator), line]) : line);
 			}

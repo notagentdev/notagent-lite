@@ -54,8 +54,33 @@ test.each([
 	["rm *", 'echo "open', true],
 	["rm *", "command -v rm", false],
 	["rm *", "xargs rm x", true],
+	["git push *", "timeout -k 5 10 git push origin", true],
+	["git push *", "timeout -s KILL --foreground 10 git push origin", true],
+	["git push *", "timeout --kill-after 5s --signal=TERM .5m git push origin", true],
+	["git push *", "stdbuf -o L -e0 git push origin", true],
+	["git push *", "timeout -k 5 10 git status", false],
+	["rm *", "rm\t-f x", true],
+	["rm *", ">/dev/null rm -f x", true],
+	["rm *", "2>&1 >> log rm -f x", true],
+	["rm *", "rm>/dev/null -f x", true],
+	["rm *", "&>/dev/null FOO='a b' rm -f x", true],
+	["rm *", '"rm" -f x', true],
+	["rm *", "\\rm -f x", true],
+	["rm *", "'rm -f x'", false],
+	["git push *", "git  push", true],
+	["git push *", "git 2>/dev/null push origin", true],
+	["git push *", "git\t'push' origin", true],
+	["git push *", "git > push status", false],
+	["git push *", "echo 'git  push'", false],
+	["echo * > *", "echo a > b", true],
+	["echo a  b", "echo a  b", true],
 ])("Bash pattern %j against %j is %j", (pattern, command, expected) => {
 	expect(matchesCommand(pattern, command, "bash")).toBe(expected);
+});
+
+test("Ignores additional spaces in PowerShell commands", () => {
+	expect(matchesCommand("git push *", "git  push\torigin", "powershell")).toBe(true);
+	expect(matchesCommand("git push *", "Write-Output 'git  push'", "powershell")).toBe(false);
 });
 
 test("Splits a command into its simple commands", () => {

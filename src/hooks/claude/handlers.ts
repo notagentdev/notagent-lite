@@ -62,7 +62,7 @@ export interface JudgeRequest {
 /** What the handlers need from the session. */
 export interface HandlerPorts {
 	projectDir: string;
-	config: Pick<ClaudeHookConfig, "allowedHttpHookUrls" | "httpHookAllowedEnvVars">;
+	config: Pick<ClaudeHookConfig, "allowedHttpHookUrls" | "httpHookAllowedEnvVars" | "disabled">;
 	/** The shell for each `shell` value; `gitBash` is false on Windows without Git Bash. */
 	shells: () => Promise<{ bash: ShellRunner; gitBash: boolean; powershell: () => Promise<ShellRunner> }>;
 	envFile: () => Promise<string>;
@@ -177,14 +177,14 @@ export interface StartedCommand {
 	strictExit: boolean;
 }
 
-/** Starts a command hook. Background hooks run without a deadline unless they can wake the model. */
+/** Starts a command hook. Without a deadline it runs until it ends or the signal stops it. */
 export async function startCommand(
 	hook: ClaudeHook & { handler: CommandHandler },
 	input: string,
 	cwd: string,
 	ports: HandlerPorts,
 	signal: AbortSignal,
-	deadline: number | undefined = timeoutMs(hook),
+	deadline: number | undefined,
 ): Promise<StartedCommand> {
 	const { handler, origin } = hook;
 	const values = placeholders(hook, ports.projectDir);
@@ -244,7 +244,7 @@ async function runCommand(
 	ports: HandlerPorts,
 	signal: AbortSignal,
 ): Promise<Verdict> {
-	const started = await startCommand(hook, input, cwd, ports, signal);
+	const started = await startCommand(hook, input, cwd, ports, signal, timeoutMs(hook));
 	return readCommand(hook, await captureCommand(started), started.strictExit);
 }
 

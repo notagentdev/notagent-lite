@@ -138,9 +138,20 @@ const SETTINGS_ENTRY_TYPES = new Set([
 ]);
 
 /**
- * Whether the filter shows an entry. Usage records never show; assistant messages without text only when they
- * failed or are the current leaf. The default view hides bookkeeping: settings changes, labels, custom entries
+ * Whether the default view hides an entry as bookkeeping: usage records, settings changes, labels, custom entries
  * (among them the context fold and unfold records) and hidden custom messages (fold reminders).
+ */
+export function isBookkeeping(entry: SessionEntry): boolean {
+	return (
+		entry.type === "usage" ||
+		SETTINGS_ENTRY_TYPES.has(entry.type) ||
+		(entry.type === "custom_message" && !entry.display)
+	);
+}
+
+/**
+ * Whether the filter shows an entry. Usage records never show; assistant messages without text only when they
+ * failed or are the current leaf.
  */
 function passesFilter(node: SessionTreeNode, filter: TreeFilter, currentLeafId: string | null): boolean {
 	const entry = node.entry;
@@ -150,7 +161,7 @@ function passesFilter(node: SessionTreeNode, filter: TreeFilter, currentLeafId: 
 		const failed = message.stopReason !== "stop" && message.stopReason !== "toolUse";
 		if (!hasText(message.content) && !failed) return false;
 	}
-	const bookkeeping = SETTINGS_ENTRY_TYPES.has(entry.type) || (entry.type === "custom_message" && !entry.display);
+	const bookkeeping = isBookkeeping(entry);
 	if (entry.type === "message" && entry.message.role === "system") return filter === "all";
 	switch (filter) {
 		case "user-only":

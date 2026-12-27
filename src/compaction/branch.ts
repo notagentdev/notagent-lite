@@ -115,7 +115,8 @@ export async function generateBranchSummary(
 	const budget = options.model.contextWindow - reserve - summaryRequestTokens(prompt(""));
 	const { conversation, fileOps } = withBranchEvidence(entries, budget, projectedMessages);
 	if (!conversation) {
-		if (entries.length === 0 && !projectedMessages?.length) return { summary: "No content to summarize", attempts: [] };
+		const messages = projectedMessages ?? branchMessages(entries);
+		if (!messages.some(serializeEvidence)) return { summary: "No content to summarize", attempts: [] };
 		const budgetError = new BranchSummaryBudgetError(budget);
 		return { error: budgetError.message, budgetError, attempts: [] };
 	}

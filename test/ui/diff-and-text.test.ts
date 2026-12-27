@@ -32,6 +32,31 @@ describe("diff rows", () => {
 		expect(added).not.toContain("\x1b[48;2;31;73;52m    ");
 	});
 
+	it.each([
+		["a  =  foo;", "a = bar;", "foo", "bar"],
+		["return   foo", "return bar", "foo", "bar"],
+		["if (a)  {  x( 1 ) }", "if (a) { x(2) }", "1", "2"],
+		["\u{1F600}   call(old)", "\u{1F600} call(fresh)", "old", "fresh"],
+	])("marks the changed word although the spaces in %j differ", (before, after, removedWord, addedWord) => {
+		const plain = createBuiltinTheme("dark", "256color");
+		const marked = renderDiffRows(plain, `-1 ${before}\n+1 ${after}`, undefined).map((row) =>
+			[...row.matchAll(/\x1b\[7m(.*?)\x1b\[27m/g)].map(([, words]) => words?.trim()),
+		);
+		expect(marked).toEqual([[removedWord], [addedWord]]);
+	});
+
+	it("draws a change of very long lines without a pause", () => {
+		const line = (offset: number) =>
+			Array.from({ length: 5000 }, (...[, index]) => `w${(index * offset) % 977}`).join(" ");
+		const started = performance.now();
+		const rows = renderDiffRows(theme, `-1 ${line(3)}\n+1 ${line(7)}`, undefined);
+		expect(performance.now() - started).toBeLessThan(1000);
+		expect(rows).toHaveLength(2);
+		// A small change in a long line still gets its marks.
+		const [removed] = renderDiffRows(theme, `-1 ${line(3)} old\n+1 ${line(3)} new`, undefined);
+		expect(removed).toContain("\x1b[48;2;89;35;31mold\x1b[48;2;74;34;29m");
+	});
+
 	it("uses inverse video for the emphasis without truecolour", () => {
 		const plain = createBuiltinTheme("dark", "256color");
 		const [, added] = renderDiffRows(plain, "-1 a b\n+1 a c", undefined);

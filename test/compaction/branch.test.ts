@@ -54,6 +54,19 @@ describe("branch summarization", () => {
 		expect(faux.state.callCount).toBe(0);
 	});
 
+	it("has nothing to summarize in a branch that holds only metadata", async () => {
+		const faux = provider(800);
+		const label = { type: "label", id: "l", parentId: null, timestamp, targetId: "u", label: "mark" } as const;
+		expect(
+			await generateBranchSummary(branch(label), {
+				model: faux.model,
+				signal: new AbortController().signal,
+				reserveTokens: 150,
+				streamFn: faux.stream,
+			}),
+		).toEqual({ summary: "No content to summarize", attempts: [] });
+	});
+
 	it("budgets the serialized text and never splits included tool evidence", () => {
 		const entries = branch(
 			user("u", "old".repeat(1000)),

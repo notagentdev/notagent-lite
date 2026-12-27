@@ -113,7 +113,7 @@ posixOnly("requires Bash background jobs and POSIX printf and sleep").test(
 		});
 		expect(result.details).toMatchObject({ outputIncomplete: true });
 		expect(result.content).toEqual([
-			{ type: "text", text: expect.stringMatching(/descendant kept a pipe open.*may still be running/) },
+			{ type: "text", text: expect.stringMatching(/descendant kept a pipe open\.\]\s+\[.*left running were stopped/) },
 		]);
 	},
 );

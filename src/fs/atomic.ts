@@ -6,7 +6,10 @@ import { setTimeout as delay } from "node:timers/promises";
 export interface AtomicWriteOptions {
 	mode?: number;
 	signal?: AbortSignal;
-	/** Keep an existing regular file's mode when an explicit mode is omitted. */
+	/**
+	 * Keep an existing regular file's mode when an explicit mode is omitted. A file with several hard links is written
+	 * in place, without the protection against a crash, because a replacement would leave the other names behind.
+	 */
 	preserveMode?: boolean;
 }
 
@@ -115,11 +118,11 @@ async function writeExclusive(path: string, data: string, { mode, signal }: Publ
 	}
 }
 
-async function existingFileMode(path: string): Promise<number | undefined> {
+async function existingFile(path: string): Promise<{ mode: number; links: number } | undefined> {
 	try {
 		const metadata = await stat(path);
 		if (!metadata.isFile()) throw new Error(`Cannot replace a non-regular file: ${path}`);
-		return metadata.mode & 0o7777;
+		return { mode: metadata.mode & 0o7777, links: metadata.nlink };
 	} catch (error) {
 		if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
 		throw error;
@@ -134,8 +137,13 @@ export async function writeFileAtomic(
 ): Promise<void> {
 	const { mode, signal, preserveMode } = options;
 	signal?.throwIfAborted();
-	const existingMode = preserveMode && mode === undefined ? await existingFileMode(path) : undefined;
-	const temporary = await writeTemporary(path, data, { mode, signal, existingMode });
+	const existing = preserveMode && mode === undefined ? await existingFile(path) : undefined;
+	if (existing && existing.links > 1) {
+		signal?.throwIfAborted();
+		// Opening empties the file, so cancellation can no longer interrupt the write.
+		return writeAndClose(await open(path, "w"), data, {});
+	}
+	const temporary = await writeTemporary(path, data, { mode, signal, existingMode: existing?.mode });
 	try {
 		await renameWithRetry(temporary, path, { signal }, io);
 	} catch (error) {

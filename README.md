@@ -32,6 +32,7 @@ To install on another machine without cloning, run `npm pack` in the checkout an
 ```sh
 notagent-lite                    # interactive
 notagent-lite -p "question"      # one answer, printed to stdout
+cat log | notagent-lite -p "why?"  # piped input goes before the question
 notagent-lite -c                 # continue the last session in this directory
 notagent-lite --list-models      # models of the providers you are signed in to
 ```
@@ -61,7 +62,10 @@ Local models run through Ollama (`ollama`, `http://127.0.0.1:11434/v1`) or LM St
 `LMSTUDIO_API_KEY`, or `CUSTOM_BASE_URL` and `CUSTOM_API_KEY`. The model list comes from the running server:
 Ollama offers its loaded models (all pulled ones when none is loaded), LM Studio its loaded models, each with the
 context window the server reports. The lists are read at startup (up to 15 seconds; `--offline` skips it) and
-right after `/login`. A `baseUrl` in `models.json` moves Ollama or LM Studio to another address.
+right after `/login`. A `baseUrl` in `models.json` moves Ollama or LM Studio to another address. A provider in
+`models.json` with a wrong value is left out and named in an error; the others still load.
+
+With `-p`, piped input that stays silent for 10 seconds is no longer waited for, and a warning says so.
 
 ## Features
 
@@ -73,21 +77,27 @@ right after `/login`. A `baseUrl` in `models.json` moves Ollama or LM Studio to 
   quotes a path with spaces. An unquoted `@name` that names no file stays plain text. In the interactive mode an
   image can also be pasted. Images are made smaller (2000x2000 at most by default) and converted to a format that
   providers accept, the same as in `read`. `"images": { "autoResize": false }` keeps their size, and
-  `"images": { "blockImages": true }` sends no image from the session to the model.
+  `"images": { "blockImages": true }` sends no image from the session to the model. An image from an MCP server is
+  always checked and made small enough; one that cannot be decoded is saved to a file instead.
 - **Shell deadlines and background tasks.** A shell command has a deadline (600 s by default). In the
   interactive and RPC modes a command that reaches it moves to the background instead of being killed,
   and `ctrl+b` moves the running command to the background by hand. The agent can also start a command
   in the background. When a task ends, the agent gets a notice and continues on its own. `task_list`,
-  `task_output` and `task_stop` manage running tasks. See [background tasks](docs/spec/background-tasks.md).
+  `task_output` and `task_stop` manage running tasks. On macOS and Linux, processes that a command leaves running
+  with `&` or `nohup` are stopped when it ends, and the result says so; a server belongs in a background task. A saved
+  output file holds at most 64 MB. See [background tasks](docs/spec/background-tasks.md).
 - **Context folding.** The agent folds finished work into a summary it writes itself. The original stays
   in the session file and can be unfolded or read again. Folds go oldest first, so the prompt cache
   before a fold stays valid. Each fold lists the results behind it, so the agent can read one back by its
   id. If the agent ignores the reminder to fold, notagent-lite folds on its own (switch: `/settings`,
   "Automatic folding"). The footer shows the cache hit rate (`CHR`). See
   [context folding](docs/spec/context-folding.md).
-- **Compaction** when the context window fills up, as in pi.
+- **Compaction** when the context window fills up, as in pi. A history that is larger than the model's window, for
+  example after a switch to a smaller model, is summarized in several requests. After a failed automatic
+  compaction the next attempt waits for some requests.
 - **Session goals.** `/goal <objective>` starts work that continues across turns until the goal is done,
-  stalls or reaches a budget. See [goals](docs/spec/goal.md).
+  stalls or reaches a budget. Three automatic turns in a row without a tool call count as stalled. See
+  [goals](docs/spec/goal.md).
 - **Problem reports in unattended runs.** In print, JSON and RPC mode the agent can report a problem with
   its task or environment (a missing file, a rejected credential, a tool that fails silently) with
   `report_problem`. Reports go to stderr and into the session file; the run continues.
@@ -106,7 +116,8 @@ right after `/login`. A `baseUrl` in `models.json` moves Ollama or LM Studio to 
   input in a form or send you to a web page.
 - **Sessions.** An append-only JSONL tree in pi's format under `~/.notagent-lite/agent/sessions/`.
   `/resume`, `/tree` and `/fork` navigate it. `/fork` and `/tree` put the chosen prompt back into the editor with
-  its images.
+  its images. A cut line or NUL bytes at the end of the file, as a crash or a power loss can leave them, are removed
+  when the session is opened, and a notice names the line. A prompt that could not be saved returns to the editor.
 - **Run modes.** Interactive, print (`-p`), JSON event stream (`--mode json`) and JSON Lines RPC
   (`--mode rpc`).
 - **File changes of shell commands.** In a Git repository, a shell command that changes files lists them
@@ -142,7 +153,10 @@ keeps them. If the file is a symbolic link, the file it points to is changed and
   `{"project": true}` for `.claude` in a trusted project, `{"plugins": ["<directory>"]}` for plugins. Default: none.
 - `disableAllHooks` turns off every hook.
 - `websocketConnectTimeoutMs` limits the time to open a WebSocket to a provider.
-- `httpProxy` and `httpIdleTimeoutMs` from pi are accepted but have no effect yet.
+- `httpIdleTimeoutMs` limits how long a provider may stay silent, before its answer and within it; then the request
+  fails and is retried. `"disabled"` waits without end, which a slow local model can need. Default: 5 minutes without any
+  data, and 15 minutes when the server only keeps the connection open without output of the model.
+- `httpProxy` from pi is accepted but has no effect yet.
 
 ## Orchestration
 

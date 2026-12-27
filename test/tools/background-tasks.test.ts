@@ -103,7 +103,37 @@ it("shares task IDs, list results, deadlines and foreground detachment across Ba
 		await manager.stop(firstId, "Test ended");
 	}
 	expect(manager.runningCount).toBe(0);
-	expect(manager.list(true, 20)).toHaveLength(4);
+	expect(manager.list(true)).toHaveLength(4);
+});
+
+it("lists the newest finished tasks first and says how many it leaves out", async () => {
+	const ids: string[] = [];
+	for (let index = 0; index < 3; index++) {
+		const { id } = await start("0");
+		await vi.waitFor(() => expect(manager.get(id)?.task.status).toBe("completed"), { timeout: 5_000 });
+		ids.push(id);
+	}
+	const running = await start(gated);
+	const list = required(createTaskToolDefinitions(manager).find(({ name }) => name === "task_list"));
+	const { runner } = await fixture();
+	const show = async (input: object) => {
+		const { content } = await list.execute(
+			"list",
+			input,
+			undefined,
+			undefined,
+			runner.createToolContext("x", undefined),
+		);
+		const text = content.map((part) => (part.type === "text" ? part.text : "")).join("");
+		return { text, order: [running.id, ...ids].filter((id) => text.includes(id)) };
+	};
+	const some = await show({ all: true, limit: 2 });
+	expect(some.order).toEqual([running.id, ids[2]]);
+	expect(some.text).toContain("2 more");
+	const every = await show({ all: true });
+	expect(every.order).toHaveLength(4);
+	expect(every.text).not.toContain("more");
+	expect(every.text.indexOf(ids[2] ?? "")).toBeLessThan(every.text.indexOf(ids[0] ?? ""));
 });
 
 it("starts immediately, lists only active tasks by default, and reports live and completed output", async () => {
@@ -204,7 +234,7 @@ it("keeps foreground structured results and leaves small foreground commands wit
 	const result = await tool().execute("fg", { command: "console.log('foreground'); process.exitCode = 8;" });
 	expect(result).toMatchObject({ isError: true, structuredContent: { exit_code: 8, output: "foreground\n" } });
 	expect(result.details).toBeUndefined();
-	expect(manager.list(true, 20)).toEqual([]);
+	expect(manager.list(true)).toEqual([]);
 	expect(notices).toEqual([]);
 });
 
@@ -319,4 +349,28 @@ it("puts the shell edit rule into the system prompt after the setting changes an
 	settings.setShellEdits(false);
 	await runtime.reload();
 	expect(runtime.systemPrompt).not.toContain(rule);
+});
+
+/** Leaves a process behind that holds no pipe, as `server > /dev/null 2>&1 &` does. */
+const leavesProcess = `
+	const { spawn } = require("node:child_process");
+	const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+	child.unref();
+	console.log("started " + child.pid);
+`;
+
+it.skipIf(process.platform === "win32")("says that processes left behind by a command were stopped", async () => {
+	const result = await tool().execute("shell", { command: leavesProcess });
+	const text = result.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+	const pid = Number(/started (\d+)/.exec(text)?.[1]);
+	expect(() => process.kill(pid, 0)).toThrow();
+	expect(text).toMatch(/left running.*were stopped.*run_in_background/s);
+	expect(result.structuredContent).toMatchObject({ exit_code: 0, descendants_stopped: true });
+
+	const clean = await tool().execute("shell", { command: "console.log('done')" });
+	expect(clean.content).toEqual([{ type: "text", text: "done\n" }]);
+
+	await start(leavesProcess);
+	await vi.waitFor(() => expect(notices).toHaveLength(1), 10_000);
+	expect(notices[0]?.content).toMatch(/left running.*were stopped/);
 });

@@ -572,6 +572,19 @@ it("drops invalid drafts from an extension boundary handler that throws after mu
 	);
 });
 
+it("leaves a branch that holds only metadata without asking for a summary", async () => {
+	const { runtime, session, faux } = await fixture([fauxAssistantMessage("first")]);
+	await runtime.prompt("one");
+	const target = required(session.getLeafId());
+	await session.appendLabelChange(target, "mark");
+	await session.appendThinkingLevelChange("high");
+	expect(session.getLeafId()).not.toBe(target);
+	expect(await runtime.navigateTree(target, { summarize: true })).toMatchObject({ cancelled: false });
+	expect(session.getLeafId()).toBe(target);
+	expect(session.getEntries().some(({ type }) => type === "branch_summary")).toBe(false);
+	expect(faux.state.callCount).toBe(1);
+});
+
 it("reports a typed branch-summary budget failure without moving the active leaf", async () => {
 	const { runtime, faux } = await fixture([fauxAssistantMessage("first"), fauxAssistantMessage("second")], {
 		models: [{ id: "small", contextWindow: 2300 }],

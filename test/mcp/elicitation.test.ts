@@ -185,3 +185,33 @@ it("asks the user, stops the time limit meanwhile and lets ElicitationResult cha
 	const blocked = await ask([hook("ElicitationResult", { action: "decline" })], ui);
 	expect(blocked.result).toContain('{"action":"decline"}');
 });
+
+it("lets the user pick choices whose names contain commas", async () => {
+	const items = { type: "string", enum: ["Smith, John", "Smith", "Doe, Jane", "A", "A, B", "B, C"] };
+	const pick = async (text: string) => {
+		const { ui, shown } = dialogs("Answer", text, undefined);
+		const { content } = await askUser(form({ who: { type: "array", items } }), ui, open, signal);
+		return { who: content?.who, hint: shown[1] };
+	};
+	expect(await pick("Smith, John, Doe, Jane")).toEqual({
+		who: ["Smith, John", "Doe, Jane"],
+		hint: "who|Separate with commas: Smith, John | Smith | Doe, Jane | A | A, B | B, C",
+	});
+	expect((await pick("Smith ,Doe, Jane")).who).toEqual(["Smith", "Doe, Jane"]);
+	expect((await pick("A, B, C")).who).toEqual(["A", "B, C"]);
+	expect((await pick("Smith, Jo")).who).toBeUndefined();
+	expect((await pick("Smithers")).who).toBeUndefined();
+});
+
+it.each([
+	["date", "2025-02-30", false],
+	["date", "2025-04-31", false],
+	["date", "2025-02-29", false],
+	["date", "2024-02-29", true],
+	["date-time", "2025-02-30T10:00:00Z", false],
+	["date-time", "2024-02-29T23:30:00-05:00", true],
+])("checks the calendar day of the %s %s", async (format, text, valid) => {
+	const { ui } = dialogs("Answer", text, undefined);
+	const answer = await askUser(form({ day: { type: "string", format } }), ui, open, signal);
+	expect(answer).toEqual(valid ? { action: "accept", content: { day: text } } : { action: "cancel" });
+});
