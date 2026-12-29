@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { Text } from "@notagent-lite/tui";
 import { afterEach, expect, it, vi } from "vitest";
-import { fixture, required } from "../../core/fixture.ts";
+import { fixture, required, text } from "../../core/fixture.ts";
 import { start } from "./harness.ts";
 
 let cancel: AbortController | undefined;
@@ -114,6 +114,38 @@ it("names, resumes, navigates, forks and starts a new session through the editor
 	ui.terminal.key("\r");
 	await vi.waitFor(() => expect(runtime.sessionId).not.toBe(original));
 	await ui.see("❯ primary prompt");
+	await ui.quit();
+});
+
+it("keeps the snapshot on /fork but reads a fresh @reference alongside a literal example", async () => {
+	const { cwd, runtime, payloads } = await fixture(
+		[fauxAssistantMessage("First reply"), fauxAssistantMessage("Fork reply"), fauxAssistantMessage("Fresh reply")],
+		{ persist: true, payload: true },
+	);
+	const file = join(cwd, "plan.txt");
+	await writeFile(file, "old plan");
+	const ui = await run(runtime);
+	const original = runtime.sessionId;
+	const lastPrompt = () => text(payloads.at(-1)?.findLast((message) => message.role === "user"));
+	ui.terminal.enter("Read @plan.txt");
+	await ui.see("First reply");
+	await vi.waitFor(() => expect(runtime.isIdle).toBe(true));
+	const first = lastPrompt();
+	expect(first).toContain("old plan");
+	await writeFile(file, "new plan");
+	ui.terminal.enter("/fork");
+	await ui.see("Fork from message");
+	ui.terminal.key("\r");
+	await vi.waitFor(() => expect(runtime.sessionId).not.toBe(original));
+	await ui.see("❯ Read @plan.txt");
+	ui.terminal.key("\r");
+	await ui.see("Fork reply");
+	await vi.waitFor(() => expect(runtime.isIdle).toBe(true));
+	expect(lastPrompt()).toBe(first);
+	// Even identical text can be deliberately pasted as an example in a fresh prompt.
+	ui.terminal.enter(first);
+	await ui.see("Fresh reply");
+	expect(lastPrompt()).toBe(`${first}\n\n<file path="plan.txt">\nnew plan\n</file>`);
 	await ui.quit();
 });
 

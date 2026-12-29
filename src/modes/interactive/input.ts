@@ -3,7 +3,7 @@ import { type EditorComponent, getNativeClipboard } from "@notagent-lite/tui";
 import { PromptNotSavedError, type QueuedInput } from "../../core/index.ts";
 import type { AppKeybinding } from "../../ui/index.ts";
 import { type AppKeybindingsManager, CustomEditor, type ExternalEditResult } from "../../ui/index.ts";
-import { imageAttachment, resolveAttachments } from "./attachments.ts";
+import { imageAttachment, resolveAttachments, snapshotPaths } from "./attachments.ts";
 import { createPromptHistory, type PromptHistoryHost } from "./prompt-history.ts";
 
 interface InputHost extends PromptHistoryHost {
@@ -23,6 +23,7 @@ export function createInput(host: InputHost) {
 	const { runtime } = host;
 	const history = createPromptHistory(host);
 	let attachments: ImageContent[] = [];
+	let restoredPaths = new Set<string>();
 	let escapeAt = Number.NEGATIVE_INFINITY;
 	let clearAt = Number.NEGATIVE_INFINITY;
 	let preparation = Promise.resolve();
@@ -47,10 +48,11 @@ export function createInput(host: InputHost) {
 		attachments = [...images, ...attachments];
 		host.notices.show(`Image attached (${attachments.length} pending).`);
 	};
-	const restore = (messages: QueuedInput[]) => {
+	const restore = (messages: QueuedInput[], paths?: ReadonlySet<string>) => {
 		if (!messages.length) return;
 		const editor = host.editor();
 		const draft = editor.getExpandedText?.() ?? editor.getText();
+		for (const path of paths ?? messages.flatMap(({ text }) => [...snapshotPaths(text)])) restoredPaths.add(path);
 		attach(messages.flatMap(({ images }) => images));
 		editor.setText([...messages.map(({ text }) => text), draft].filter(Boolean).join("\n\n"));
 	};
@@ -66,6 +68,8 @@ export function createInput(host: InputHost) {
 		if (text) history.record(text, editor);
 		const images = attachments;
 		attachments = [];
+		const paths = restoredPaths;
+		restoredPaths = new Set();
 		const signal = AbortSignal.any([generation.signal, host.signal]);
 		const start = async () => {
 			if (signal.aborted) return;
@@ -82,7 +86,7 @@ export function createInput(host: InputHost) {
 			}
 			try {
 				const resolved = /(?:^|\s)@\S/.test(text)
-					? await resolveAttachments(text, runtime.sessionManager.getCwd(), imageOptions(), signal)
+					? await resolveAttachments(text, runtime.sessionManager.getCwd(), imageOptions(), signal, paths)
 					: { text, images: [] };
 				if (signal.aborted) return;
 				let accepted = false;
@@ -98,13 +102,13 @@ export function createInput(host: InputHost) {
 					.catch((error: unknown) => {
 						if (signal.aborted) return;
 						const restoredDraft = !accepted || error instanceof PromptNotSavedError;
-						if (restoredDraft) restore([{ text: raw, images }]);
+						if (restoredDraft) restore([{ text: raw, images }], paths);
 						host.notices.error(error, { restoredDraft });
 					})
 					.finally(host.changed);
 			} catch (error) {
 				if (signal.aborted) return;
-				restore([{ text: raw, images }]);
+				restore([{ text: raw, images }], paths);
 				host.notices.error(error, { restoredDraft: true });
 			}
 		};
@@ -175,6 +179,7 @@ export function createInput(host: InputHost) {
 			else {
 				editor.setText("");
 				attachments = [];
+				restoredPaths.clear();
 				clearAt = now;
 			}
 			host.changed();
@@ -219,7 +224,10 @@ export function createInput(host: InputHost) {
 	const pasteImage = () => launch(paste);
 	return {
 		history,
-		attach,
+		restoreAttachments(text = "", images: ImageContent[] = []) {
+			restoredPaths = snapshotPaths(text);
+			attach(images);
+		},
 		reset(preserveDraft: boolean) {
 			generation.abort();
 			generation = new AbortController();
@@ -227,6 +235,7 @@ export function createInput(host: InputHost) {
 			escapeAt = clearAt = Number.NEGATIVE_INFINITY;
 			if (!preserveDraft) {
 				attachments = [];
+				restoredPaths.clear();
 				host.editor().setText("");
 			}
 		},

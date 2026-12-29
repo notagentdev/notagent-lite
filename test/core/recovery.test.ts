@@ -301,6 +301,21 @@ it("reports usage by request, cache-hit rate and context fill", async () => {
 	expect(stats.contextUsage?.tokens).toBeGreaterThan(0);
 });
 
+it("keeps the queued input lanes across reloads only within their original session", async () => {
+	const { runtime, faux } = await fixture();
+	await runtime.followUp("follow");
+	await runtime.steer("first");
+	await runtime.steer("second");
+	for (let i = 0; i < 2; i++) {
+		await runtime.reload();
+		expect(runtime.getSteeringMessages()).toEqual(["first", "second"]);
+		expect(runtime.getFollowUpMessages()).toEqual(["follow"]);
+		expect(faux.state.callCount).toBe(0);
+	}
+	await runtime.newSession();
+	expect(runtime.pendingMessageCount).toBe(0);
+});
+
 it("Cancelling a preflight compaction preserves the prompt without sending it", async () => {
 	const started = deferred();
 	let summarySignal: AbortSignal | undefined;
@@ -346,6 +361,9 @@ it("Cancelling a preflight compaction preserves the prompt without sending it", 
 	expect(faux.state.callCount).toBe(2);
 	expect(events.at(-1)).toMatchObject({ type: "agent_settled", aborted: false });
 
+	await runtime.reload();
+	expect(runtime.getFollowUpMessages()).toEqual(["stays queued"]);
+	expect(faux.state.callCount).toBe(2);
 	runtime.setAutoCompactionEnabled(false);
 	faux.appendResponses([fauxAssistantMessage("new answer"), fauxAssistantMessage("restored answer")]);
 	await runtime.prompt("next");

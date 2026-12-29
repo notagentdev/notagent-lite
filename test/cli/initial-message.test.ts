@@ -1,9 +1,10 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { expect, it } from "vitest";
 import { prepareInitialMessage, readPipedStdin } from "../../src/cli/initial-message.ts";
-import { imageAttachment, resolveAttachments } from "../../src/modes/interactive/attachments.ts";
+import { imageAttachment, resolveAttachments, snapshotPaths } from "../../src/modes/interactive/attachments.ts";
+import { posixOnly } from "../platform.ts";
 import { bmp, png, pngWidth } from "../tools/image-fixture.ts";
 import { fixture, piped } from "./fixture.ts";
 
@@ -92,6 +93,65 @@ it("sends @words that name no file as plain text", async () => {
 	await expect(resolveAttachments('see @"missing file"', cwd, resize, signal)).rejects.toThrow(
 		"Could not read @missing file",
 	);
+});
+
+posixOnly("requires POSIX parent traversal through a symbolic link").test(
+	"attaches the file reached through a symlink followed by ..",
+	async () => {
+		const { cwd } = await fixture();
+		await mkdir(join(cwd, "archive", "current"), { recursive: true });
+		await symlink(join(cwd, "archive", "current"), join(cwd, "current"), "dir");
+		await writeFile(join(cwd, "report.md"), "other report");
+		await writeFile(join(cwd, "archive", "report.md"), "archive report");
+		const path = "current/../report.md";
+		const cli = await prepareInitialMessage({ messages: [], fileArgs: [path] }, cwd);
+		const interactive = await resolveAttachments(`see @${path}`, cwd, resize, new AbortController().signal);
+		for (const text of [cli.initialMessage, interactive.text]) {
+			expect(text).toContain("archive report");
+			expect(text).not.toContain("other report");
+		}
+		const both = await resolveAttachments(`@report.md @${path}`, cwd, resize, new AbortController().signal);
+		expect(both.text).toContain("archive report");
+		expect(both.text).toContain("other report");
+	},
+);
+
+it("attaches the requested file alongside a manually typed example with the same path", async () => {
+	const { cwd } = await fixture();
+	await writeFile(join(cwd, "plan.txt"), "on disk");
+	const text = 'compare @plan.txt with this example\n\n<file path="plan.txt">\nexample\n</file>';
+	const result = await resolveAttachments(text, cwd, resize, new AbortController().signal);
+	const prior = snapshotPaths(text.replace("@plan.txt", "a file"));
+	expect(await resolveAttachments(text, cwd, resize, new AbortController().signal, prior)).toEqual(result);
+	expect(result.text).toBe(`${text}\n\n<file path="plan.txt">\non disk\n</file>`);
+});
+
+it("counts the same attachment only once against the byte limit across parent paths", async () => {
+	const { cwd } = await fixture();
+	await mkdir(join(cwd, "sub"));
+	await writeFile(join(cwd, "notes.md"), "x".repeat(3 * 1024 * 1024));
+	for (const text of ["@notes.md @sub/../notes.md", "@sub/../notes.md @notes.md"]) {
+		const result = await resolveAttachments(text, cwd, resize, new AbortController().signal);
+		expect(result.text.match(/<file path=/g)).toHaveLength(1);
+		expect(result.text).toContain(`<file path="${text.slice(1).split(" ")[0]}">`);
+	}
+});
+
+it("keeps a forked draft's editable snapshot once and resolves newly added references", async () => {
+	const { cwd } = await fixture();
+	const signal = new AbortController().signal;
+	await writeFile(join(cwd, "plan & notes"), "first version mentions @nested");
+	await writeFile(join(cwd, "nested"), "nested reference");
+	await writeFile(join(cwd, "extra"), "extra file");
+	const first = await resolveAttachments('use @"plan & notes"', cwd, resize, signal);
+	const restored = snapshotPaths(first.text);
+	await writeFile(join(cwd, "plan & notes"), "second version");
+	expect(await resolveAttachments(first.text, cwd, resize, signal, restored)).toEqual(first);
+	const edited = `${first.text.replace("first version", "edited snapshot")}\nreview @extra`;
+	const next = await resolveAttachments(edited, cwd, resize, signal, restored);
+	expect(next.text).toBe(`${edited}\n\n<file path="extra">\nextra file\n</file>`);
+	const refreshed = await resolveAttachments('use @"plan & notes"', cwd, resize, signal, restored);
+	expect(refreshed.text).toContain("second version");
 });
 
 it("rejects the same NUL-containing attachment in the CLI and interactive input", async () => {

@@ -2,13 +2,14 @@ import { parentPort, workerData } from "node:worker_threads";
 import photon from "@silvia-odwyer/photon-node";
 import type { ImageRequest, InlineImage } from "./image.ts";
 
-function makeInline({ bytes, mimeType, resize, options }: ImageRequest): InlineImage | null {
+function makeInline({ bytes, mimeType, resize, validate, options }: ImageRequest): InlineImage | null {
 	const inputType = mimeType.split(";")[0]?.trim().toLowerCase() ?? mimeType;
 	const canonicalType = inputType === "image/jpg" ? "image/jpeg" : inputType;
 	const convert = !["image/png", "image/jpeg", "image/gif", "image/webp"].includes(canonicalType);
 	const hints: string[] = [];
 	let outputType = convert ? "image/png" : canonicalType;
-	if (!resize && !convert) return { data: Buffer.from(bytes).toString("base64"), mimeType: outputType, hints };
+	if (!resize && !convert && !validate)
+		return { data: Buffer.from(bytes).toString("base64"), mimeType: outputType, hints };
 	const image = photon.PhotonImage.new_from_byteslice(bytes);
 	try {
 		const width = image.get_width();

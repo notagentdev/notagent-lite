@@ -67,9 +67,61 @@ const FORMATS: Record<string, (text: string) => boolean> = {
 	"date-time": (text) => /^\d{4}-\d{2}-\d{2}T/i.test(text) && !Number.isNaN(Date.parse(text)),
 };
 
+/** Resolve complete choice names from right to left. Two valid readings require an explicit list. */
+function choiceNames(text: string, names: Set<string>): unknown[] | undefined {
+	const tokens = text.split(",");
+	let span = 1;
+	for (const name of names) span = Math.max(span, name.split(",").length);
+	if (span === 1) return tokens.map((part) => part.trim());
+	if (text.startsWith("[") && !names.has(text)) {
+		try {
+			const list: unknown = JSON.parse(text);
+			if (Array.isArray(list)) return list;
+		} catch (error) {
+			if (!(error instanceof SyntaxError)) throw error;
+		}
+	}
+	// Each reachable start points just past its choice. -1 marks an ambiguous suffix.
+	const next = new Map<number, number>();
+	for (let i = tokens.length - 1; i >= 0; i--) {
+		let candidate = "";
+		for (let j = i; j < Math.min(tokens.length, i + span); j++) {
+			candidate += (i === j ? "" : ",") + tokens[j];
+			if (!names.has(candidate.trim()) || (j + 1 < tokens.length && !next.has(j + 1))) continue;
+			next.set(i, next.has(i) || next.get(j + 1) === -1 ? -1 : j + 1);
+		}
+	}
+	if (!next.has(0)) return tokens.map((part) => part.trim());
+	if (next.get(0) === -1) return undefined;
+	const selected: string[] = [];
+	for (let i = 0; i < tokens.length; ) {
+		const end = next.get(i) ?? tokens.length;
+		selected.push(tokens.slice(i, end).join(",").trim());
+		i = end;
+	}
+	return selected;
+}
+
 /** Turns typed text into the value of a field, or explains what is wrong with it. */
-function readText(schema: Schema, text: string): { value: unknown } | { problem: string } {
+function readText(schema: Schema, answer: string | unknown[]): { value: unknown } | { problem: string } {
 	const { type, items, format } = schema;
+	if (type === "array") {
+		const options = isRecord(items) ? (choices(items) ?? []) : [];
+		const names = new Set(options.flatMap(({ value, label }) => [value, label]));
+		const picked = Array.isArray(answer) ? answer : choiceNames(answer.trim(), names);
+		if (!picked) return { problem: 'Ambiguous choices. Enter a JSON list, e.g. ["Last, First", "Other"]' };
+		// The server supplies values in a default. The user sees the labels in the prompt.
+		const values = picked.map((name) => {
+			const label = options.find((option) => option.label === name);
+			const value = options.find((option) => option.value === name);
+			return (Array.isArray(answer) ? (value ?? label) : (label ?? value))?.value;
+		});
+		if (values.includes(undefined)) return { problem: `Choose from: ${options.map(({ label }) => label).join(", ")}` };
+		if (outside(values.length, schema.minItems, schema.maxItems))
+			return { problem: `The number of choices must be ${range(schema.minItems, schema.maxItems)}` };
+		return { value: values };
+	}
+	const text = String(answer);
 	if (type === "number" || type === "integer") {
 		const value = Number(text);
 		if (!Number.isFinite(value) || (type === "integer" && !Number.isInteger(value)))
@@ -77,15 +129,6 @@ function readText(schema: Schema, text: string): { value: unknown } | { problem:
 		if (outside(value, schema.minimum, schema.maximum))
 			return { problem: `The number must be ${range(schema.minimum, schema.maximum)}` };
 		return { value };
-	}
-	if (type === "array") {
-		const options = isRecord(items) ? (choices(items) ?? []) : [];
-		const picked = text.split(",").map((name) => name.trim());
-		const values = picked.map((name) => options.find(({ value, label }) => name === value || name === label)?.value);
-		if (values.includes(undefined)) return { problem: `Choose from: ${options.map(({ label }) => label).join(", ")}` };
-		if (outside(values.length, schema.minItems, schema.maxItems))
-			return { problem: `The number of choices must be ${range(schema.minItems, schema.maxItems)}` };
-		return { value: values };
 	}
 	if (outside([...text].length, schema.minLength, schema.maxLength))
 		return { problem: `The number of characters must be ${range(schema.minLength, schema.maxLength)}` };
@@ -120,16 +163,26 @@ async function askField(
 		const option = options[labels.indexOf(picked)];
 		return option ? { value: option.value } : {};
 	}
-	const fallback = schema.default === undefined ? undefined : String(schema.default);
 	const known = schema.type === "array" && isRecord(schema.items) ? choices(schema.items) : undefined;
-	const hint = known ? `Separate with commas: ${known.map(({ label }) => label).join(", ")}` : undefined;
+	const preset = known && Array.isArray(schema.default) ? schema.default : undefined;
+	const commas = known?.some(({ value, label }) => value.includes(",") || label.includes(","));
+	const labels = preset?.map((value) => known?.find((option) => option.value === value)?.label ?? value);
+	const fallback =
+		labels && commas
+			? JSON.stringify(labels)
+			: schema.default === undefined
+				? undefined
+				: String(labels ?? schema.default);
+	const hint = known
+		? `Separate with commas: ${known.map(({ label }) => label).join(commas ? " | " : ", ")}`
+		: undefined;
 	for (let problem = ""; ; ) {
 		const title = [heading, problem].filter(Boolean).join("\n");
 		const typed = await ui.input(title, fallback === undefined ? hint : plain(fallback), { signal });
 		if (typed === undefined) return undefined;
-		const text = typed.trim() ? typed : (fallback ?? "");
-		if (!text && !required) return {};
-		const result = text ? readText(schema, text) : { problem: "This field needs an answer" };
+		const answer = typed.trim() ? typed : (preset ?? fallback ?? "");
+		if (!answer && !required) return {};
+		const result = answer ? readText(schema, answer) : { problem: "This field needs an answer" };
 		if ("value" in result) return result;
 		problem = result.problem;
 	}

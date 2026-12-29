@@ -1,7 +1,6 @@
-import { resolve } from "node:path";
 import type { Readable } from "node:stream";
 import type { ImageContent } from "@earendil-works/pi-ai";
-import { expandHome } from "../config/index.ts";
+import { attachmentPath } from "../config/index.ts";
 import type { InitialMessages } from "../modes/index.ts";
 import type { Args } from "./args.ts";
 
@@ -59,9 +58,9 @@ export async function prepareInitialMessage(
 	let remaining = MAX_ATTACHMENT_BYTES;
 	for (const filename of args.fileArgs) {
 		signal?.throwIfAborted();
-		const path = resolve(cwd, expandHome(filename));
 		try {
 			const { readAttachment } = await import("../tools/index.ts");
+			const path = attachmentPath(filename, cwd);
 			const data = await readAttachment(path, remaining, { resize: resizeImages }, signal);
 			remaining -= data.size;
 			if (data.image) images.push(data.image);

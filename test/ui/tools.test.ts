@@ -38,6 +38,11 @@ describe("then_run", () => {
 	});
 });
 
+it.each(["constructor", "src/a.constructor", "b.__proto__"])("renders a write to %s as plain text", (path) => {
+	const item = tool("write", { path, content: "one line" }, { status: "success", result: textResult("ok") });
+	expect(frame(renderAlone(item, 60)).join("\n")).toContain("one line");
+});
+
 describe("bash tool", () => {
 	it("shows the files that changed with their diffs under the output", () => {
 		const long = Array.from({ length: 12 }, (...[, index]) => `+${String(index + 1).padStart(2)} x`).join("\n");

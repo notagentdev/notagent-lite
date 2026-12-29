@@ -502,6 +502,41 @@ it("Clearing the queue at drain startup prevents an empty turn and its settlemen
 	expect(beforeSettle).toHaveBeenCalledOnce();
 });
 
+it("resumes a legacy MCP result without resending its broken image or changing the stored original", async () => {
+	const { cwd, runtime, payloads } = await fixture([fauxAssistantMessage("ok"), fauxAssistantMessage("next")], {
+		payload: true,
+		models: [{ id: "vision", input: ["text", "image"] }],
+	});
+	const session = SessionManager.create(cwd, cwd);
+	const path = required(session.getSessionFile());
+	const valid = { type: "image" as const, mimeType: "image/png", data: png(2, 2).toString("base64") };
+	const broken = { ...valid, data: png(4, 4).subarray(0, 40).toString("base64") };
+	const call = fauxToolCall("capture", {});
+	await session.appendMessage({ role: "user", timestamp: Date.now(), content: "capture" });
+	await session.appendMessage(fauxAssistantMessage(call));
+	await session.appendMessage({
+		role: "toolResult",
+		toolCallId: call.id,
+		toolName: call.name,
+		isError: false,
+		timestamp: Date.now(),
+		details: { server: "demo", tool: "capture" },
+		content: [broken, valid],
+	});
+	await session.close();
+	await runtime.switchSession(path);
+	await runtime.prompt("continue");
+	await runtime.prompt("next");
+	expect(payloads).toHaveLength(2);
+	for (const payload of payloads) {
+		expect(payload.find((m) => m.role === "toolResult")?.content).toEqual([
+			{ type: "text", text: expect.stringContaining("Unreadable MCP image") },
+			valid,
+		]);
+	}
+	expect(JSON.stringify(await SessionManager.preview(path))).toContain(broken.data);
+});
+
 it("sends no attached image and no image of a tool result while images are blocked", async () => {
 	const { runtime, cwd, payloads, settings } = await fixture(
 		[

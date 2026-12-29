@@ -30,6 +30,13 @@ export function expandHome(input: string, home = homedir(), paths = path): strin
 	return input;
 }
 
+/** On POSIX the filesystem must follow symlinks before interpreting a later "..". */
+export function attachmentPath(input: string, cwd: string): string {
+	if (path.sep !== "/" || !input.split("/").includes("..")) return path.resolve(cwd, expandHome(input));
+	if (input.startsWith("~/")) return `${homedir()}/${input.slice(2)}`;
+	return path.isAbsolute(input) ? input : `${path.resolve(cwd)}/${input}`;
+}
+
 export function getAgentDir(options: ConfigPathOptions = {}): string {
 	const { env = process.env, homedir: home = homedir(), cwd = process.cwd(), path: paths = path } = options;
 	const override = env.NOTAGENT_LITE_AGENT_DIR;

@@ -783,7 +783,17 @@ export class SessionRuntime {
 						]);
 						old.observeHook({ event: "SessionEnd", reason });
 						await old.claude.end(reason);
-						if (reason === "reload") next.claude.inherit(old.claude);
+						if (reason === "reload") {
+							next.claude.inherit(old.claude);
+							next.pausedQueue = old.pausedQueue;
+							for (const { kind, message } of old.queue.snapshot()) {
+								const context = old.queuedContext.get(message);
+								if (context) next.queuedContext.set(message, context);
+								next.queue.enqueue(kind, message);
+							}
+							next.nextTurn.push(...old.nextTurn);
+							next.deferred.push(...old.deferred);
+						}
 						await old.claude.close();
 					} finally {
 						old.acceptJournalActions = false;

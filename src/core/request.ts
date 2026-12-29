@@ -2,14 +2,18 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
 	type Context,
 	getCurrentSystemMessage,
+	type ImageContent,
 	type Message,
 	type Model,
 	type SystemMessage,
+	type TextContent,
 	type Tool,
 } from "@earendil-works/pi-ai";
+import { isRecord } from "../config/index.ts";
 import { pinFoldFrontier } from "../fold/index.ts";
 import type { StreamOptions } from "../models/index.ts";
 import type { BashExecutionMessage } from "../session/index.ts";
+import { verifiedImage } from "../tools/index.ts";
 import type { Generation } from "./generation.ts";
 import { awaitPolicy } from "./policy.ts";
 
@@ -126,6 +130,41 @@ export function projectRequestSystem(
 		: messages;
 }
 
+const checkedMcpImages = new WeakMap<ImageContent, ImageContent | TextContent>();
+
+/** Older journals can contain undecodable MCP images. Repair only the outgoing copy. */
+async function checkMcpImages(context: Context, signal?: AbortSignal): Promise<Context> {
+	let messages: Message[] | undefined;
+	for (const [index, message] of context.messages.entries()) {
+		if (message.role !== "toolResult") continue;
+		const { details } = message;
+		if (!isRecord(details) || typeof details.server !== "string" || typeof details.tool !== "string") continue;
+		let content: typeof message.content | undefined;
+		for (const [i, block] of message.content.entries()) {
+			if (block.type !== "image") continue;
+			let checked = checkedMcpImages.get(block);
+			if (!checked) {
+				checked = (await verifiedImage(Buffer.from(block.data, "base64"), signal)) ?? {
+					type: "text",
+					text: "Unreadable MCP image omitted. The original is in the session journal.",
+				};
+				if (checked.type === "image" && checked.mimeType === block.mimeType && checked.data === block.data)
+					checked = block;
+				if (Object.isFrozen(block)) checkedMcpImages.set(block, checked);
+			}
+			if (checked !== block) {
+				content ??= message.content.slice();
+				content[i] = checked;
+			}
+		}
+		if (content) {
+			messages ??= context.messages.slice();
+			messages[index] = { ...message, content };
+		}
+	}
+	return messages ? { ...context, messages } : context;
+}
+
 export function streamRequest(
 	generation: Generation,
 	model: Model<string>,
@@ -141,12 +180,10 @@ export function streamRequest(
 	return generation.models.streamSimple(model, outgoing(context), {
 		...options,
 		websocketConnectTimeoutMs: options.websocketConnectTimeoutMs ?? settings.getWebSocketConnectTimeoutMs(),
-		beforeDispatch:
-			beforeDispatch &&
-			(async (route, request) => {
-				const replaced = await beforeDispatch(route, request);
-				return replaced && outgoing(replaced);
-			}),
+		beforeDispatch: async (route, request) => {
+			const replaced = await beforeDispatch?.(route, request);
+			return checkMcpImages(replaced ? outgoing(replaced) : request, options.signal);
+		},
 		onPayload: async (payload, physical) => {
 			const pinned = generation.folding ? pinFoldFrontier(payload, physical.api) : payload;
 			const changed = await options.onPayload?.(pinned, physical);

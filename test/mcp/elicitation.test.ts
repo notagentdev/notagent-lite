@@ -69,6 +69,46 @@ it("asks for every field of a form and repeats a question with an invalid answer
 	expect(shown[7]).toBe("tags|Separate with commas: One, two");
 });
 
+it("distinguishes a selected label from a different option's internal value and preserves the default", async () => {
+	const items = {
+		type: "string",
+		anyOf: [
+			{ const: "A", title: "B" },
+			{ const: "B", title: "C" },
+		],
+	};
+	const request = form({ tags: { type: "array", items, default: ["B"] } }, ["tags"]);
+	for (const [typed, expected] of [
+		["B", "A"],
+		["C", "B"],
+		["", "B"],
+	] as const) {
+		const { ui, shown } = dialogs("Answer", typed);
+		expect((await askUser(request, ui, open, signal)).content).toEqual({ tags: [expected] });
+		expect(shown[1]).toBe("tags|C");
+	}
+});
+
+it("keeps a multi-select default intact and asks again for ambiguous comma-separated answers", async () => {
+	const items = { type: "string", enum: ["Paris, Texas", "Paris", "Texas", "Lyon"] };
+	const request = form({ where: { type: "array", items, default: ["Paris, Texas"] } }, ["where"]);
+	const pick = async (...answers: string[]) => {
+		const { ui, shown } = dialogs("Answer", ...answers);
+		const result = await askUser(request, ui, open, signal);
+		return { result, shown };
+	};
+	expect((await pick("")).result.content).toEqual({ where: ["Paris, Texas"] });
+	const ambiguous = await pick("Paris, Texas", '["Paris","Texas"]');
+	expect(ambiguous.shown[2]).toContain("JSON list");
+	expect(ambiguous.result.content).toEqual({ where: ["Paris", "Texas"] });
+	expect((await pick('["Paris, Texas","Lyon"]')).result.content).toEqual({ where: ["Paris, Texas", "Lyon"] });
+	expect((await pick("Paris, Lyon")).result.content).toEqual({ where: ["Paris", "Lyon"] });
+	const people = { type: "string", enum: ["Smith", "Smith, John", "Doe, Jane"] };
+	const peopleForm = form({ names: { type: "array", items: people } });
+	const { ui } = dialogs("Answer", "Smith, John, Doe, Jane");
+	expect((await askUser(peopleForm, ui, open, signal)).content).toEqual({ names: ["Smith, John", "Doe, Jane"] });
+});
+
 it("separates declining from closing the dialog, and opens only web addresses", async () => {
 	expect(await askUser(form({}), dialogs("Decline").ui, open, signal)).toEqual({ action: "decline" });
 	expect(await askUser(form({}), dialogs(undefined).ui, open, signal)).toEqual({ action: "cancel" });

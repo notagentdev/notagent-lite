@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { constants, type Stats } from "node:fs";
 import { open, readFile, stat, truncate, writeFile } from "node:fs/promises";
 import { SessionProjectionError } from "./errors.ts";
 import {
@@ -18,6 +18,10 @@ import type { PendingToolCall, SessionEntry, SessionTailRecovery } from "./types
 import { acquireWriter, canonicalJournalPath, hasCode } from "./writer-lock.ts";
 
 type Writer = Awaited<ReturnType<typeof acquireWriter>>;
+
+function sameFile(a: Stats, b: Stats): boolean {
+	return a.dev === b.dev && a.ino === b.ino && a.birthtimeMs === b.birthtimeMs;
+}
 
 export function isMissing(error: unknown): boolean {
 	return hasCode(error, "ENOENT");
@@ -40,7 +44,8 @@ export class SessionJournal {
 	private readonly openFile: OpenSessionFile;
 	private tail = Promise.resolve();
 	private failed: { error: unknown; rollbackSize?: number } | undefined;
-	private size: number | undefined;
+	private disk: Stats | undefined;
+	private readonly prefix = createHash("sha256");
 	private separator: string;
 
 	private writer?: Writer;
@@ -68,6 +73,7 @@ export class SessionJournal {
 		}
 		const writer = await acquireWriter(path);
 		try {
+			const initial = await stat(writer.target);
 			const bytes = await readFile(writer.target);
 			if (bytes.length === 0 && !initializeEmpty) {
 				await writer.release();
@@ -86,14 +92,15 @@ export class SessionJournal {
 			}
 			if (decoded.migrated) {
 				const upgraded = encodeEntries([decoded.tree.header, ...decoded.tree.getEntries()]);
-				await publishSession(writer.target, upgraded, true, writer.assertHeld, openFile);
-				journal.size = Buffer.byteLength(upgraded);
+				journal.disk = await publishSession(writer.target, upgraded, true, writer.assertHeld, openFile);
+				journal.prefix.update(upgraded);
 			} else {
 				if (line !== undefined) {
 					await writer.assertHeld();
 					await truncate(writer.target, keptBytes);
 				}
-				journal.size = keptBytes;
+				journal.disk = line === undefined ? initial : await stat(writer.target);
+				journal.prefix.update(bytes.subarray(0, keptBytes));
 				journal.separator = content.endsWith("\n") ? "" : "\n";
 			}
 			if (line !== undefined)
@@ -183,7 +190,7 @@ export class SessionJournal {
 	}
 
 	get hasFile(): boolean {
-		return this.size !== undefined;
+		return this.disk !== undefined;
 	}
 
 	private enqueue<T>(work: () => Promise<T>): Promise<T> {
@@ -244,7 +251,7 @@ export class SessionJournal {
 		signal?.throwIfAborted();
 		const path = this.path;
 		if (!path) return;
-		if (this.size === undefined) {
+		if (this.disk === undefined) {
 			if (!this.tree.hasConversation && !entries.some(isConversationEntry)) return;
 			await this.createFile(path, encodeEntries([this.tree.header, ...this.tree.getEntries()]) + content, signal);
 			return;
@@ -252,14 +259,26 @@ export class SessionJournal {
 
 		const writer = this.writer;
 		if (!writer) throw new Error(`No writer lock for session: ${path}`);
-		const size = this.size;
+		const { size } = this.disk;
 		const bytes = this.separator + content;
 		let writeStarted = false;
 		try {
 			const file = await this.openFile(writer.target, constants.O_WRONLY | constants.O_APPEND);
 			try {
-				// Detect changes from writers that do not follow the journal lock protocol.
-				if ((await file.stat()).size !== size) throw new Error(`Session changed on disk: ${path}`);
+				const current = await file.stat();
+				if (current.size !== size) throw new Error(`Session changed on disk: ${path}`);
+				// Recheck the committed prefix only on external changes. A byte-identical restore is safe.
+				if (
+					!sameFile(this.disk, current) ||
+					this.disk.mtimeMs !== current.mtimeMs ||
+					this.disk.ctimeMs !== current.ctimeMs
+				) {
+					const actual = createHash("sha256")
+						.update(await readFile(writer.target, { signal }))
+						.digest();
+					if (!actual.equals(this.prefix.copy().digest())) throw new Error(`Session changed on disk: ${path}`);
+					this.disk = current;
+				}
 				await writer.assertHeld();
 				signal?.throwIfAborted();
 				writeStarted = true;
@@ -268,6 +287,12 @@ export class SessionJournal {
 				await file.close();
 			}
 			await writer.assertHeld();
+			const written = await stat(writer.target);
+			if (!sameFile(this.disk, written) || written.size !== size + Buffer.byteLength(bytes)) {
+				writeStarted = false; // Never truncate a replacement or another writer's records.
+				throw new Error(`Session changed on disk: ${path}`);
+			}
+			this.disk = written;
 		} catch (error) {
 			if (!writeStarted) {
 				if (!signal?.aborted || error !== signal.reason) this.failed = { error };
@@ -276,7 +301,7 @@ export class SessionJournal {
 			this.failed = { error, rollbackSize: size };
 			try {
 				await writer.assertHeld();
-				await truncate(writer.target, size);
+				await this.rollback(writer.target, size);
 				this.failed = { error };
 			} catch (rollbackError) {
 				const combined = new AggregateError([error, rollbackError], `Could not roll back session append: ${path}`);
@@ -285,17 +310,28 @@ export class SessionJournal {
 			}
 			throw error;
 		}
-		this.size += Buffer.byteLength(bytes);
+		this.prefix.update(bytes);
 		this.separator = "";
+	}
+
+	private async rollback(target: string, size: number): Promise<void> {
+		const file = await open(target, constants.O_WRONLY);
+		try {
+			if (!this.disk || !sameFile(this.disk, await file.stat())) throw new Error(`Session changed on disk: ${target}`);
+			await file.truncate(size);
+			this.disk = await file.stat();
+		} finally {
+			await file.close();
+		}
 	}
 
 	private async createFile(path: string, content: string, signal?: AbortSignal): Promise<void> {
 		let writer: Writer | undefined;
 		try {
 			writer = await acquireWriter(path);
-			await publishSession(writer.target, content, false, writer.assertHeld, this.openFile, signal);
+			this.disk = await publishSession(writer.target, content, false, writer.assertHeld, this.openFile, signal);
 			this.writer = writer;
-			this.size = Buffer.byteLength(content);
+			this.prefix.update(content);
 		} catch (error) {
 			if (!signal?.aborted || error !== signal.reason) this.failed = { error };
 			if (writer) await releaseAfterError(writer, error);
@@ -320,7 +356,7 @@ export class SessionJournal {
 			const size = this.failed?.rollbackSize;
 			if (size !== undefined && this.writer) {
 				await this.writer.assertHeld();
-				await truncate(this.writer.target, size);
+				await this.rollback(this.writer.target, size);
 			}
 			this.failed = undefined;
 		});

@@ -265,6 +265,6 @@ const EXTENSION_LANGUAGES: Readonly<Record<string, string>> = {
  */
 export function getLanguageFromPath(filePath: string): string | undefined {
 	const name = filePath.split(/[\\/]/).pop() ?? "";
-	const extension = name.includes(".") ? name.split(".").pop() : name;
-	return extension ? EXTENSION_LANGUAGES[extension.toLowerCase()] : undefined;
+	const extension = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
+	return Object.hasOwn(EXTENSION_LANGUAGES, extension) ? EXTENSION_LANGUAGES[extension] : undefined;
 }

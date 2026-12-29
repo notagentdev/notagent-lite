@@ -6,6 +6,129 @@ import { ResourceLoader } from "../../src/resources/index.ts";
 import { SessionManager } from "../../src/session/index.ts";
 import { fixture, required } from "../core/fixture.ts";
 
+for (const persist of [false, true]) {
+	it.each([
+		{ name: "Map", value: new Map([["counter", 1]]) },
+		{ name: "BigInt", value: { counter: 9007199254740993n } },
+		{ name: "ordinary JSON", value: { counter: 1 } },
+	])(`preserves $name and dispatches both requests (persist=${persist})`, async ({ value }) => {
+		const respond = vi.fn(() => fauxAssistantMessage("ok"));
+		const { runtime, model, models } = await fixture([respond, respond], { persist });
+		const states: unknown[] = [];
+		models.registerVirtualModel({
+			provider: "selected",
+			id: "router",
+			name: "Router",
+			route: ({ state }) => {
+				states.push(state);
+				return { model, thinkingLevel: "off", state: value };
+			},
+		});
+		await runtime.setModel(required(models.getModel("selected", "router")));
+		await runtime.prompt("first");
+		await runtime.prompt("second");
+		expect(respond).toHaveBeenCalledTimes(2);
+		expect(states).toStrictEqual([undefined, value]);
+		const checkpoints = runtime.sessionManager
+			.getEntries()
+			.filter((entry) => entry.type === "custom" && entry.customType === VIRTUAL_MODEL_STATE_ENTRY);
+		expect(checkpoints).toHaveLength(1);
+	});
+}
+
+it("preserves nested Map and BigInt mutations across tree navigation, forks and reopening a journal", async () => {
+	const seen: (bigint | undefined)[] = [];
+	const initial = 9007199254740993n;
+	const { runtime, models, model } = await fixture(
+		Array.from({ length: 5 }, () => fauxAssistantMessage("ok")),
+		{ persist: true },
+	);
+	models.registerVirtualModel({
+		provider: "selected",
+		id: "router",
+		name: "Router",
+		route: ({ state }) => {
+			const counts = (state as { counts: Map<string, bigint> } | undefined)?.counts ?? new Map<string, bigint>();
+			seen.push(counts.get("requests"));
+			counts.set("requests", (counts.get("requests") ?? initial) + 1n);
+			return { model, thinkingLevel: "off", state: { counts } };
+		},
+	});
+	const router = required(models.getModel("selected", "router"));
+	await runtime.setModel(router);
+	await runtime.prompt("first");
+	const first = required(runtime.sessionManager.getLeafId());
+	await runtime.prompt("second");
+	await runtime.navigateTree(first);
+	await runtime.prompt("second again");
+	const path = required(runtime.sessionManager.getSessionFile());
+	await runtime.fork(first, { position: "at" });
+	await runtime.setModel(router);
+	await runtime.prompt("fork from first");
+	await runtime.switchSession(path);
+	await runtime.setModel(router);
+	await runtime.prompt("third");
+	expect(seen).toEqual([undefined, initial + 1n, initial + 1n, initial + 1n, initial + 2n]);
+	expect(runtime.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
+});
+
+it("keeps opaque extension values live without leaking them to the journal or a new session", async () => {
+	const callback = () => "only in memory";
+	const states: unknown[] = [];
+	const { runtime, models, model } = await fixture(
+		Array.from({ length: 4 }, () => fauxAssistantMessage("ok")),
+		{ persist: true },
+	);
+	models.registerVirtualModel({
+		provider: "selected",
+		id: "router",
+		name: "Router",
+		route: ({ state }) => {
+			states.push(state);
+			return { model, thinkingLevel: "off", state: states.length === 1 ? { callback } : undefined };
+		},
+	});
+	const router = required(models.getModel("selected", "router"));
+	await runtime.setModel(router);
+	await runtime.prompt("store");
+	await runtime.prompt("read");
+	await runtime.prompt("keep the last state");
+	const entries = runtime.sessionManager
+		.getEntries()
+		.filter((entry) => entry.type === "custom" && entry.customType === VIRTUAL_MODEL_STATE_ENTRY);
+	expect(entries).toHaveLength(1);
+	expect(entries[0]).toMatchObject({ data: { stateEncoding: "runtime", state: null } });
+	await runtime.newSession();
+	await runtime.setModel(router);
+	await runtime.prompt("another session");
+	expect(states).toStrictEqual([undefined, { callback }, { callback }, undefined]);
+});
+
+it("reads legacy JSON literally and recovers from an unreadable router checkpoint", async () => {
+	const states: unknown[] = [];
+	const respond = vi.fn(() => fauxAssistantMessage("ok"));
+	const { runtime, session, models, model } = await fixture([respond, respond, respond]);
+	const identity = { provider: "selected", modelId: "router" };
+	const literal = { stateEncoding: "v8", state: "plain user data" };
+	models.registerVirtualModel({
+		provider: identity.provider,
+		id: identity.modelId,
+		name: "Router",
+		route: ({ state }) => {
+			states.push(state);
+			return { model, thinkingLevel: "off", state: state ?? 42n };
+		},
+	});
+	await runtime.setModel(required(models.getModel(identity.provider, identity.modelId)));
+	await session.appendCustomEntry(VIRTUAL_MODEL_STATE_ENTRY, { ...identity, state: literal });
+	await runtime.prompt("legacy");
+	await session.appendCustomEntry(VIRTUAL_MODEL_STATE_ENTRY, { ...identity, stateEncoding: "v8", state: "broken" });
+	await runtime.prompt("start fresh");
+	await runtime.prompt("continue");
+	expect(respond).toHaveBeenCalledTimes(3);
+	expect(states).toStrictEqual([literal, undefined, 42n]);
+});
+
 it("keeps router state on the session branch, also after a restart", async () => {
 	const states: unknown[] = [];
 	const start = async () => {

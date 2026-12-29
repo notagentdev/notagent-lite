@@ -191,6 +191,23 @@ describe("editor dialog", () => {
 		expect(results).toEqual(["hello!"]);
 	});
 
+	it("preserves the full paste across an external edit", async () => {
+		const lines = Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\n");
+		const results: (string | undefined)[] = [];
+		const dialog = new EditorDialog(tui(), dialogContext(), {
+			title: "Edit",
+			onDone: (value) => results.push(value),
+			openExternalEditor: async (value) => ({ kind: "complete", text: `${value}\nextra` }),
+		});
+		dialog.handleInput(`\x1b[200~${lines}\x1b[201~`);
+		expect(frame(dialog.render(60)).join("\n")).toContain("[paste #1");
+		expect(dialog.getText()).toBe(lines);
+		dialog.handleInput(KEY.ctrlG);
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		dialog.handleInput(KEY.enter);
+		expect(results).toEqual([`${lines}\nextra`]);
+	});
+
 	it("takes the text back from the external editor and shows its failure", async () => {
 		const answers: ExternalEditResult[] = [
 			{ kind: "complete", text: "from editor" },

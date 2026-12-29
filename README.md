@@ -6,7 +6,24 @@ It is the small sibling of [notagent](https://github.com/notagentdev/notagent) a
 notagent-lite keeps the core small: four default tools, one session file per conversation, no plugin
 pile. Features that not every user needs, such as sub-agents, stay in extensions.
 
-## What's new in 0.1.12
+## What's new in 0.1.13
+
+- **Concurrent edits.** The local `edit` tool checks the file again just before saving. If another
+  editor changed the contents, the tool reports a conflict. Read the file again before retrying.
+  Session writes also detect external changes, even when the file size stays the same.
+- **Session continuity.** `/reload` keeps queued messages and their attachments in the current session.
+  Virtual model routers can resume branch-specific state containing `Map` and `BigInt` values.
+- **Attachments.** The interactive editor counts references that resolve to the same path once.
+  On POSIX, the CLI and the editor follow symbolic links before resolving `..`. You can include
+  a literal `<file>` example alongside an explicit `@path` attachment in a new prompt.
+- **MCP.** Multi-select forms preserve defaults and recognize choices containing commas.
+  Unreadable images no longer block later requests, including when you resume an older session.
+- **Hooks and terminal UI.** Toggling Claude Code hooks keeps project plugins local to the project.
+  Extension dialogs pass full pasted text to the external editor. Files named `constructor`
+  display as plain text in the transcript.
+
+<details>
+<summary>Changes in 0.1.12</summary>
 
 This patch builds on 0.1.11 with 20 fixes for file writes, session recovery, long runs and integrations.
 
@@ -18,6 +35,8 @@ This patch builds on 0.1.11 with 20 fixes for file writes, session recovery, lon
   Other files can still reload. Hooks from active skills survive `/reload`.
 - A bad provider entry in `models.json` produces a diagnostic that names the provider.
   The other providers still load. Concurrent MCP clients share a token refresh for the same server.
+
+</details>
 
 ## Install
 
@@ -114,10 +133,16 @@ right after `/login`. A `baseUrl` in `models.json` moves Ollama or LM Studio to 
   listed in [COMPATIBILITY.md](COMPATIBILITY.md).
 - **MCP, code mode and tool search** as built-in extensions. Configure servers in
   `~/.notagent-lite/agent/mcp.json`; manage them with `/mcp` or `notagent-lite mcp`. A server can ask you for
-  input in a form or send you to a web page.
+  input in a form or send you to a web page. In a multi-select form, enter the displayed labels.
+  If a comma makes the selection ambiguous, the form asks for a JSON list. For example,
+  `["Paris, Texas"]` selects one entry and `["Paris", "Texas"]` selects two.
 - **Sessions.** An append-only JSONL tree in pi's format under `~/.notagent-lite/agent/sessions/`.
   `/resume`, `/tree` and `/fork` navigate it. `/fork` and `/tree` put the chosen prompt back into the editor with
-  its images. Virtual models keep their router state on the selected branch across restarts.
+  its images. A restored text attachment remains editable. To read the latest version from disk,
+  remove the corresponding `<file>…</file>` block and keep the `@path` reference.
+  Virtual models keep their router state on the selected branch across restarts,
+  including nested `Map` and `BigInt` values. Extension state that cannot be saved without losing
+  information, such as a function, stays in memory while the session is open.
   When opening a journal with trailing NUL bytes, the agent saves a private `.bak` copy beside the
   journal before removing the damaged tail. The recovery notice gives the backup path.
 - **Run modes.** Interactive, print (`-p`), JSON event stream (`--mode json`) and JSON Lines RPC

@@ -1,10 +1,10 @@
 import { Worker } from "node:worker_threads";
-import type { ModelImageResizeOptions } from "@earendil-works/pi-ai";
+import type { ImageContent, ModelImageResizeOptions } from "@earendil-works/pi-ai";
 import { checkAbort } from "./paths.ts";
 
 export const SNIFF_BYTES = 4100;
 
-export function detectImage(bytes: Buffer): string | undefined {
+export function detectImage(bytes: Buffer, allowAnimatedPng = false): string | undefined {
 	if (bytes.length < 6) return undefined;
 	if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff && bytes[3] !== 0xf7) return "image/jpeg";
 	if (["GIF87a", "GIF89a"].includes(bytes.toString("ascii", 0, 6))) return "image/gif";
@@ -33,7 +33,7 @@ export function detectImage(bytes: Buffer): string | undefined {
 		return undefined;
 	for (let offset = 8; offset + 8 <= bytes.length; offset += 12 + bytes.readUInt32BE(offset)) {
 		const chunk = bytes.toString("ascii", offset + 4, offset + 8);
-		if (chunk === "acTL") return undefined;
+		if (chunk === "acTL" && !allowAnimatedPng) return undefined;
 		if (chunk === "IDAT") break;
 	}
 	return "image/png";
@@ -43,6 +43,8 @@ export interface ImageRequest {
 	bytes: Uint8Array;
 	mimeType: string;
 	resize: boolean;
+	/** Decode even when returning the original bytes, e.g. for an image supplied by MCP. */
+	validate?: boolean;
 	options?: ModelImageResizeOptions;
 }
 
@@ -50,6 +52,14 @@ export interface InlineImage {
 	data: string;
 	mimeType: string;
 	hints: string[];
+}
+
+/** Verify the encoding without resizing or re-encoding the supported image formats. */
+export async function verifiedImage(bytes: Buffer, signal?: AbortSignal): Promise<ImageContent | undefined> {
+	const mimeType = detectImage(bytes, true);
+	if (!mimeType) return;
+	const image = await inlineImage({ bytes, mimeType, resize: false, validate: true }, signal);
+	if (image) return { type: "image", data: image.data, mimeType: image.mimeType };
 }
 
 export async function inlineImage(request: ImageRequest, signal?: AbortSignal): Promise<InlineImage | null> {

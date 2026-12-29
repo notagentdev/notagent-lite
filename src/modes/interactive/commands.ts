@@ -47,7 +47,7 @@ interface CommandHost {
 	previewTheme(name: string): void;
 	toggleThinking(hide: boolean): void;
 	reloadHistory(): void;
-	attachImages(images: ImageContent[]): void;
+	restoreAttachments(text?: string, images?: ImageContent[]): void;
 	signal: AbortSignal;
 	projectTrust?: InteractiveProjectTrust;
 }
@@ -61,7 +61,7 @@ export function createCommands(host: CommandHost) {
 	const { runtime, choose, ui, notices } = host;
 	const restoreDraft = (draft: { editorText?: string; editorImages?: ImageContent[] }) => {
 		if (draft.editorText !== undefined) ui.setEditorText(draft.editorText);
-		if (draft.editorImages) host.attachImages(draft.editorImages);
+		host.restoreAttachments(draft.editorText, draft.editorImages);
 	};
 	// The last model the user picks becomes the global default, so the next start opens with it.
 	const setModel = async (selected: ModelOption, source: "command" | "picker") => {

@@ -25,6 +25,20 @@ afterEach(async () => {
 	await rm(dir, { recursive: true, force: true });
 });
 
+it("keeps project plugins local when toggling Claude hooks in a trusted project", async () => {
+	await writeFile(global, JSON.stringify({ claudeHooks: { plugins: ["~/personal"] } }));
+	await writeFile(project, JSON.stringify({ claudeHooks: { plugins: ["./local"] } }));
+	const settings = await SettingsManager.create(cwd, agent, { projectTrusted: true });
+	for (const enabled of [true, false]) {
+		settings.setClaudeHooks(enabled);
+		await settings.flush();
+		const switches = { user: enabled, project: enabled };
+		expect(settings.getClaudeHooks()).toEqual({ ...switches, plugins: ["./local"] });
+		const other = await SettingsManager.create(join(dir, "other"), agent);
+		expect(other.getClaudeHooks()).toEqual({ ...switches, plugins: ["~/personal"] });
+	}
+});
+
 it("merges BOM and commented files recursively and keeps runtime overrides above writes and reloads", async () => {
 	await writeFile(
 		global,

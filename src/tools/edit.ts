@@ -145,7 +145,18 @@ export function createEditToolDefinition(
 				const { content, details } = calculateEdit(path, buffer, edits);
 				checkAbort(signal);
 				if (ops) await ops.writeFile(destination, content);
-				else await writeFileAtomic(destination, content, { preserveMode: true, signal });
+				else {
+					await writeFileAtomic(destination, content, {
+						preserveMode: true,
+						signal,
+						// Another editor can save outside our mutation queue, including during a rename retry.
+						async beforeRename() {
+							const current = await readFile(destination, { signal });
+							if (!current.equals(buffer))
+								throw new Error(`File changed during edit: ${path}. Read it again before retrying.`);
+						},
+					});
+				}
 				const lean =
 					options?.leanResult &&
 					edits.some(({ oldText, newText }) => Math.max(oldText.length, newText.length) >= CACHEABLE_TEXT_LENGTH);

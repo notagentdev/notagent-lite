@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { access, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { applyPatch } from "diff";
@@ -7,6 +8,24 @@ import { filesystem } from "./fs/fixtures.ts";
 
 describe("edit", () => {
 	const root = filesystem();
+
+	it("keeps a concurrent save made after reading, even when both versions have the same size", async () => {
+		const path = join(root(), "note");
+		await writeFile(path, "old\ntwo");
+		// The edit is evaluated on the original buffer. Save another line at that point.
+		const edit = {
+			oldText: "old",
+			get newText() {
+				writeFileSync(path, "old\nsix");
+				return "new";
+			},
+		};
+		const tool = createEditTool(root());
+		await expect(tool.execute("1", { path, edits: [edit] })).rejects.toThrow("File changed during edit");
+		expect(await readFile(path, "utf8")).toBe("old\nsix");
+		await tool.execute("2", { path, edits: [{ oldText: "old", newText: "new" }] });
+		expect(await readFile(path, "utf8")).toBe("new\nsix");
+	});
 
 	it("A fuzzy anchor inside a ligature expansion is refused without changing the file", async () => {
 		const path = join(root(), "note");

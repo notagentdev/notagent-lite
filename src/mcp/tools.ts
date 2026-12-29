@@ -10,6 +10,7 @@ import {
 import { type TSchema, Type } from "typebox";
 import { isRecord } from "../config/index.ts";
 import type { AgentToolResult, McpExposure, ToolAnnotations, ToolDefinition } from "../extensions/index.ts";
+import { verifiedImage } from "../tools/index.ts";
 import { toToolExposure } from "./exposure.ts";
 import type { SaveMcpOutput } from "./output.ts";
 import { createMcpResultSchema } from "./result-schema.ts";
@@ -31,10 +32,14 @@ export function jsonValue(value: unknown): JsonValue {
 }
 
 async function binary(data: string, mimeType: unknown, saveOutput: SaveMcpOutput): Promise<LlmContent> {
+	const bytes = Buffer.from(data, "base64");
 	if (typeof mimeType === "string" && /^image\/(png|jpe?g|gif|webp)$/.test(mimeType) && data.length <= 1024 * 1024) {
-		return { type: "image", data, mimeType };
+		const image = await verifiedImage(bytes);
+		if (image) return image;
+		const path = await saveOutput(bytes, "bin");
+		return { type: "text", text: `MCP returned an unreadable image (${mimeType}). Original saved to ${path}` };
 	}
-	const path = await saveOutput(Buffer.from(data, "base64"), "bin");
+	const path = await saveOutput(bytes, "bin");
 	return {
 		type: "text",
 		text: `MCP binary content (${typeof mimeType === "string" ? mimeType : "unknown type"}) saved to ${path}`,

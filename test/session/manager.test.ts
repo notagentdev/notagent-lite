@@ -296,6 +296,27 @@ describe("branching and metadata", () => {
 		await reopened.close();
 	});
 
+	it("rejects a same-size journal replacement and accepts a byte-identical restore", async () => {
+		const manager = SessionManager.create(cwd, directory);
+		const path = requireFile(manager);
+		const first = await manager.appendMessage(user("first"));
+		const original = await readFile(path, "utf8");
+		const replacement = (first.startsWith("a") ? "b" : "a") + first.slice(1);
+		const changed = original.replace(`"id":"${first}"`, `"id":"${replacement}"`);
+		await writeFile(`${path}.copy`, changed);
+		await rename(`${path}.copy`, path);
+		expect((await SessionManager.preview(path))?.at(-1)?.id).toBe(replacement);
+		await expect(manager.appendMessage(user("second"))).rejects.toThrow("Session changed on disk");
+		expect(await readFile(path, "utf8")).toBe(changed);
+		expect(manager.getLeafId()).toBe(first);
+		await writeFile(path, original);
+		await manager.appendMessage(user("second"));
+		await manager.close();
+		const reopened = await SessionManager.open(path);
+		expect(reopened.buildSessionContext().messages).toEqual([user("first"), user("second")]);
+		await reopened.close();
+	});
+
 	it("writes again as soon as the file can be written, without an explicit recovery", async () => {
 		const manager = SessionManager.create(cwd, directory);
 		const path = requireFile(manager);

@@ -14,6 +14,7 @@ export { formatJson, isRecord, linkedFile, parseJsonObject, readOptionalFile, wi
 export { blankComments } from "./json-text.ts";
 export {
 	APP_NAME,
+	attachmentPath,
 	CONFIG_DIR_NAME,
 	type ConfigPathOptions,
 	expandHome,

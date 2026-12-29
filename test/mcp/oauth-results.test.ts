@@ -6,6 +6,7 @@ import { expect, it, vi } from "vitest";
 import { secureFetch } from "../../src/mcp/network.ts";
 import { completeBrowserSignIn, createMcpAuthProvider, McpOAuthCredentialStore } from "../../src/mcp/oauth.ts";
 import { convertMcpResult } from "../../src/mcp/tools.ts";
+import { png } from "../tools/image-fixture.ts";
 import { tempMcpDir } from "./fixture.ts";
 
 const url = "https://resource.invalid/mcp";
@@ -167,6 +168,30 @@ it("blocks insecure OAuth endpoints and caps incoming OAuth body size", async ()
 		expect.any(URL),
 		expect.objectContaining({ redirect: "manual", signal: expect.any(AbortSignal) }),
 	);
+});
+
+it("keeps readable MCP image bytes and saves undecodable images outside the model conversation", async () => {
+	const bytes = png(4, 4);
+	const saveOutput = vi.fn(async () => "/fixture/original.bin");
+	const image = (data: Buffer) =>
+		convertMcpResult(
+			"demo",
+			"capture",
+			{
+				content: [{ type: "image", data: data.toString("base64"), mimeType: "image/jpeg" }],
+			},
+			{ saveOutput },
+		);
+	expect((await image(bytes)).content).toEqual([
+		{ type: "image", mimeType: "image/png", data: bytes.toString("base64") },
+	]);
+	expect(saveOutput).not.toHaveBeenCalled();
+	for (const broken of [bytes.subarray(0, 40), Buffer.from("screenshot not available"), Buffer.alloc(0)]) {
+		expect((await image(broken)).content).toEqual([
+			{ type: "text", text: expect.stringMatching(/unreadable image.*original\.bin/) },
+		]);
+		expect(saveOutput).toHaveBeenLastCalledWith(broken, "bin");
+	}
 });
 
 it("keeps structured and malformed blocks visible, limits text and preserves the repeated-call warning", async () => {

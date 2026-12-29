@@ -766,7 +766,7 @@ export class SettingsManager implements SettingsManagerContract {
 	}
 
 	setClaudeHooks(enabled: boolean): void {
-		this.update("global", { claudeHooks: { ...this.settings.claudeHooks, user: enabled, project: enabled } });
+		this.update("global", { claudeHooks: { user: enabled, project: enabled } });
 	}
 
 	getShellEdits(): boolean {

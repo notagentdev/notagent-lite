@@ -252,6 +252,8 @@ export interface CompatibilityRequestConfig {
 export interface VirtualModelStateData<TState = unknown> {
 	provider: string;
 	modelId: string;
+	/** Omitted for ordinary JSON. An encoded checkpoint holds base64 bytes or a live-only marker. */
+	stateEncoding?: "v8" | "runtime";
 	state: TState;
 }
 
@@ -289,7 +291,8 @@ export interface ModelRoute<TState = unknown> {
 	model: Model<Api>;
 	thinkingLevel: ModelThinkingLevel;
 	/**
-	 * New router state. Session requests persist JSON-serializable values on the active branch.
+	 * New router state. Sessions preserve JSON values, Maps, BigInts and other losslessly
+	 * serializable values on the active branch. Opaque values such as functions stay in memory.
 	 * Return undefined to keep the current state.
 	 */
 	state?: TState;

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Stats } from "node:fs";
 import { lstat, open, rm } from "node:fs/promises";
 import { renameWithRetry } from "../fs/index.ts";
 import { SessionFormatError, SessionTree } from "./tree.ts";
@@ -364,7 +365,7 @@ export type OpenSessionFile = (
 	mode?: number,
 ) => Promise<{
 	writeFile(content: string, encoding: BufferEncoding): Promise<void>;
-	stat(): Promise<{ size: number }>;
+	stat(): Promise<Stats>;
 	sync(): Promise<void>;
 	close(): Promise<void>;
 }>;
@@ -377,13 +378,15 @@ export async function publishSession(
 	assertHeld: () => Promise<void>,
 	openFile: OpenSessionFile = open,
 	signal?: AbortSignal,
-): Promise<void> {
+): Promise<Stats> {
 	const temporary = `${path}.${randomUUID()}.tmp`;
 	const file = await openFile(temporary, "wx", 0o600);
 	try {
+		let published: Stats;
 		try {
 			await file.writeFile(content, "utf8");
 			await file.sync();
+			published = await file.stat();
 		} finally {
 			await file.close();
 		}
@@ -394,6 +397,7 @@ export async function publishSession(
 				await assertHeld();
 			},
 		});
+		return published;
 	} catch (error) {
 		try {
 			await rm(temporary, { force: true });
