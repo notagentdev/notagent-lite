@@ -36,7 +36,9 @@ export async function prepareWorkspace(
 	}
 	if (reloadResources) await resources.reload({ projectTrusted });
 	const [hookConfig, claudeConfig] = await Promise.all([
-		!dependencies.hooks && agentDir ? loadHooks({ agentDir, cwd, projectTrusted }) : undefined,
+		!dependencies.hooks && agentDir
+			? loadHooks({ agentDir, cwd, projectTrusted, cleanSettings: blankComments })
+			: undefined,
 		!dependencies.claudeHooks && agentDir
 			? loadConfiguredClaudeHooks({ agentDir, cwd, projectTrusted, settings })
 			: undefined,

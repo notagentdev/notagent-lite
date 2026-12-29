@@ -108,6 +108,30 @@ test("Reads the hook files and the inline hooks that a plugin manifest adds", as
 	expect(await load({ plugins: [plugin] })).toMatchObject({ commands: ["extra", "inline"], diagnostics: [] });
 });
 
+test("Recovers a plugin file independently, including extra files when a manifest is unreadable", async () => {
+	const rootDir = join(root(), "plugin");
+	const manifest = join(rootDir, ".claude-plugin", "plugin.json");
+	const main = join(rootDir, "hooks", "hooks.json");
+	const extra = join(rootDir, "extra.json");
+	const sources = { plugins: [rootDir] };
+	const commands = (config: Awaited<ReturnType<typeof load>>["config"]) =>
+		config.hooks.map(({ handler }) => "command" in handler && handler.command);
+	await put(manifest, { name: "demo", hooks: ["extra.json", group("inline")] });
+	await put(main, group("main"));
+	await put(extra, group("extra"));
+	const initial = (await load(sources)).config;
+	await writeFile(extra, "{");
+	await put(main, group("updated"));
+	const partial = recoverClaudeHooks((await load(sources)).config, initial);
+	expect(commands(partial)).toEqual(["updated", "extra", "inline"]);
+	await writeFile(manifest, "{");
+	const retained = recoverClaudeHooks((await load(sources)).config, partial);
+	expect(commands(retained)).toEqual(["updated", "extra", "inline"]);
+	expect(commands(recoverClaudeHooks((await load()).config, retained))).toEqual([]);
+	await put(manifest, { name: "demo" });
+	expect(commands(recoverClaudeHooks((await load(sources)).config, retained))).toEqual(["updated"]);
+});
+
 test("Reports faults and keeps the valid neighbours", async () => {
 	await put(join(agentDir(), "hooks.json"), {
 		hooks: {

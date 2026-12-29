@@ -6,7 +6,22 @@ It is the small sibling of [notagent](https://github.com/notagentdev/notagent) a
 notagent-lite keeps the core small: four default tools, one session file per conversation, no plugin
 pile. Features that not every user needs, such as sub-agents, stay in extensions.
 
-## What's new in 0.1.13
+## What's new in 0.1.14
+
+- **Hook configuration.** If `ConfigChange` rejects a file change, the session keeps the last
+  approved settings for that file through `/reload` and edits to other files. If a plugin hook
+  file or manifest becomes unreadable, its last valid hooks stay active until you repair it
+  or remove the source. Native `hooks.json` files accept comments and a UTF-8 byte order mark.
+- **Skill hooks.** `FileChanged` recognizes paths in subdirectories. A skill starts watching
+  its files as soon as you activate it. Simultaneous events run a skill hook marked `once`
+  only once. If it fails, a later event can retry it.
+- **Tool arguments.** `PostToolBatch` reports the arguments each tool used, including changes
+  made by `updatedInput`. The session keeps the model's original call.
+- **Output and timeouts.** Links to long hook outputs still point to the original files after
+  `/reload`. Fractional timeouts round up to the next whole millisecond.
+
+<details>
+<summary>Changes in 0.1.13</summary>
 
 - **Concurrent edits.** The local `edit` tool checks the file again just before saving. If another
   editor changed the contents, the tool reports a conflict. Read the file again before retrying.
@@ -21,6 +36,8 @@ pile. Features that not every user needs, such as sub-agents, stay in extensions
 - **Hooks and terminal UI.** Toggling Claude Code hooks keeps project plugins local to the project.
   Extension dialogs pass full pasted text to the external editor. Files named `constructor`
   display as plain text in the transcript.
+
+</details>
 
 <details>
 <summary>Changes in 0.1.12</summary>

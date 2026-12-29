@@ -131,6 +131,22 @@ it("runs a call with the input that a hook changed", async () => {
 	expect(await readFile(join(f.cwd, "a.txt"), "utf8")).toBe("changed");
 });
 
+it("reports the executed arguments to PostToolBatch and keeps the original call in the session", async () => {
+	const update = specific("PreToolUse", { updatedInput: { file_path: "changed.txt", content: "updated" } });
+	const original = { path: "original.txt", content: "original" };
+	const f = await fixture([call("write", original), fauxAssistantMessage("ok")], {
+		claudeHooks: config(hook("PreToolUse", update), hook("PostToolUse"), hook("PostToolBatch")),
+	});
+	await f.runtime.prompt("go");
+	const [, post, batch] = await inputs(f.cwd);
+	expect(await readFile(join(f.cwd, "changed.txt"), "utf8")).toBe("updated");
+	expect(post?.tool_input).toEqual({ file_path: join(f.session.getCwd(), "changed.txt"), content: "updated" });
+	expect(batch).toMatchObject({ tool_calls: [{ tool_use_id: post?.tool_use_id, tool_input: post?.tool_input }] });
+	expect(f.runtime.messages.find(({ role }) => role === "assistant")).toMatchObject({
+		content: [{ type: "toolCall", arguments: original }],
+	});
+});
+
 it("ends the turn after the call when a hook returns continue false", async () => {
 	const f = await fixture([call("write", { path: "a.txt", content: "x" }), fauxAssistantMessage("never")], {
 		claudeHooks: config(hook("PreToolUse", answer({ continue: false, stopReason: "enough" })), hook("Stop")),
@@ -489,6 +505,61 @@ it("reports watched files and takes over changed hooks", async () => {
 	expect((await inputs(g.cwd)).at(-1)).toMatchObject({ hook_event_name: "ConfigChange", source: "user_settings" });
 });
 
+it("matches literal FileChanged paths in subdirectories", async () => {
+	const agentDir = await agentDirectory(declared("FileChanged", "other.txt|dir/demo[1].txt"));
+	const f = await fixture([], { agentDir });
+	await f.runtime.sessionReady();
+	await mkdir(join(f.cwd, "dir"));
+	const path = join(f.session.getCwd(), "dir", "demo[1].txt");
+	await writeFile(path, "hello");
+	await vi.waitFor(
+		async () =>
+			expect(await inputs(f.cwd)).toContainEqual(
+				expect.objectContaining({ hook_event_name: "FileChanged", file_path: path }),
+			),
+		{ timeout: 5_000 },
+	);
+});
+
+it("watches files named by an activated skill immediately, without a reload", async () => {
+	const f = await fixture([fauxAssistantMessage("ok")]);
+	await skill(f, declared("FileChanged", "demo.txt"));
+	await f.runtime.prompt("/skill:demo now");
+	const path = join(f.session.getCwd(), "demo.txt");
+	await writeFile(path, "hello");
+	await vi.waitFor(
+		async () =>
+			expect(await inputs(f.cwd)).toContainEqual(
+				expect.objectContaining({ hook_event_name: "FileChanged", file_path: path }),
+			),
+		{ timeout: 5_000 },
+	);
+});
+
+it("keeps a ConfigChange veto across another file's approval and reload until a new edit is approved", async () => {
+	const check = script(
+		`if(input.file_path.endsWith("settings.json") && fs.readFileSync(input.file_path,"utf8").includes("Stop")){${exit2("refused")}}`,
+	);
+	const agentDir = await agentDirectory({
+		...declared("PreToolUse"),
+		ConfigChange: [{ hooks: [{ type: "command", command: check }] }],
+	});
+	const f = await fixture([], { agentDir });
+	const active = () => f.runtime.claudeHooks.map(({ event }) => event);
+	await f.runtime.sessionReady();
+	await saveHooks(agentDir, declared("Stop"));
+	await vi.waitFor(async () => expect((await inputs(f.cwd)).at(-1)?.file_path).toBe(join(agentDir, "settings.json")), {
+		timeout: 5_000,
+	});
+	await writeFile(join(agentDir, "hooks.json"), JSON.stringify({ hooks: declared("UserPromptSubmit") }));
+	const accepted = ["UserPromptSubmit", "PreToolUse", "ConfigChange"];
+	await vi.waitFor(() => expect(active()).toEqual(accepted), { timeout: 5_000 });
+	await f.runtime.reload();
+	expect(active()).toEqual(accepted);
+	await saveHooks(agentDir, declared("PostToolUse"));
+	await vi.waitFor(() => expect(active()).toEqual(["UserPromptSubmit", "PostToolUse"]), { timeout: 5_000 });
+});
+
 it("reports a broken settings file in the running session and keeps its hooks until it is repaired", async () => {
 	const agentDir = await agentDirectory(declared("PreToolUse"));
 	const g = await fixture([], { agentDir });
@@ -526,6 +597,43 @@ it("retains a native guard on reload until a broken hooks.json is repaired", asy
 	g.faux.appendResponses([call("write", { path: "allowed", content: "y" }), fauxAssistantMessage("ok")]);
 	await g.runtime.prompt("write");
 	expect(await readFile(join(g.cwd, "allowed"), "utf8")).toBe("y");
+});
+
+it("loads native guards with a UTF-8 BOM and comments at startup and on reload", async () => {
+	const agentDir = await agentDirectory({});
+	const file = join(agentDir, "hooks.json");
+	const guard = (reason: string) => JSON.stringify([{ event: "PreToolUse", command: script(exit2(reason)) }]);
+	await writeFile(file, `\uFEFF${guard("first guard")}`);
+	const write = call("write", { path: "blocked", content: "x" });
+	const f = await fixture([write, write], { agentDir });
+	await f.runtime.prompt("first");
+	expect(text(f.runtime.messages.at(-1) as never)).toContain("first guard");
+	await writeFile(file, `// comment\n/* another comment */${guard("new guard")}`);
+	await f.runtime.reload();
+	await f.runtime.prompt("second");
+	expect(text(f.runtime.messages.at(-1) as never)).toContain("new guard");
+	await expect(readFile(join(f.cwd, "blocked"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("keeps a plugin guard on reload while its hooks file is unreadable and respects removal", async () => {
+	const agentDir = await agentDirectory({});
+	const plugin = join(agentDir, "plugin");
+	const file = join(plugin, "hooks", "hooks.json");
+	await mkdir(join(plugin, "hooks"), { recursive: true });
+	await writeFile(file, JSON.stringify({ hooks: declared("PreToolUse") }));
+	const f = await fixture([], { agentDir, settings: { claudeHooks: { plugins: [plugin] } } });
+	const active = () => f.runtime.claudeHooks.map(({ event }) => event);
+	await f.runtime.sessionReady();
+	expect(active()).toEqual(["PreToolUse"]);
+	await writeFile(file, '{"hooks":');
+	await f.runtime.reload();
+	expect(active()).toEqual(["PreToolUse"]);
+	await writeFile(file, JSON.stringify({ hooks: declared("Stop") }));
+	await f.runtime.reload();
+	expect(active()).toEqual(["Stop"]);
+	await writeFile(file, JSON.stringify({ hooks: {} }));
+	await f.runtime.reload();
+	expect(active()).toEqual([]);
 });
 
 it("takes over the first hook that is added during a session, also after the last one was removed", async () => {

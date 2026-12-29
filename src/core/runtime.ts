@@ -875,16 +875,21 @@ export class SessionRuntime {
 				signal,
 				dependencies.resources !== old.resources,
 			);
-			if (reason === "reload" && configured.claudeHooks?.loadErrors?.length) {
+			if (reason === "reload" && configured.claudeHooks) {
 				const config = configured.claudeHooks;
-				for (const diagnostic of config.loadErrors ?? [])
+				const sources = new Set(config.files.map(({ path }) => path));
+				const held = old.claude.heldConfigFiles.filter((path) => sources.has(path));
+				configured.claudeHooks = recoverClaudeHooks(config, old.dependencies.claudeHooks, held);
+				// Native declarations can share the unreadable or vetoed hooks.json with Claude settings.
+				const keep = new Set(held);
+				for (const diagnostic of config.loadErrors ?? []) {
+					if (!sources.has(diagnostic.source)) continue;
 					this.events.emit({ type: "hook_load_diagnostic", diagnostic });
-				configured.claudeHooks = recoverClaudeHooks(config, old.dependencies.claudeHooks);
-				// Native declarations can share the unreadable hooks.json with Claude settings.
-				const failed = new Set(config.loadErrors?.map(({ source }) => source));
-				const retained = old.dependencies.hooks?.filter(({ source }) => failed.has(source)) ?? [];
-				if (retained.length) {
-					const hooks = [...(configured.hooks ?? []).filter(({ source }) => !failed.has(source)), ...retained];
+					keep.add(diagnostic.source);
+				}
+				if (keep.size) {
+					const retained = old.dependencies.hooks?.filter(({ source }) => keep.has(source)) ?? [];
+					const hooks = [...(configured.hooks ?? []).filter(({ source }) => !keep.has(source)), ...retained];
 					const order = (source: string) => config.files.findIndex(({ path }) => path === source);
 					configured.hooks = hooks.sort((a, b) => order(a.source) - order(b.source));
 				}

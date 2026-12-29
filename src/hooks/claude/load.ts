@@ -239,8 +239,19 @@ function settingsSources({ agentDir, cwd, projectTrusted, sources, env }: LoadCl
 	];
 }
 
-async function pluginHooks(root: string, agentDir: string, diagnostics: ClaudeHookDiagnostic[]) {
-	const manifest = await readObject(join(root, ".claude-plugin", "plugin.json"), diagnostics);
+function pluginManifest(root: string): string {
+	return join(root, ".claude-plugin", "plugin.json");
+}
+
+async function pluginHooks(
+	root: string,
+	agentDir: string,
+	diagnostics: ClaudeHookDiagnostic[],
+	unreadable: ClaudeHookDiagnostic[],
+): Promise<ClaudeHookLayer[]> {
+	const faults: ClaudeHookDiagnostic[] = [];
+	const manifestPath = pluginManifest(root);
+	const manifest = await readObject(manifestPath, faults);
 	const name = isString(manifest?.name) && manifest.name ? manifest.name : basename(root);
 	const origin = (source: string): ClaudeHookOrigin => ({
 		kind: "plugin",
@@ -254,20 +265,24 @@ async function pluginHooks(root: string, agentDir: string, diagnostics: ClaudeHo
 	const entries: unknown[] = Array.isArray(declared) ? declared : [declared];
 	const files = new Set([join(root, "hooks", "hooks.json")]);
 	for (const entry of entries) if (isString(entry)) files.add(resolve(root, entry));
-	const hooks: ClaudeHook[] = [];
-	const add = (value: unknown, source: string) => {
+	const layers: ClaudeHookLayer[] = [];
+	const parse = (value: unknown, source: string) => {
 		const parsed = parseClaudeHooks(value, origin(source));
-		hooks.push(...parsed.hooks);
 		diagnostics.push(...parsed.diagnostics);
+		return parsed.hooks;
 	};
 	for (const file of files) {
-		const content = await readObject(file, diagnostics);
+		const content = await readObject(file, faults);
 		// A file can hold only `modules`, which extend the interface of Claude Code itself.
-		if (content && (content.hooks !== undefined || content.modules === undefined)) add(content.hooks, file);
+		const hooks =
+			content && (content.hooks !== undefined || content.modules === undefined) ? parse(content.hooks, file) : [];
+		layers.push({ path: file, pluginRoot: root, foreign: true, hooks });
 	}
-	for (const entry of entries)
-		if (isObject(entry)) add(entry.hooks ?? entry, join(root, ".claude-plugin", "plugin.json"));
-	return hooks;
+	const inline = entries.flatMap((entry) => (isObject(entry) ? parse(entry.hooks ?? entry, manifestPath) : []));
+	layers.push({ path: manifestPath, pluginRoot: root, foreign: true, hooks: inline });
+	unreadable.push(...faults);
+	diagnostics.push(...faults);
+	return layers;
 }
 
 function combineHooks(
@@ -294,15 +309,31 @@ function combineHooks(
 	};
 }
 
-/** Only an unreadable file still enabled in this workspace can inherit its last valid settings. */
-export function recoverClaudeHooks(config: ClaudeHookConfig, previous?: ClaudeHookConfig): ClaudeHookConfig {
-	if (!config.loadErrors?.length || !config.layers || !previous?.layers) return config;
-	const failed = new Set(config.loadErrors.map(({ source }) => source));
-	const layers = config.layers.map((layer) => {
-		if (!layer.path || !failed.has(layer.path)) return layer;
-		return previous.layers?.find(({ path, foreign }) => layer.path === path && layer.foreign === foreign) ?? layer;
+/** Keep the last accepted settings only for sources that are still enabled in this workspace. */
+export function recoverClaudeHooks(
+	config: ClaudeHookConfig,
+	previous?: ClaudeHookConfig,
+	retain: readonly string[] = [],
+): ClaudeHookConfig {
+	const old = previous?.layers;
+	if ((!config.loadErrors?.length && !retain.length) || !config.layers || !old) return config;
+	const failed = new Set(config.loadErrors?.map(({ source }) => source));
+	const held = new Set(retain);
+	const layers = config.layers.flatMap((layer) => {
+		const { path, pluginRoot } = layer;
+		if (!path) return layer;
+		if (pluginRoot && failed.has(pluginManifest(pluginRoot))) {
+			// A broken manifest also hides its list of extra files. Keep this plugin together until repaired.
+			const plugin = old.filter((prior) => prior.pluginRoot === pluginRoot);
+			if (plugin.length) return path === pluginManifest(pluginRoot) ? plugin : [];
+		}
+		if (!failed.has(path) && (pluginRoot || !held.has(path))) return layer;
+		return (
+			old.find((prior) => prior.path === path && prior.foreign === layer.foreign && prior.pluginRoot === pluginRoot) ??
+			layer
+		);
 	});
-	return combineHooks(config.files, layers, config.loadErrors);
+	return combineHooks(config.files, layers, config.loadErrors ?? []);
 }
 
 /** Loads every hook in Claude Code format, from the files of notagent-lite and the enabled Claude Code sources. */
@@ -337,7 +368,7 @@ export async function loadClaudeHooks(options: LoadClaudeHooksOptions): Promise<
 	}
 	for (const plugin of options.sources?.plugins ?? []) {
 		const root = plugin.startsWith("~/") ? join(homedir(), plugin.slice(2)) : resolve(options.cwd, plugin);
-		layers.push({ hooks: await pluginHooks(root, options.agentDir, diagnostics), foreign: true });
+		layers.push(...(await pluginHooks(root, options.agentDir, diagnostics, unreadable)));
 	}
 	return {
 		config: combineHooks(

@@ -80,7 +80,7 @@ export interface HandlerPorts {
 
 export function timeoutMs(hook: ClaudeHook): number {
 	const { handler, event } = hook;
-	if (handler.timeout !== undefined) return Math.min(handler.timeout * 1000, 2_147_483_647);
+	if (handler.timeout !== undefined) return Math.min(Math.ceil(handler.timeout * 1000), 2_147_483_647);
 	if (handler.type === "agent") return 60_000;
 	return (DEFAULT_SECONDS[event] ?? (handler.type === "prompt" ? 30 : 600)) * 1000;
 }

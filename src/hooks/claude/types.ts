@@ -142,6 +142,7 @@ export interface ClaudeHookConfig {
 export interface ClaudeHookLayer
 	extends Pick<ClaudeHookConfig, "hooks" | "allowedHttpHookUrls" | "httpHookAllowedEnvVars" | "disabled"> {
 	readonly path?: string;
+	readonly pluginRoot?: string;
 	readonly foreign: boolean;
 }
 

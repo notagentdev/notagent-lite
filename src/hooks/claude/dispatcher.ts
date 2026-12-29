@@ -136,6 +136,7 @@ export class ClaudeHookDispatcher {
 	#config: HandlerPorts["config"];
 	#skillHooks: ClaudeHook[] = [];
 	readonly #skills = new Set<string>();
+	readonly #pendingOnce = new Set<ClaudeHook>();
 	readonly #background = new Map<AbortController, Promise<void>>();
 	readonly #judges: (() => void)[] = [];
 	#judging = 0;
@@ -179,23 +180,33 @@ export class ClaudeHookDispatcher {
 		return this.hooks.some((hook) => hook.event === event);
 	}
 
-	/** Files that the FileChanged matchers name. */
-	watchedFiles(): string[] {
-		return this.hooks.flatMap(({ event, matcher }) =>
-			event === "FileChanged" && matcher
-				? matcher
-						.split("|")
-						.filter(Boolean)
-						.map((name) => (isAbsolute(name) ? name : resolve(this.#options.cwd, name)))
-				: [],
-		);
+	#filePaths({ event, matcher }: ClaudeHook): string[] {
+		if (event !== "FileChanged" || !matcher) return [];
+		return matcher
+			.split("|")
+			.filter(Boolean)
+			.map((name) => (isAbsolute(name) ? name : resolve(this.#options.cwd, name)));
 	}
 
-	#select({ event, subjects = [], call, beforeMcp, matchAll }: ClaudeInvocation): ClaudeHook[] {
+	/** Files that the FileChanged matchers name. */
+	watchedFiles(): string[] {
+		return this.hooks.flatMap((hook) => this.#filePaths(hook));
+	}
+
+	#select({ event, subjects = [], call, beforeMcp, matchAll, input }: ClaudeInvocation): ClaudeHook[] {
 		const seen = new Set<string>();
 		return this.hooks.filter((hook) => {
 			const { handler, origin } = hook;
-			if (hook.event !== event || (!matchAll && !matches(event, hook.matcher, subjects))) return false;
+			if (hook.event !== event || this.#pendingOnce.has(hook)) return false;
+			if (!matchAll && !matches(event, hook.matcher, subjects)) {
+				// A literal path can include directories or characters special to regular expressions.
+				if (
+					event !== "FileChanged" ||
+					typeof input.file_path !== "string" ||
+					!this.#filePaths(hook).includes(input.file_path)
+				)
+					return false;
+			}
 			if (handler.type === "mcp_tool" && beforeMcp) return false;
 			if (handler.if !== undefined) {
 				if (!CONDITIONAL_EVENTS.has(event) || !call) return false;
@@ -220,16 +231,19 @@ export class ClaudeHookDispatcher {
 		const status = hooks.find(({ handler }) => handler.statusMessage)?.handler.statusMessage;
 		const budget = event === "SessionEnd" ? AbortSignal.timeout(sessionEndBudget(hooks, this.#options.env)) : undefined;
 		const bounded = budget ? AbortSignal.any([signal, budget]) : signal;
-		if (status) this.#options.onStatus(status);
+		const once = hooks.filter((hook) => hook.origin.kind === "skill" && hook.handler.once);
+		for (const hook of once) this.#pendingOnce.add(hook);
 		let runs: ClaudeHookRun[];
 		try {
+			if (status) this.#options.onStatus(status);
 			runs = await Promise.all(hooks.map((hook) => this.#run(hook, input, bounded)));
+			for (const { hook, status: result } of runs) {
+				if (this.#pendingOnce.has(hook) && result === "success")
+					this.#skillHooks = this.#skillHooks.filter((registered) => registered !== hook);
+			}
 		} finally {
+			for (const hook of once) this.#pendingOnce.delete(hook);
 			if (status) this.#options.onStatus(undefined);
-		}
-		for (const { hook, status: result } of runs) {
-			if (hook.origin.kind === "skill" && hook.handler.once && result === "success")
-				this.#skillHooks = this.#skillHooks.filter((registered) => registered !== hook);
 		}
 		return this.#merge(event, label, runs, signal.aborted);
 	}
@@ -309,8 +323,17 @@ export class ClaudeHookDispatcher {
 		try {
 			const dir = await this.#options.outputDir();
 			await mkdir(dir, { recursive: true });
-			const file = join(dir, `hook-output-${++this.#outputs}.txt`);
-			await writeFile(file, text, { mode: 0o600 });
+			// A reload reuses the session directory. Earlier paths remain part of the journal.
+			let file: string;
+			for (;;) {
+				file = join(dir, `hook-output-${++this.#outputs}.txt`);
+				try {
+					await writeFile(file, text, { mode: 0o600, flag: "wx" });
+					break;
+				} catch (error) {
+					if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+				}
+			}
 			return `Hook output is too long (${text.length} characters). Full output saved to: ${file}\n\nPreview:\n${preview}`;
 		} catch (error) {
 			return `Hook output is too long (${text.length} characters) and could not be saved: ${String(error)}\n\nPreview:\n${preview}`;
@@ -392,10 +415,10 @@ export function originLabel({ origin }: ClaudeHook): string {
 
 function sessionEndBudget(hooks: readonly ClaudeHook[], env: NodeJS.ProcessEnv = process.env): number {
 	const explicit = Number(env.CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS);
-	if (Number.isFinite(explicit) && explicit > 0) return Math.min(explicit, 2_147_483_647);
+	if (Number.isFinite(explicit) && explicit > 0) return Math.min(Math.ceil(explicit), 2_147_483_647);
 	const longest = Math.max(
 		0,
-		...hooks.map(({ handler, origin }) => (origin.kind === "plugin" ? 0 : (handler.timeout ?? 0) * 1000)),
+		...hooks.map((hook) => (hook.origin.kind === "plugin" || hook.handler.timeout === undefined ? 0 : timeoutMs(hook))),
 	);
 	return Math.min(Math.max(SESSION_END_MS, longest), SESSION_END_MAX_MS);
 }

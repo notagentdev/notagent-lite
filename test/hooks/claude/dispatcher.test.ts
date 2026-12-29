@@ -117,6 +117,18 @@ test("onFailure block turns failures and timeouts into blocks", async () => {
 	]);
 });
 
+test("Accepts fractional milliseconds for handler and SessionEnd deadlines", async () => {
+	const { dispatch } = setup(
+		[
+			hook("PreToolUse", { type: "prompt", prompt: "check", timeout: 1.2345 }),
+			hook("SessionEnd", run(emit(""), { timeout: 2.3456 })),
+		],
+		{ env: {} },
+	);
+	for (const event of ["PreToolUse", "SessionEnd"] as const)
+		expect((await dispatch(event)).runs).toMatchObject([{ status: "success" }]);
+});
+
 test("A missing script does not keep the model at work", async () => {
 	const { dispatch, failures } = setup([hook("Stop", run(emit("", 2, "sh: can't open x")))]);
 	expect((await dispatch("Stop")).blocks).toEqual([]);
@@ -161,6 +173,20 @@ test("Reports messages, sequences and status, and moves long text to a file", as
 	expect(statuses).toEqual(["Checking", undefined]);
 	expect(context[0]).toContain(join(cwd(), "out", "hook-output-1.txt"));
 	expect(await readFile(join(cwd(), "out", "hook-output-1.txt"), "utf8")).toBe(long);
+});
+
+test("A replacement dispatcher sharing the output directory preserves earlier files", async () => {
+	const save = async (text: string) => {
+		const { dispatch } = setup([hook("UserPromptSubmit", run(emit(text)))]);
+		return (await dispatch("UserPromptSubmit")).context[0];
+	};
+	const first = "a".repeat(10_001);
+	const second = "b".repeat(10_001);
+	const file = (n: number) => join(cwd(), "out", `hook-output-${n}.txt`);
+	expect(await save(first)).toContain(file(1));
+	expect(await save(second)).toContain(file(2));
+	expect(await readFile(file(1), "utf8")).toBe(first);
+	expect(await readFile(file(2), "utf8")).toBe(second);
 });
 
 test("Background hooks report later, and asyncRewake wakes the model", async () => {
@@ -287,6 +313,25 @@ test("Skill hooks run after their activation, and once only once", async () => {
 	dispatcher.activateSkill("s", hooks);
 	expect((await dispatch("Stop")).runs).toHaveLength(1);
 	expect((await dispatch("Stop")).runs).toHaveLength(0);
+});
+
+test("Concurrent events claim a once hook once and a failed attempt can be retried", async () => {
+	let attempts = 0;
+	const { dispatcher, dispatch } = setup([], {
+		judge: async () => {
+			if (++attempts === 1) throw new Error("temporarily unavailable");
+			return { ok: true };
+		},
+	});
+	dispatcher.activateSkill("demo", [
+		hook("PreToolUse", { type: "prompt", prompt: "check", once: true }, undefined, { kind: "skill" }),
+	]);
+	const concurrent = async () =>
+		(await Promise.all([dispatch("PreToolUse"), dispatch("PreToolUse")])).flatMap((result) => result.runs);
+	expect(await concurrent()).toMatchObject([{ status: "error" }]);
+	expect(await concurrent()).toMatchObject([{ status: "success" }]);
+	expect((await dispatch("PreToolUse")).runs).toHaveLength(0);
+	expect(attempts).toBe(2);
 });
 
 test("Lists the files that FileChanged matchers name", async () => {

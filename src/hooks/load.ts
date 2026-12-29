@@ -27,6 +27,8 @@ export interface LoadHooksOptions {
 	agentDir: string;
 	cwd: string;
 	projectTrusted: boolean;
+	/** Use the same comment handling as the Claude loader for shared hooks.json files. */
+	cleanSettings?: (text: string) => string;
 }
 
 export function isObject(value: unknown): value is Record<string, unknown> {
@@ -84,10 +86,14 @@ function declarationWarning(source: string, detail: string): HookLoadDiagnostic 
 	return { level: "warning", source, message: `Hook declaration in ${source}: ${detail}` };
 }
 
-async function readEntries(source: string, diagnostics: HookLoadDiagnostic[]): Promise<readonly unknown[]> {
+async function readEntries(
+	source: string,
+	diagnostics: HookLoadDiagnostic[],
+	clean: (text: string) => string = (text) => text,
+): Promise<readonly unknown[]> {
 	let text: string;
 	try {
-		text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await readFile(source));
+		text = new TextDecoder("utf-8", { fatal: true }).decode(await readFile(source));
 	} catch (error) {
 		if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
 			diagnostics.push(declarationWarning(source, `cannot read: ${String(error)}`));
@@ -98,7 +104,7 @@ async function readEntries(source: string, diagnostics: HookLoadDiagnostic[]): P
 	let parsed: unknown;
 	try {
 		// The number alone cannot distinguish a JSON integer from 1.0 or 1e0.
-		parsed = JSON.parse(text, (key: string, value: unknown, context?: { source?: string }) =>
+		parsed = JSON.parse(clean(text), (key: string, value: unknown, context?: { source?: string }) =>
 			key === "timeout_ms" && typeof value === "number" && context?.source && !/^\d+$/.test(context.source)
 				? Number.NaN
 				: value,
@@ -127,7 +133,7 @@ export async function loadHooks(options: LoadHooksOptions): Promise<{
 	const hooks: HookDeclaration[] = [];
 	const diagnostics: HookLoadDiagnostic[] = [];
 	for (const source of sources) {
-		for (const entry of await readEntries(source, diagnostics)) {
+		for (const entry of await readEntries(source, diagnostics, options.cleanSettings)) {
 			const result = validate(entry, source);
 			if (typeof result === "string") diagnostics.push(declarationWarning(source, result));
 			else hooks.push(result);

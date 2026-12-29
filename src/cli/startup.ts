@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	type AppMode,
+	blankComments,
 	ConfigValueResolver,
 	expandHome,
 	FileCredentialStore,
@@ -366,7 +367,7 @@ export async function buildServices(options: GenerationOptions) {
 						.map(({ path, sourceInfo }) => ({ path, metadata: sourceInfo })),
 		};
 		const [hookConfig, claudeConfig] = await Promise.all([
-			loadHooks({ agentDir, cwd, projectTrusted }),
+			loadHooks({ agentDir, cwd, projectTrusted, cleanSettings: blankComments }),
 			loadConfiguredClaudeHooks({ agentDir, cwd, projectTrusted, settings, env: options.env }),
 			packagePaths.skillPaths.length || packagePaths.promptPaths.length
 				? resources.reload({ extensionPaths: packagePaths })

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, realpath, rm, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage, AgentToolCall, AgentToolCallOutcome } from "@earendil-works/pi-agent-core";
 import {
@@ -134,7 +134,8 @@ export class ClaudeHooks {
 	readonly #dispatcher: ClaudeHookDispatcher;
 	readonly #lifetime = new AbortController();
 	readonly #watch: FileWatch;
-	#reloadVersion = 0;
+	/** A pending or vetoed change stays out of the session until this file gets approval. */
+	readonly #configChanges = new Map<string, symbol>();
 	#watchPaths: readonly string[] = [];
 	#directory?: Promise<string>;
 	#ready: Promise<void> = Promise.resolve();
@@ -147,6 +148,8 @@ export class ClaudeHooks {
 	readonly #awayTimers = new Set<NodeJS.Timeout>();
 	#asyncStart?: string;
 	readonly #displayed = new WeakMap<AgentMessage, Promise<string>>();
+	// The journal retains the model's original call. A batch reports the arguments the tool actually received.
+	#batchInputs = new WeakMap<Pick<AgentToolCall, "id" | "name">, unknown>();
 	#closed = false;
 	/** Starts a turn with the message of an `asyncRewake` hook. */
 	wake?: (message: CustomMessage) => Promise<void>;
@@ -345,7 +348,7 @@ export class ClaudeHooks {
 			const specific = output?.specific;
 			if (specific?.sessionTitle && source !== "clear" && source !== "compact")
 				await generation.setSessionName(specific.sessionTitle);
-			if (specific?.watchPaths) this.#watchPaths = [...this.#watchPaths, ...specific.watchPaths];
+			if (specific?.watchPaths) this.#watchPaths = [...this.#watchPaths, ...this.#watchFiles(specific.watchPaths)];
 			if (specific?.initialUserMessage) this.initialUserMessage = specific.initialUserMessage;
 			if (specific?.reloadSkills) {
 				await generation.resources.reload();
@@ -408,12 +411,18 @@ export class ClaudeHooks {
 		}
 	}
 
+	get heldConfigFiles(): string[] {
+		return [...this.#configChanges.keys()];
+	}
+
 	/** A reload keeps what the hooks of this session set up. */
 	inherit(previous: ClaudeHooks): void {
 		this.#directory = previous.#directory;
 		previous.#directory = undefined;
 		this.#promptId = previous.#promptId;
 		this.#watchPaths = previous.#watchPaths;
+		for (const { path } of this.#generation.dependencies.claudeHooks?.files ?? [])
+			if (previous.#configChanges.has(path)) this.#configChanges.set(path, Symbol());
 		this.#dispatcher.inheritSkills(previous.#dispatcher);
 		this.#generation.detach(this.#refreshWatch());
 	}
@@ -497,17 +506,18 @@ export class ClaudeHooks {
 				},
 				[name],
 			);
-			if (skill) this.#activateSkill(skill);
+			if (skill) await this.#activateSkill(skill);
 		}
 		return texts;
 	}
 
-	#activateSkill({ name, filePath, hooks }: Skill): void {
+	async #activateSkill({ name, filePath, hooks }: Skill): Promise<void> {
 		if (hooks === undefined) return;
 		const parsed = skillHooks(name, filePath, hooks, this.#generation.cwd);
 		for (const diagnostic of parsed.diagnostics)
 			this.#generation.events.emit({ type: "hook_load_diagnostic", diagnostic });
 		this.#dispatcher.activateSkill(filePath, parsed.hooks);
+		if (parsed.hooks.some(({ event }) => event === "FileChanged")) await this.#refreshWatch();
 	}
 
 	// Tools
@@ -692,11 +702,12 @@ export class ClaudeHooks {
 		const { name, id } = toolCall;
 		const { cwd, resources } = this.#generation;
 		const isError = result.isError === true;
+		this.#batchInputs.set(toolCall, args);
 		if (!isError && name === "read") {
 			// Reading its file is how the model invokes a skill.
 			const path = toClaudeInput(name, args, cwd).file_path;
 			const skill = resources.getSkills().skills.find((item) => item.hooks !== undefined && item.filePath === path);
-			if (skill) this.#activateSkill(skill);
+			if (skill) await this.#activateSkill(skill);
 		}
 		const event = isError ? "PostToolUseFailure" : "PostToolUse";
 		if (!this.has(event)) return undefined;
@@ -743,10 +754,12 @@ export class ClaudeHooks {
 		results: readonly ToolResultMessage[],
 		signal: AbortSignal,
 	): Promise<void> {
+		const executed = this.#batchInputs;
+		this.#batchInputs = new WeakMap();
 		if (!results.length || message.role !== "assistant" || !this.has("PostToolBatch")) return;
-		const inputs = new Map(
-			message.content.flatMap((part) => (part.type === "toolCall" ? [[part.id, part.arguments] as const] : [])),
-		);
+		const inputs = new Map<string, unknown>();
+		for (const part of message.content)
+			if (part.type === "toolCall") inputs.set(part.id, executed.get(part) ?? part.arguments);
 		const answer = await this.#run(
 			"PostToolBatch",
 			{
@@ -1013,6 +1026,10 @@ export class ClaudeHooks {
 
 	// Files
 
+	#watchFiles(paths: readonly string[]): string[] {
+		return paths.map((path) => (isAbsolute(path) ? path : resolve(this.#generation.cwd, path)));
+	}
+
 	async #refreshWatch(): Promise<void> {
 		if (this.#closed) return;
 		const files = this.#generation.dependencies.claudeHooks?.files ?? [];
@@ -1026,12 +1043,15 @@ export class ClaudeHooks {
 		const { dependencies } = this.#generation;
 		const config = dependencies.claudeHooks?.files.find((file) => file.path === path);
 		if (config) {
+			const change = Symbol();
+			this.#configChanges.set(path, change);
 			const result = await this.#run(
 				"ConfigChange",
 				{ source: config.source, file_path: path },
 				{ subjects: [config.source] },
 			);
-			if (!result?.blocks.length) await this.#reloadConfig();
+			if (this.#configChanges.get(path) !== change || this.#closed) return;
+			if (!result?.blocks.length && !result?.cancelled) await this.#reloadConfig(path, change);
 		}
 		const watched = this.#dispatcher.watchedFiles().includes(path) || this.#watchPaths.includes(path);
 		if (!watched) return;
@@ -1039,26 +1059,29 @@ export class ClaudeHooks {
 		const result = await this.#run("FileChanged", { file_path: path, event: kind }, { subjects: [name] });
 		const updates = result?.runs.flatMap(({ output }) => output?.specific?.watchPaths ?? []) ?? [];
 		if (result?.runs.some(({ output }) => output?.specific?.watchPaths)) {
-			this.#watchPaths = updates;
+			this.#watchPaths = this.#watchFiles(updates);
 			await this.#refreshWatch();
 		}
 	}
 
-	async #reloadConfig(): Promise<void> {
+	async #reloadConfig(path: string, change: symbol): Promise<void> {
 		const { dependencies, settings, cwd, events } = this.#generation;
 		const { agentDir, projectTrusted } = dependencies;
 		if (!agentDir || this.#closed) return;
-		const version = ++this.#reloadVersion;
 		const { config, diagnostics } = await loadConfiguredClaudeHooks({
 			agentDir,
 			cwd,
 			projectTrusted: projectTrusted ?? settings.isProjectTrusted(),
 			settings,
 		});
-		if (version !== this.#reloadVersion || this.#closed) return;
+		if (this.#configChanges.get(path) !== change || this.#closed) return;
+		this.#configChanges.delete(path);
 		for (const diagnostic of new Set([...diagnostics, ...(config.loadErrors ?? [])]))
 			events.emit({ type: "hook_load_diagnostic", diagnostic });
-		dependencies.claudeHooks = recoverClaudeHooks(config, dependencies.claudeHooks);
+		// Other files may have changed on disk before their own ConfigChange event has even arrived.
+		const previous = dependencies.claudeHooks;
+		const keep = previous?.files.map((file) => file.path).filter((other) => other !== path);
+		dependencies.claudeHooks = recoverClaudeHooks(config, previous, keep);
 		this.#dispatcher.reconfigure(dependencies.claudeHooks);
 		await this.#refreshWatch();
 	}
