@@ -15,6 +15,7 @@ import type {
 	ExtensionAPI,
 	ExtensionFlag,
 	ExtensionVirtualModel,
+	PendingNamespace,
 	ProviderConfig,
 	RegisteredMcpServer,
 	RegisteredTool,
@@ -69,6 +70,8 @@ export function createExtensionAPI(
 	const forwardMessage = (event: string, result: unknown) => {
 		Promise.resolve(result).catch((error) => report(event, error));
 	};
+	const stagedNamespaces = new Map<string, PendingNamespace>();
+	const ownedNamespaces = new Map<string, PendingNamespace>();
 	const mcp = () => (state === "loading" ? stagedMcp : runtime.mcpServers);
 
 	function registration<TParams extends TSchema, TDetails, TState>(
@@ -247,6 +250,24 @@ export function createExtensionAPI(
 			assertActive();
 			return runtime.getActiveTools();
 		},
+		registerPendingNamespace(namespace, ready) {
+			assertActive();
+			const name = namespace.name;
+			if (!name.trim()) throw new Error("A pending namespace needs a name");
+			const entry: PendingNamespace = { namespace: { ...namespace }, ready: ready.then(() => undefined) };
+			(state === "loading" ? stagedNamespaces : runtime.pendingNamespaces).set(name, entry);
+			ownedNamespaces.set(name, entry);
+			const end = () => {
+				if (ownedNamespaces.get(name) === entry) ownedNamespaces.delete(name);
+				if (stagedNamespaces.get(name) === entry) stagedNamespaces.delete(name);
+				if (runtime.pendingNamespaces.get(name) === entry) runtime.pendingNamespaces.delete(name);
+			};
+			entry.ready.then(end, end);
+		},
+		getPendingNamespaces() {
+			assertActive();
+			return [...new Map([...runtime.pendingNamespaces, ...stagedNamespaces]).values()];
+		},
 		getAllTools: () => {
 			assertActive();
 			return runtime.getAllTools();
@@ -401,6 +422,8 @@ export function createExtensionAPI(
 				else runtime.registerProvider(id, provider, owner);
 			}
 			for (const model of virtualModels.values()) runtime.registerVirtualModel(model, owner);
+			for (const [name, entry] of stagedNamespaces) runtime.pendingNamespaces.set(name, entry);
+			stagedNamespaces.clear();
 			state = "active";
 			pendingBus.clear();
 			localBus.clear();
@@ -421,6 +444,10 @@ export function createExtensionAPI(
 		},
 		discard() {
 			state = "discarded";
+			for (const [name, entry] of ownedNamespaces)
+				if (runtime.pendingNamespaces.get(name) === entry) runtime.pendingNamespaces.delete(name);
+			ownedNamespaces.clear();
+			stagedNamespaces.clear();
 			for (const dispose of subscriptions) dispose();
 			subscriptions.clear();
 			providers.clear();

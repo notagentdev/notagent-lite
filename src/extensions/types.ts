@@ -560,6 +560,12 @@ export interface ToolAnnotations {
 }
 
 /** A group of related tools, such as the tools of one MCP server. Codemode tools list them together. */
+export interface PendingNamespace {
+	namespace: ToolNamespace;
+	/** Settles after registration, or rejects if the tools cannot be provided. */
+	ready: Promise<void>;
+}
+
 export interface ToolNamespace {
 	/** For example `mcp__docs`. */
 	name: string;
@@ -674,6 +680,8 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	 * callable tools in their own description.
 	 */
 	prepareLoadout?: (loadout: ToolLoadout) => ToolLoadoutChanges | undefined;
+	/** Explain a direct call to a tool that is unavailable this turn. */
+	directCallError?: (toolName: string, loadout: ToolLoadout) => string | undefined;
 
 	/**
 	 * Per-tool execution mode override.
@@ -1742,6 +1750,9 @@ export interface ExtensionAPI {
 
 	/** Get all configured tools with parameter schema, prompt guidelines, exposure, and source metadata. */
 	getAllTools(): ToolInfo[];
+	/** Declare tools arriving as namespace__tool. The latest registration of a name wins. */
+	registerPendingNamespace(namespace: ToolNamespace, ready: Promise<unknown>): void;
+	getPendingNamespaces(): PendingNamespace[];
 
 	/** Get a copy of the effective settings (global and project settings merged, with overrides). */
 	getSettings(): Settings;
@@ -1942,6 +1953,7 @@ export interface ProviderConfig {
 	 * Use context.publish({ persist: entry }) when the catalog should persist across sessions.
 	 */
 	refreshModels?(context: RefreshModelsContext): Promise<ProviderModelConfig[]>;
+	getDefaultModelId?(): string | undefined;
 	/** OAuth provider for /login support. The `id` is set automatically from the provider name. */
 	oauth?: {
 		/** Display name for the provider in login UI. */
@@ -2168,6 +2180,7 @@ export interface ExtensionRuntimeState {
 	unregisterProvider: (name: string, extensionPath?: string) => void;
 	/** Servers registered with `pi.registerMcpServer()`. */
 	mcpServers: McpServerRegistry;
+	pendingNamespaces: Map<string, PendingNamespace>;
 	registerVirtualModel: (definition: VirtualModelDefinition, extensionPath?: string) => void;
 	unregisterVirtualModel: (provider: string, id: string) => void;
 }

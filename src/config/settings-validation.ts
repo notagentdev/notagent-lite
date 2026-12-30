@@ -134,7 +134,7 @@ const fields = {
 	outputPad: oneOf(0, 1),
 	autocompleteMaxVisible: number,
 	showHardwareCursor: boolean,
-	markdown: shape({ codeBlockIndent: string, mermaid: oneOf("off", "final", "streaming") }),
+	markdown: shape({ showLinkUrls: boolean, codeBlockIndent: string, mermaid: oneOf("off", "final", "streaming") }),
 	warnings: shape({ anthropicExtraUsage: boolean }),
 	autoSessionName: boolean,
 	shellFileChanges: boolean,

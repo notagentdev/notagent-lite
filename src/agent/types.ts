@@ -99,6 +99,7 @@ export interface RunHost {
 	/** Return the durable message, retaining its role and tool-exchange identity. */
 	commit(message: AgentMessage): Awaitable<AgentMessage>;
 	resolveTool(name: string): ExecutableTool | undefined;
+	missingToolError?(name: string): string | undefined;
 	/** The host can read its current transcript when building a policy context. */
 	beforeToolCall?(call: ToolCallContext, signal: AbortSignal): Awaitable<BeforeToolCallResult | undefined>;
 	afterToolCall?(call: AfterToolContext, signal: AbortSignal): Awaitable<AfterToolCallResult | undefined>;

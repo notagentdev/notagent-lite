@@ -46,6 +46,7 @@ interface CommandHost {
 	copyText(text: string): Promise<void>;
 	previewTheme(name: string): void;
 	toggleThinking(hide: boolean): void;
+	redrawMarkdown?(): void;
 	reloadHistory(): void;
 	restoreAttachments(text?: string, images?: ImageContent[]): void;
 	signal: AbortSignal;
@@ -376,6 +377,7 @@ export function createCommands(host: CommandHost) {
 							value: manager.getTuiMode(),
 							values: ["regular", "fullscreen"],
 						},
+						{ kind: "boolean", id: "showLinkUrls", label: "Show link URLs", value: manager.getShowLinkUrls() },
 					],
 					onChange(id, value) {
 						switch (id) {
@@ -407,6 +409,10 @@ export function createCommands(host: CommandHost) {
 							case "prompt-history":
 								manager.setHistoryPersistence(value === true ? "save-all" : "none");
 								host.reloadHistory();
+								break;
+							case "showLinkUrls":
+								manager.setShowLinkUrls(value === true);
+								host.redrawMarkdown?.();
 								break;
 							case "notifications":
 								manager.setNotificationsEnabled(value === true);

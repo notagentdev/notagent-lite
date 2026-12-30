@@ -147,8 +147,14 @@ export class TuiMainScreen extends TuiBase implements TUI {
 	}
 
 	restoreRenderState(state: TuiMainScreenRenderState): void {
-		this.previousLines = state.previousLines.map((line) => (isImageLine(line) ? "" : this.stripLineReset(line)));
 		this.kittyPlacements.length = 0;
+		this.previousLines = state.previousLines.map((line, row) => {
+			if (!isImageLine(line)) return this.stripLineReset(line);
+			const placement = parseKittyImageHeader(line);
+			if (placement) this.kittyPlacements.push({ row, ...placement });
+			// A restored placement must be cleared even when replaced by an empty row.
+			return "\x1b[0m";
+		});
 		this.resetScrollbackRepair();
 		this.documentLines.length = 0;
 		this.overlayStart = Infinity;
@@ -510,6 +516,14 @@ export class TuiMainScreen extends TuiBase implements TUI {
 		}
 
 		const first = startDiff + firstDirty;
+		// Only a replay can replace a cursor or image anchored above the visible screen.
+		if (!resizing && first < viewportTop && !initialHistory &&
+			(this.previousShowHardwareCursor !== showHardwareCursor ||
+				((this.overlayStart !== Infinity || overlayStart !== Infinity) &&
+					(isImageLine(newLines.at(first)) || isImageLine(this.previousLines[first] ?? ""))))) {
+			this.doRender(true);
+			return;
+		}
 		const firstVisibleDirty = dirty.indexOf(true, Math.max(0, viewportTop - startDiff));
 		const firstVisible = firstVisibleDirty < 0 ? Infinity : startDiff + firstVisibleDirty;
 		let firstDraw = first;

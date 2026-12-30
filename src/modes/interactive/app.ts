@@ -244,6 +244,9 @@ export class InteractiveApp {
 				},
 				homeDir: homedir(),
 				hyperlinks: getCapabilities().hyperlinks,
+				get showLinkUrls() {
+					return host.runtime.settingsManager.getShowLinkUrls();
+				},
 				get showImages() {
 					return host.runtime.settingsManager.getShowImages();
 				},
@@ -473,6 +476,11 @@ export class InteractiveApp {
 			},
 			toggleThinking: (hide) => this.setThinkingHidden(hide),
 			reloadHistory: () => void this.input.history.load(),
+			redrawMarkdown: () => {
+				this.transcript.invalidate();
+				this.startupRows.invalidate();
+				this.tui.requestRender();
+			},
 			restoreAttachments: (text, images) => this.input.restoreAttachments(text, images),
 		});
 		this.input = createInput({
@@ -614,6 +622,7 @@ export class InteractiveApp {
 			usage: this.feed.usage,
 			latestPrompt: this.feed.latestPrompt,
 			subscription: model ? modelRuntime.isUsingSubscription(model.provider) : false,
+			creditPool: this.runtime.creditPool,
 			contextPercent: contextWindow > 0 && tokens !== undefined ? (100 * tokens) / contextWindow : undefined,
 			contextWindow,
 			model,

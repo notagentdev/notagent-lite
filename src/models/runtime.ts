@@ -276,7 +276,7 @@ export class ModelRuntime implements Runtime {
 	#getVirtual(id: string): Model<Api>[] {
 		const entries = this.#virtual.get(id);
 		if (!entries) return [];
-		const physicalIds = new Set(this.#models.getAllModels(id).map(({ id }) => id));
+		const physicalIds = new Set(this.#models.getModels(id).map(({ id }) => id));
 		return Array.from(entries.values(), ({ model }) => model).filter((model) => !physicalIds.has(model.id));
 	}
 
@@ -507,13 +507,11 @@ export class ModelRuntime implements Runtime {
 		this.#models.cancelDeferred(await this.#requestModel(model, options), handle, options);
 
 	generateImages: Runtime["generateImages"] = async (model, context, options) => {
-		this.getProvider(model.provider);
-		return this.#models.generateImages(model, context, options);
+		return this.#models.generateImages(await this.#requestModel(model, options), context, options);
 	};
 
 	classify: Runtime["classify"] = async (model, context, options) => {
-		this.getProvider(model.provider);
-		return this.#models.classify(model, context, options);
+		return this.#models.classify(await this.#requestModel(model, options), context, options);
 	};
 
 	getOAuthProviders(): Provider[] {
@@ -666,7 +664,7 @@ export class ModelRuntime implements Runtime {
 				prospective.set(id, winner ? providerFor(id, winner) : (this.#composed.get(id) ?? this.#compose(id))?.provider);
 			}
 			const provider = prospective.get(id);
-			if ((provider?.getAllModels?.() ?? provider?.getModels())?.some((entry) => entry.id === model)) {
+			if (provider?.getModels().some((entry) => entry.id === model)) {
 				throw new Error(`Virtual model "${id}/${model}" conflicts with a physical model`);
 			}
 		}
@@ -689,7 +687,7 @@ export class ModelRuntime implements Runtime {
 	#checkPhysicalConflicts(id: string, composition: Composition | undefined): void {
 		const provider = composition?.provider;
 		if (!this.#virtual.has(id)) return;
-		for (const model of provider?.getAllModels?.() ?? provider?.getModels() ?? []) {
+		for (const model of provider?.getModels() ?? []) {
 			if (this.#virtual.get(id)?.has(model.id))
 				throw new Error(`Physical model "${id}/${model.id}" conflicts with a virtual model`);
 		}
@@ -752,7 +750,7 @@ export class ModelRuntime implements Runtime {
 
 	#hasPhysicalId(provider: string, id: string): boolean {
 		this.getProvider(provider);
-		return this.#models.getAllModels(provider).some((model) => model.id === id);
+		return this.#models.getModels(provider).some((model) => model.id === id);
 	}
 
 	#resolveRoute: ResolveRoute = async (model, messages, options) => {

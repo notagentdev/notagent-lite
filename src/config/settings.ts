@@ -953,6 +953,12 @@ export class SettingsManager implements SettingsManagerContract {
 		return structuredClone(this.settings.thinkingBudgets);
 	}
 
+	getShowLinkUrls(): boolean {
+		return this.settings.markdown?.showLinkUrls ?? false;
+	}
+	setShowLinkUrls(show: boolean): void {
+		this.update("global", { markdown: { showLinkUrls: show } });
+	}
 	getShowImages(): boolean {
 		return this.settings.terminal?.showImages ?? true;
 	}

@@ -92,7 +92,8 @@ async function prepareCall(batch: Batch, { toolCall, tool }: Call, handoff: stri
 			failure(`Tool call "${toolName}" was truncated at the output token limit. Re-issue it with complete arguments.`),
 		);
 	}
-	if (!tool) return finishCall(batch, toolCall, failure(`Tool ${toolName} not found`));
+	if (!tool)
+		return finishCall(batch, toolCall, failure(host.missingToolError?.(toolName) ?? `Tool ${toolName} not found`));
 
 	let args: unknown;
 	let policy: Awaited<ReturnType<NonNullable<RunHost["beforeToolCall"]>>>;

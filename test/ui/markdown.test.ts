@@ -1,6 +1,8 @@
-import { Markdown } from "@notagent-lite/tui";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { getCapabilities, Markdown, setCapabilities } from "@notagent-lite/tui";
 import { describe, expect, it } from "vitest";
-import { ChatMarkdown } from "../../src/ui/markdown/chat-markdown.ts";
+import { ChatMarkdown, resolveLinkUrl } from "../../src/ui/markdown/chat-markdown.ts";
 import { formatJsonAnswer, normalizeHeadings } from "../../src/ui/markdown/transform.ts";
 import { getMarkdownTheme } from "../../src/ui/theme/component-themes.ts";
 import { darkTheme, expectWithinWidth, frame, WIDTHS } from "./helpers.ts";
@@ -185,4 +187,25 @@ it("retains the open-fence cache after structural Markdown and on unchanged fram
 	expect(markdown.stats.sourceCharacters).toBe(before);
 	expect([...markdown.renderRows(theme, `${source}!`, true, 60)]).toEqual([...whole(`${source}!`, 60)]);
 	expect(markdown.stats.sourceCharacters - before).toBeLessThan(50);
+});
+
+it("resolves file links with line suffixes and invalidates cached output when showLinkUrls changes", () => {
+	const previous = getCapabilities();
+	setCapabilities({ ...previous, hyperlinks: true });
+	try {
+		const settings = { cwd: process.cwd(), showLinkUrls: false };
+		const url = pathToFileURL(resolve(settings.cwd, "README.md")).href;
+		expect(resolveLinkUrl("README.md:4:2", settings)).toBe(url);
+		expect(resolveLinkUrl("README.md#L4-L8", settings)).toBe(url);
+		expect(resolveLinkUrl("does-not-exist.md", settings)).toBeUndefined();
+		expect(resolveLinkUrl("https://example.test/\x1b[0m", settings)).toBeUndefined();
+		const view = new ChatMarkdown({ paddingX: 0 }, settings);
+		const render = () => view.render(theme, "[doc](README.md:4)", false, 120);
+		expect(render().join("")).toContain(url);
+		expect(frame(render()).join("")).not.toContain("README.md:4");
+		settings.showLinkUrls = true;
+		expect(frame(render()).join("")).toContain("README.md:4");
+	} finally {
+		setCapabilities(previous);
+	}
 });

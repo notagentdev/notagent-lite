@@ -1,9 +1,32 @@
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { type DefaultTextStyle, Markdown, type MarkdownOptions, Marked } from "@notagent-lite/tui";
 import type { Theme } from "../../config/index.ts";
 import { appendRows, blankRow } from "../text/layout.ts";
 import { getMarkdownTheme } from "../theme/component-themes.ts";
 import { openStreamingFence, type StreamingFence } from "./streaming-fence.ts";
 import { formatJsonAnswer, normalizeHeadings } from "./transform.ts";
+
+interface LinkSettings {
+	readonly cwd: string;
+	readonly showLinkUrls?: boolean;
+	readonly homeDir?: string;
+}
+export function resolveLinkUrl(href: string, settings: LinkSettings): string | undefined {
+	if (/[\x00-\x1f\x7f-\x9f]/.test(href)) return undefined;
+	if (/^(https?|mailto|file):/i.test(href)) return href;
+	let path = href.replace(/(:\d+(:\d+)?|#L\d+(-L?\d+)?)$/, "");
+	if (!path) return undefined;
+	try {
+		path = decodeURIComponent(path);
+	} catch {
+		/* A literal percent is valid in a filename. */
+	}
+	const absolute =
+		path.startsWith("~/") && settings.homeDir ? resolve(settings.homeDir, path.slice(2)) : resolve(settings.cwd, path);
+	return existsSync(absolute) ? pathToFileURL(absolute).href : undefined;
+}
 
 /** How a markdown slot is drawn. */
 export interface MarkdownStyle {
@@ -58,7 +81,11 @@ export class ChatMarkdown {
 	private settledRows = 0;
 	private rows: string[] = [];
 
-	constructor(style: MarkdownStyle) {
+	private readonly links?: LinkSettings;
+	private showUrls?: boolean;
+	private cwd?: string;
+	constructor(style: MarkdownStyle, links?: LinkSettings) {
+		this.links = links;
 		this.style = style;
 	}
 
@@ -107,7 +134,16 @@ export class ChatMarkdown {
 	}
 
 	private update(theme: Theme, text: string, streaming: boolean): void {
-		if (this.theme !== theme || !text.startsWith(this.committedPrefix)) this.reset(theme);
+		if (
+			this.theme !== theme ||
+			!text.startsWith(this.committedPrefix) ||
+			this.links?.showLinkUrls !== this.showUrls ||
+			this.links?.cwd !== this.cwd
+		) {
+			this.showUrls = this.links?.showLinkUrls;
+			this.cwd = this.links?.cwd;
+			this.reset(theme);
+		}
 		if (this.fence && (!streaming || !text.startsWith(this.previousFenceText))) this.fence = undefined;
 		if (this.fence?.update(text)) {
 			this.previousFenceText = text;
@@ -187,11 +223,16 @@ export class ChatMarkdown {
 	}
 
 	private createChunk(theme: Theme, source: string): Chunk {
+		const links = this.links;
 		const markdown = new Markdown(
 			source,
 			this.style.paddingX,
 			0,
-			getMarkdownTheme(theme),
+			{
+				...getMarkdownTheme(theme),
+				showLinkUrls: this.showUrls,
+				resolveLink: links ? (href) => resolveLinkUrl(href, links) : undefined,
+			},
 			this.style.defaultStyle?.(theme),
 			{
 				...this.style.options,

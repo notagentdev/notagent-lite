@@ -17,7 +17,7 @@ import {
 	releaseCodemodeWorker,
 	reserveCodemodeWorker,
 } from "./admission.ts";
-import { createDiscoveryGlobals } from "./discovery.ts";
+import { scriptDiscovery } from "./discovery.ts";
 import { createModelGlobals } from "./models.ts";
 import {
 	DEFAULT_MAX_OUTPUT_TOKENS,
@@ -128,34 +128,43 @@ export async function executeCodemode(
 		]),
 	);
 	let nestedCalls = 0;
-	const sandboxTools: CodemodeTool[] = callable.map((tool) => ({
-		name: tool.name,
-		description: samples.get(tool.name),
-		execute: async (args, { signal: callSignal }) => {
-			const record: CodemodeNestedCall = {
-				id: `${toolCallId}/${++nestedCalls}`,
-				name: tool.name,
-				args: previewArgs(args),
-				status: "running",
-			};
-			addCall(record);
-			const callStartedAt = performance.now();
-			// Only tools from ctx.tools are callable, so ctx is set here.
+	const discovery = scriptDiscovery(ctx, callable, options);
+	const run = async (name: string, args: unknown, callSignal: AbortSignal, known?: AgentTool) => {
+		const record: CodemodeNestedCall = {
+			id: `${toolCallId}/${++nestedCalls}`,
+			name,
+			args: previewArgs(args),
+			status: "running",
+		};
+		addCall(record);
+		const start = performance.now();
+		try {
 			if (!ctx) throw new Error("Tool calls need a session");
+			const tool = known ?? (await discovery.resolve(name, callSignal));
+			callSignal.throwIfAborted();
 			const outcome = await ctx.executeTool(tool.name, args, { signal: callSignal });
 			record.id = outcome.toolCall.id;
-			record.durationMs = performance.now() - callStartedAt;
+			record.name = tool.name;
 			const fileChanges = fileChangesOf(outcome.result.details);
 			if (fileChanges) record.fileChanges = fileChanges;
 			if (outcome.isError) {
 				record.status = callSignal.aborted ? "cancelled" : "error";
 				record.error = truncateText(textOf(outcome.result) || `Tool "${tool.name}" failed`, ERROR_PREVIEW_CHARS);
-			} else {
-				record.status = "ok";
-			}
-			publish();
+			} else record.status = "ok";
 			return toScriptValue(tool, outcome);
-		},
+		} catch (error) {
+			record.status = callSignal.aborted ? "cancelled" : "error";
+			record.error ??= truncateText(error instanceof Error ? error.message : String(error), ERROR_PREVIEW_CHARS);
+			throw error;
+		} finally {
+			record.durationMs = performance.now() - start;
+			publish();
+		}
+	};
+	const sandboxTools: CodemodeTool[] = callable.map((tool) => ({
+		name: tool.name,
+		description: samples.get(tool.name),
+		execute: (args, { signal }) => run(tool.name, args, signal, tool),
 	}));
 
 	// The wait for a worker counts toward the script's deadline.
@@ -192,7 +201,7 @@ export async function executeCodemode(
 		sandbox = new CodemodeSandbox({
 			tools: sandboxTools,
 			globals: [
-				...createDiscoveryGlobals(callable, metadata),
+				...discovery.globals,
 				...(options.models && ctx
 					? createModelGlobals(ctx.modelRegistry, toolCallId, addCall, publish, addModelUsage, addGeneratedImages)
 					: []),
@@ -210,7 +219,12 @@ export async function executeCodemode(
 		const store = ctx ? (options.readStore?.() ?? {}) : {};
 		// The library's outer function uses tools and console as parameters.
 		// A parameterless inner body lets scripts shadow either global as JavaScript allows.
-		result = await sandbox.execute(`return await (async () => {${code}\n})();`, { signal, store });
+		result = await sandbox.execute(`return await (async () => {${code}\n})();`, {
+			signal,
+			store,
+			pendingNamespaces: discovery.names,
+			executePending: (name, args, { signal }) => run(name, args, signal),
+		});
 	} finally {
 		live = false;
 		try {

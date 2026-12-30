@@ -219,6 +219,9 @@ export class SessionRuntime {
 	get model() {
 		return this.generation.model;
 	}
+	get creditPool() {
+		return this.generation.billing.pool(this.model);
+	}
 	get thinkingLevel() {
 		return this.generation.thinking;
 	}

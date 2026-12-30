@@ -7,7 +7,7 @@ pi
 notagent-lite is modelled on pi (https://github.com/earendil-works/pi) and takes
 several parts over from it:
 
-- `packages/tui` is a fork of `@earendil-works/pi-tui` 1.6.0; its changes are
+- `packages/tui` is a fork of `@earendil-works/pi-tui` 1.12.0; its changes are
   listed in `packages/tui/PATCHES.md`.
 - `src/extensions/types.ts` and the `types.ts` files of the other modules mirror
   the supported parts of pi’s public extension API.
@@ -16,13 +16,14 @@ several parts over from it:
   follow pi.
 - The example extensions under `test/extensions/fixtures/pi-examples` are copies
   of pi's examples, used as a compatibility test corpus.
-- The provider layer is the unmodified npm package `@earendil-works/pi-ai`.
+- The provider layer uses `@earendil-works/pi-ai` 1.12.0.
+  `src/models/legacy-catalog.ts` retains model data from pi-ai 1.9.1.
 - `src/codemode` ports pi's built-in code mode and tool search extensions.
   The sandbox uses the unmodified MIT-licensed npm package
-  `@earendil-works/pi-codemode` 1.6.0, which depends on `quickjs-wasi` 3.6.2.
+  `@earendil-works/pi-codemode` 1.12.0, which depends on `quickjs-wasi` 3.6.2.
 
 - `src/mcp` ports pi’s built-in MCP extension and uses the unmodified MIT-licensed
-  npm package `@earendil-works/pi-mcp` 1.6.0.
+  npm package `@earendil-works/pi-mcp` 1.12.0.
 
     pi
     Copyright (c) 2025 Mario Zechner

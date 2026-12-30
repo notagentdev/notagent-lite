@@ -37,6 +37,7 @@ export interface ChatEnvironment {
 	readonly hyperlinks: boolean;
 	/** Whether images in tool results are drawn (the terminal supports an image protocol and the setting is on). */
 	readonly showImages: boolean;
+	readonly showLinkUrls?: boolean;
 	/** Maximum image width in cells. */
 	readonly imageWidthCells: number;
 	/** Default `bash` timeout in seconds shown in `[E / T]`; absent when commands have no default timeout. */

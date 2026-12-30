@@ -29,6 +29,7 @@ export interface FooterState {
 	readonly latestPrompt?: FooterPrompt;
 	/** Subscription providers show no cost. */
 	readonly subscription: boolean;
+	readonly creditPool?: "plan" | "payg";
 	/** Context fill in percent, or undefined while unknown (after a compaction, until the next response). */
 	readonly contextPercent: number | undefined;
 	readonly contextWindow: number;
@@ -151,7 +152,10 @@ export class Footer implements Component {
 			const color = rate >= 90 ? "success" : rate >= 70 ? "warning" : "error";
 			parts.push(theme.fg(color, `CHR${rate.toFixed(1)}%`));
 		}
-		if (!state.subscription && usage.cost !== 0) parts.push(theme.fg("muted", `$${usage.cost.toFixed(3)}`));
+		if (state.creditPool) {
+			const label = state.creditPool === "plan" ? "(sub)" : "(payg)";
+			parts.push(theme.fg("muted", `$${usage.cost.toFixed(3)} ${label}`));
+		} else if (!state.subscription && usage.cost !== 0) parts.push(theme.fg("muted", `$${usage.cost.toFixed(3)}`));
 		const hasMeasuredUsage = usage.input + usage.output + usage.cacheRead + usage.cacheWrite > 0;
 		const percent = state.contextPercent ?? (state.contextWindow === 0 || !hasMeasuredUsage ? 0 : undefined);
 		const window = formatTokenCount(state.contextWindow);

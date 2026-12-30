@@ -78,6 +78,16 @@ describe("footer", () => {
 		backgroundShells: 0,
 	};
 
+	it("shows the latest Radius credit pool with the session cost", () => {
+		for (const [pool, label] of [
+			["plan", "sub"],
+			["payg", "payg"],
+		] as const) {
+			const rows = frame(new Footer(theme, { ...state, subscription: true, creditPool: pool }).render(120));
+			expect(rows.join(" ")).toContain(`$0.042 (${label})`);
+		}
+	});
+
 	it("labels the last request cache rate in the stats row at W = 80", () => {
 		const [row] = new Footer(theme, state).render(80);
 		expect(frame([row ?? ""])).toEqual([

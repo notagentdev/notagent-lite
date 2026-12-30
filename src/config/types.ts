@@ -74,6 +74,7 @@ export interface ThinkingBudgetsSettings {
 }
 
 export interface MarkdownSettings {
+	showLinkUrls?: boolean;
 	codeBlockIndent?: string;
 	mermaid?: "off" | "final" | "streaming";
 }
@@ -557,6 +558,8 @@ export interface SettingsManager {
 	getTerminalCapabilityOverrides(): Partial<TerminalCapabilities>;
 
 	getShowImages(): boolean;
+	getShowLinkUrls(): boolean;
+	setShowLinkUrls(show: boolean): void;
 
 	setShowImages(show: boolean): void;
 

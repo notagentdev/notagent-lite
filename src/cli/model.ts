@@ -60,6 +60,7 @@ export async function selectModel(
 		await modelRuntime.setRuntimeApiKey(scopedKeyModel.model.provider, args.apiKey, { signal });
 	const selected = selectInitialModel(
 		{
+			modelRuntime,
 			explicit: explicit.model ? { model: explicit.model, thinkingLevel: explicit.thinkingLevel } : scopedKeyModel,
 			session: previous && {
 				provider: previous.provider,

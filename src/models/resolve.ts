@@ -19,15 +19,16 @@ type ChatModel = Model<Api>;
 
 export const defaultModelPerProvider: Readonly<Record<string, string>> = {
 	"amazon-bedrock": "us.anthropic.claude-opus-5-6",
-	"ant-ling": "Ring-2.6-1T",
+	"ant-ling": "Ling-3.1-flash",
 	anthropic: "claude-opus-5-6",
 	openai: "gpt-6.2-sol",
 	azure: "gpt-6.2-sol",
 	"openai-codex": "gpt-6.2-sol",
-	radius: "balanced",
+	radius: "deepseek-v4.1-flash",
 	nvidia: "nvidia/nemotron-3.5-super-vl-120b-a12b",
 	deepseek: "deepseek-v4-pro",
 	google: "gemini-4-argon",
+	"google-ai-ultra": "gemini-helium",
 	"google-vertex": "gemini-4-argon",
 	"github-copilot": "gpt-6.1-sol",
 	openrouter: "moonshotai/kimi-k2.7-code",
@@ -46,12 +47,12 @@ export const defaultModelPerProvider: Readonly<Record<string, string>> = {
 	fireworks: "accounts/fireworks/models/kimi-k3",
 	together: "moonshotai/Kimi-K3",
 	baseten: "zai-org/GLM-5.3",
-	opencode: "kimi-k2.7-code",
+	opencode: "kimi-k3.1-pro",
 	"opencode-go": "kimi-k3.1-pro",
 	"kimi-coding": "kimi-for-coding",
 	meta: "muse-spark-1.3",
-	"cloudflare-workers-ai": "@cf/moonshotai/kimi-k2.7-code",
-	"cloudflare-ai-gateway": "workers-ai/@cf/moonshotai/kimi-k2.7-code",
+	"cloudflare-workers-ai": "@cf/zai-org/glm-5.3",
+	"cloudflare-ai-gateway": "workers-ai/@cf/zai-org/glm-5.3",
 	"qwen-token-plan": "qwen3.8-max",
 	"qwen-token-plan-cn": "qwen3.8-max",
 	"qwen-token-plan-individual": "qwen3.8-max",
@@ -372,7 +373,18 @@ export function cycleModel(
 	return scope[(index + direction + scope.length) % scope.length];
 }
 
+export function recommendedModel(
+	runtime: Partial<Pick<ModelRuntime, "getProvider">>,
+	provider: string,
+): string | undefined {
+	try {
+		return runtime.getProvider?.(provider)?.getDefaultModelId?.();
+	} catch {
+		return undefined;
+	}
+}
 interface InitialSelection {
+	modelRuntime?: Partial<Pick<ModelRuntime, "getProvider">>;
 	explicit?: ScopedModel;
 	explicitThinking?: ThinkingLevel;
 	session?: { provider: string; modelId: string; reasoning?: boolean; thinkingLevel?: ThinkingLevel };
@@ -396,7 +408,13 @@ export function selectInitialModel(options: InitialSelection, available: readonl
 		: (scope.find(({ model }) => saved && modelsAreEqual(model, saved)) ?? scope[0]);
 	const selected = options.explicit ?? (session ? { model: session } : scoped);
 	const preferred = () => {
-		for (const [provider, id] of Object.entries(defaultModelPerProvider)) {
+		const providers = new Set(available.map((m) => m.provider));
+		for (const provider of new Set([...Object.keys(defaultModelPerProvider), ...providers])) {
+			if (!providers.has(provider)) continue;
+			const recommendation = options.modelRuntime && recommendedModel(options.modelRuntime, provider);
+			const suggested = recommendation && available.find((m) => m.provider === provider && m.id === recommendation);
+			if (suggested) return suggested;
+			const id = defaultModelPerProvider[provider];
 			const model = available.find((candidate) => candidate.provider === provider && candidate.id === id);
 			if (model) return model;
 		}
@@ -426,7 +444,9 @@ export function selectInitialModel(options: InitialSelection, available: readonl
 }
 
 export async function findInitialModel(
-	options: InitialSelection & { modelRuntime: Pick<ModelRuntime, "getAvailable"> },
+	options: InitialSelection & {
+		modelRuntime: Pick<ModelRuntime, "getAvailable"> & Partial<Pick<ModelRuntime, "getProvider">>;
+	},
 ): Promise<InitialModelResult> {
 	return selectInitialModel(options, options.explicit ? [] : await options.modelRuntime.getAvailable());
 }

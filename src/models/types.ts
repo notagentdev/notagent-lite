@@ -234,6 +234,7 @@ export interface ProviderConfigInput {
 	oauth?: ExtensionOAuthConfig;
 	models?: ProviderModelConfig[];
 	refreshModels?(context: RefreshModelsContext): Promise<ProviderModelConfig[]>;
+	getDefaultModelId?(): string | undefined;
 }
 
 /** Whether and how a provider has auth. `configured: false` with `source: "stored"` is a stored credential that does not resolve. */
@@ -553,7 +554,19 @@ type SamplingParamsByThinkingLevel = Partial<
 	Record<"off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max", SamplingParams>
 >;
 
-export type ModelsJsonModel = {
+type NonChatFields = Pick<
+	ModelsJsonChatModel,
+	"id" | "name" | "api" | "baseUrl" | "cost" | "input" | "inputLimits" | "headers"
+>;
+type ModelsJsonClassifier = NonChatFields & {
+	type: "classifier";
+	contextWindow: number;
+	compat?: ClassifierModel<ClassifierApi>["compat"];
+};
+type ModelsJsonImage = NonChatFields & { type: "image"; output?: ImageModel<ImageApi>["output"] };
+export type ModelsJsonModel = ModelsJsonChatModel | ModelsJsonImage | ModelsJsonClassifier;
+type ModelsJsonChatModel = {
+	type?: "chat";
 	/** Model ID sent to the API. */
 	id: string;
 	/** Display name, also matched by --model patterns. */
@@ -581,10 +594,11 @@ export type ModelsJsonModel = {
 	compat?: ProviderCompat;
 };
 
-export type ModelsJsonModelOverride = Omit<ModelsJsonModel, "id" | "api" | "baseUrl" | "cost"> & {
+type Override<T> = Partial<Omit<T, "id" | "type" | "api" | "baseUrl" | "cost">> & {
 	cost?: Partial<ModelCost>;
 };
 
+export type ModelsJsonModelOverride = Override<ModelsJsonChatModel>;
 export type ModelsJsonProvider = {
 	/** Display name. */
 	name?: string;
@@ -603,4 +617,6 @@ export type ModelsJsonProvider = {
 	authHeader?: boolean;
 	models?: ModelsJsonModel[];
 	modelOverrides?: Record<string, ModelsJsonModelOverride>;
+	imageModelOverrides?: Record<string, Override<ModelsJsonImage>>;
+	classifierModelOverrides?: Record<string, Override<ModelsJsonClassifier>>;
 };

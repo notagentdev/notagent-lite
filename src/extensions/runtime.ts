@@ -143,6 +143,7 @@ export function createExtensionRuntime(bus: EventBus = createEventBus()): Hosted
 		bus,
 		isActive: () => staleMessage === undefined,
 		mcpServers: new McpServers(),
+		pendingNamespaces: new Map(),
 		providers,
 		virtualModels,
 		flagValues: new Map(),
@@ -182,6 +183,7 @@ export function createExtensionRuntime(bus: EventBus = createEventBus()): Hosted
 				}
 			}
 			this.mcpServers.setChangeListener(undefined);
+			this.pendingNamespaces.clear();
 		},
 		trackEventBusSubscription(unsubscribe) {
 			const dispose = () => {

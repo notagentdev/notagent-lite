@@ -19,6 +19,7 @@ export type RuntimeEvent =
 	| { type: "observer_error"; error: unknown }
 	| { type: "queue_changed"; change: InputQueueUpdate }
 	| { type: "background_tasks_changed" }
+	| { type: "billing_changed"; warning?: string }
 	| { type: "session_recovered"; recovery: SessionTailRecovery };
 
 export class SessionEvents {

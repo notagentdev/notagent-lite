@@ -109,14 +109,6 @@ function demotedTools(connection: McpServerConnection): McpTool[] {
 	return [...connection.tools.values()].filter((tool) => isDemoted(connection.entry, tool));
 }
 
-/** A name without case and punctuation, as codemode compares member names (`tools.MCP__Docs__search`). */
-function comparable(name: string): string {
-	return name.toLowerCase().replace(/[^a-z0-9]/g, "");
-}
-
-/** Script globals that look up tools, so a script using one may reach every server. */
-const DISCOVERY_PATTERN = /\b(api\s*\(|(searchTools|describeNamespace|describeTool|ALL_TOOLS)\b)/;
-
 const byName = <T extends { name: string }>(a: T, b: T) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 
 function hasHostRegistration(pi: Parameters<ExtensionFactory>[0]): pi is HostedToolRegistration {
@@ -137,7 +129,7 @@ interface Generation {
 	label(name: string): string | undefined;
 	close(): Promise<void>;
 	registered(servers: RegisteredMcpServer[]): Promise<void>;
-	discoveryReady(name: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<void>;
+	discoveryReady(signal?: AbortSignal): Promise<void>;
 }
 
 export function createMcpExtension(options: McpExtensionOptions = {}): ExtensionFactory {
@@ -192,8 +184,8 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			await current?.close();
 		});
 		pi.on("tool_call", async (event, context) => {
-			if (event.toolName === CODEMODE || event.toolName === TOOL_SEARCH) {
-				await current?.discoveryReady(event.toolName, event.input, context.signal);
+			if (event.toolName === TOOL_SEARCH) {
+				await current?.discoveryReady(context.signal);
 			}
 		});
 		// The section lists the configured servers, so it does not change while they connect. Their tools
@@ -275,7 +267,34 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				}
 			};
 
+			// Include queued servers. A script may call a server before it gets an opening slot.
+			const arrivals = new Map<McpServerConnection, PromiseWithResolvers<void>>();
+			const startArrival = (connection: McpServerConnection) => {
+				if (arrivals.has(connection)) return;
+				const { name, config } = connection.entry;
+				const exposure = possibleExposures(config);
+				if (!exposure.has("codemode") && !exposure.has("deferred")) return;
+				const arrival = Promise.withResolvers<void>();
+				arrivals.set(connection, arrival);
+				pi.registerPendingNamespace(
+					{
+						name: mcpNamespace(name),
+						aliases: [name],
+						listedIn: MCP_SERVERS_SECTION,
+						description: config.description?.slice(0, 250),
+					},
+					arrival.promise,
+				);
+			};
+			const finishArrival = (connection: McpServerConnection, reason?: string) => {
+				const arrival = arrivals.get(connection);
+				if (!arrival) return;
+				arrivals.delete(connection);
+				if (reason) arrival.reject(new Error(reason));
+				else arrival.resolve();
+			};
 			const launch = (connection: McpServerConnection) => {
+				startArrival(connection);
 				const completion = Promise.withResolvers<void>();
 				settled.set(connection, completion.promise);
 				queue.push({ connection, done: completion.resolve });
@@ -410,6 +429,9 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				const updated =
 					connection.state === "connected" ? updateIndirect(connection) : withdrawIndirect(connection, new Set());
 				if (updated) publish();
+				if (connection.state === "connecting") startArrival(connection);
+				else if (connection.state === "connected") finishArrival(connection);
+				else finishArrival(connection, connection.error || connection.state);
 				if (
 					connection.state === "failed" ||
 					connection.state === "needs-auth" ||
@@ -454,6 +476,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				for (const [name, connection] of connections) {
 					const next = entries.get(mcpNamespace(name));
 					if (next && JSON.stringify(next) === JSON.stringify(connection.entry)) continue;
+					finishArrival(connection, "MCP configuration changed");
 					connections.delete(name);
 					settled.delete(connection);
 					withdrawn = withdrawIndirect(connection, new Set()) || withdrawn;
@@ -646,16 +669,9 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				snapshot: () => snapshot ?? refreshSnapshot(),
 				section: () => section,
 				label: (name) => labels.get(name),
-				async discoveryReady(name, input, signal) {
-					const code = typeof input.code === "string" ? input.code : "";
-					const general = name === TOOL_SEARCH || DISCOVERY_PATTERN.test(code);
-					// Hyphens count as part of a name: tools["mcp__my-docs__search"] reaches the server my-docs.
-					const words = (code.match(/[\w-]+(?:\s*\.\s*[\w-]+)*/g) ?? []).map(comparable);
+				async discoveryReady(signal) {
 					const relevant = [...connections.values()].filter(
-						({ entry }) =>
-							entry.config.enabled !== false &&
-							(general || words.some((word) => word.includes(comparable(mcpNamespace(entry.name))))) &&
-							[...possibleExposures(entry.config)].some((exposure) => exposure !== "hidden"),
+						({ entry }) => entry.config.enabled !== false && possibleExposures(entry.config).has("deferred"),
 					);
 					if (!relevant.length) return;
 					const deadline = AbortSignal.timeout(10_000);
@@ -668,6 +684,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				},
 				async close() {
 					closing.abort(new Error("MCP generation closed"));
+					for (const connection of arrivals.keys()) finishArrival(connection, "MCP generation closed");
 					for (const item of queue.splice(0)) item.done();
 					listeners.clear();
 					await Promise.allSettled([...connections.values()].map((connection) => connection.close()));

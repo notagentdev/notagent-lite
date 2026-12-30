@@ -1,4 +1,4 @@
-const MAX_UNDO_ENTRIES = 100;
+export const UNDO_STACK_LIMIT = 100;
 const MAX_UNDO_BYTES = 8 * 1024 * 1024;
 
 /** Stores detached snapshots within an entry and retained-byte budget. */
@@ -18,7 +18,7 @@ export class UndoStack<S> {
 			this.clear();
 			return;
 		}
-		while (this.stack.length >= MAX_UNDO_ENTRIES || this.bytes + bytes > MAX_UNDO_BYTES) {
+		while (this.stack.length >= UNDO_STACK_LIMIT || this.bytes + bytes > MAX_UNDO_BYTES) {
 			const oldest = this.stack.shift();
 			if (oldest) this.bytes -= oldest.bytes;
 		}

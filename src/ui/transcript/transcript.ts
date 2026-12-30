@@ -496,7 +496,7 @@ export class Transcript implements IncrementalComponent {
 		this.stats.itemRenders++;
 		this.rendering = entry;
 		try {
-			entry.state ??= new EntryState(() => this.invalidateEntry(entry));
+			entry.state ??= new EntryState(() => this.invalidateEntry(entry), this.env);
 			const lines = renderItem(entry.item, entry.state, ctx);
 			const first = lines[0];
 			if (this.markPrompts && entry.item.kind === "user" && first !== undefined)

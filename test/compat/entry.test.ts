@@ -35,12 +35,15 @@ it("exports every example import and records the status of the full pi runtime s
 	const [examples, guide] = root?.split(/^### /m).slice(1) ?? [];
 	const exampleNames = tableNames(examples ?? "");
 	const guideNames = tableNames(guide ?? "");
-	const allNames = tableNames(root ?? "");
+	const auditedNames = tableNames(root ?? "");
+	// Pi 1.12.0 adds one runtime export relative to the archived 1.6.0 audit.
+	const allNames = [...auditedNames, "SHELL_COMMAND_ENV_VAR"];
 	const rows = [...doc.matchAll(/^\| `(\w+)` \| (same|adapter \(difference: .+\)|not available \(.+\)) \|$/gm)];
 	const status = new Map(rows.map(([, name, value]) => [name, value]));
 	expect(exampleNames).toHaveLength(33);
 	expect(guideNames).toHaveLength(20);
-	expect(allNames).toHaveLength(157);
+	expect(auditedNames).toHaveLength(157);
+	expect(allNames).toHaveLength(158);
 	expect(rows).toHaveLength(allNames.length);
 	expect([...status.keys()].sort()).toEqual([...allNames].sort());
 	expect(exampleNames.filter((name) => !hasExport(name))).toEqual([]);

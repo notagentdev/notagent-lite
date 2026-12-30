@@ -852,3 +852,107 @@ it("collects deferred config references and native provider auth lookups without
 		await models.close();
 	}
 });
+
+it("preserves chat, classifier and image models with the same id and resolves their overrides independently", async () => {
+	const agentDir = await modelsFile(
+		JSON.stringify({
+			providers: {
+				home: {
+					api: "openai-completions",
+					baseUrl: "https://home.test",
+					apiKey: "home",
+					models: [
+						{ id: "gemma4" },
+						{ type: "classifier", id: "gemma4", api: "typesafe-system-one", contextWindow: 32768 },
+						{ type: "image", id: "gemma4", api: "openrouter-images" },
+					],
+					modelOverrides: { gemma4: { name: "Chat" } },
+					imageModelOverrides: {
+						gemma4: { name: "Image", output: ["text", "image"], headers: { "X-Image": "$TEST_HEADER" } },
+					},
+					classifierModelOverrides: { gemma4: { name: "Decision", contextWindow: 16000, cost: { input: 3 } } },
+				},
+			},
+		}),
+	);
+	const runtime = await ModelRuntime.create({ agentDir, authContext });
+	expect(runtime.getError()).toBeUndefined();
+	expect(runtime.getModels("home")).toHaveLength(1);
+	expect(runtime.getAllModels("home")).toHaveLength(3);
+	expect(runtime.getModel("home", "gemma4")).toMatchObject({ name: "Chat", api: "openai-completions" });
+	expect(runtime.getModelOfType("classifier", "home", "gemma4")).toMatchObject({
+		name: "Decision",
+		api: "typesafe-system-one",
+		contextWindow: 16000,
+		cost: { input: 3, output: 0 },
+	});
+	const image = required(runtime.getModelOfType("image", "home", "gemma4"));
+	expect(image).toMatchObject({ name: "Image", output: ["text", "image"], api: "openrouter-images" });
+	expect((await runtime.getAuth(image))?.auth.headers).toMatchObject({ "X-Image": "environment-header" });
+});
+
+it("rejects a chat entry using an image API", async () => {
+	const agentDir = await modelsFile(
+		JSON.stringify({ providers: { home: { baseUrl: "https://home.test", models: [{ id: "bad", api: "pi-image" }] } } }),
+	);
+	const runtime = await ModelRuntime.create({ agentDir, authContext });
+	expect(runtime.getModel("home", "bad")).toBeUndefined();
+	expect(runtime.getError()).toContain("pi-image");
+});
+
+it("routes virtual chat alongside an image model with the same provider and id", async () => {
+	const agentDir = await modelsFile(
+		JSON.stringify({
+			providers: {
+				home: {
+					baseUrl: "https://home.test",
+					models: [
+						{ id: "shared", type: "image", api: "openrouter-images" },
+						{ id: "real", api: "openai-completions" },
+					],
+				},
+			},
+		}),
+	);
+	const runtime = await ModelRuntime.create({ agentDir, authContext });
+	const real = required(runtime.getModel("home", "real"));
+	runtime.registerVirtualModel({
+		provider: "home",
+		id: "shared",
+		name: "Virtual",
+		route: () => ({ model: real, thinkingLevel: "off" }),
+	});
+	expect(runtime.getModel("home", "shared")?.api).toBe("pi-virtual");
+	expect(runtime.getModelOfType("image", "home", "shared")?.api).toBe("openrouter-images");
+	expect(runtime.getAvailableSnapshot().some((model) => model.api === "pi-virtual" && model.id === "shared")).toBe(
+		true,
+	);
+});
+
+it("checks Radius issuer before using tokens and keeps Ultra and Clef discoverable without app credentials", async () => {
+	vi.stubEnv("PI_RADIUS_GATEWAY", "https://current.test");
+	vi.stubEnv("NOTAGENT_GOOGLE_AI_ULTRA_CLIENT_ID", undefined);
+	vi.stubEnv("NOTAGENT_GOOGLE_AI_ULTRA_CLIENT_SECRET", undefined);
+	try {
+		const runtime = await ModelRuntime.create({ authContext });
+		const credential = {
+			type: "oauth" as const,
+			access: "fixture",
+			refresh: "fixture",
+			expires: Date.now() + 1e6,
+			gateway: "https://other.test",
+		};
+		const oauth = required(runtime.getProvider("radius")?.auth.oauth);
+		await expect(oauth.toAuth(credential)).rejects.toThrow("Sign in to Radius again");
+		await expect(oauth.refresh(credential, new AbortController().signal)).rejects.toThrow("Sign in to Radius again");
+		expect(runtime.getModel("google-ai-ultra", "gemini-helium")?.api).toBe("google-interactions");
+		expect(runtime.getModel("google", "gemini-helium")?.api).toBe("google-generative-ai");
+		expect(runtime.getModelOfType("classifier", "cloudflare-workers-ai", "@cf/cloudflare/clef-2")?.api).toBe(
+			"cloudflare-workers-ai-system-one",
+		);
+		const google = required(runtime.getProvider("google-ai-ultra")?.auth.oauth);
+		await expect(google.toAuth(credential)).rejects.toThrow("NOTAGENT_GOOGLE_AI_ULTRA_CLIENT_ID");
+	} finally {
+		vi.unstubAllEnvs();
+	}
+});

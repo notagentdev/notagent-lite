@@ -2,6 +2,7 @@ import type { Component, Image } from "@notagent-lite/tui";
 import { ChatMarkdown, type MarkdownStyle } from "../markdown/chat-markdown.ts";
 import { applyMarker, type MarkerLayout, MarkerRows } from "../primitives/marker.ts";
 import { type FittedRow, fitHeading, type RowFitStats } from "../text/layout.ts";
+import type { ChatEnvironment } from "./context.ts";
 
 /** The components an extension renderer returned for one tool row, kept for `lastComponent` and shared state. */
 export interface ExtensionSlots {
@@ -25,7 +26,9 @@ export class EntryState {
 	private thinkingHeadings?: Map<number, { input: string; width: number; output: FittedRow }>;
 	private readonly markdownSlots = new Map<string, ChatMarkdown>();
 
-	constructor(invalidate: () => void) {
+	private readonly env?: ChatEnvironment;
+	constructor(invalidate: () => void, env?: ChatEnvironment) {
+		this.env = env;
 		this.invalidate = invalidate;
 	}
 
@@ -33,7 +36,7 @@ export class EntryState {
 	markdown(slot: string, style: MarkdownStyle): ChatMarkdown {
 		let markdown = this.markdownSlots.get(slot);
 		if (markdown === undefined) {
-			markdown = new ChatMarkdown(style);
+			markdown = new ChatMarkdown(style, this.env);
 			this.markdownSlots.set(slot, markdown);
 		}
 		return markdown;

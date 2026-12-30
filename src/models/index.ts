@@ -5,6 +5,7 @@ export {
 	defaultModelPerProvider,
 	findExactModelReferenceMatch,
 	findInitialModel,
+	recommendedModel,
 	resolveCliModel,
 	resolveCliModelFromModels,
 	resolveModelReference,

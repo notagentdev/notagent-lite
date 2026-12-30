@@ -28,7 +28,14 @@ import { CODEMODE_DESCRIPTION, codemodeSection } from "@earendil-works/pi-codemo
 import { CODEMODE_SOURCE_GRAMMAR } from "@earendil-works/pi-codemode/source";
 import { type Static, Type } from "typebox";
 import { type CodemodeMode, SettingsManager } from "../config/index.ts";
-import type { ToolDefinition, ToolInfo, ToolLoadout, ToolLoadoutChanges, ToolNamespace } from "../extensions/index.ts";
+import type {
+	PendingNamespace,
+	ToolDefinition,
+	ToolInfo,
+	ToolLoadout,
+	ToolLoadoutChanges,
+	ToolNamespace,
+} from "../extensions/index.ts";
 import type { ModelRegistryContract } from "../models/index.ts";
 import type { FileChanges } from "../tools/index.ts";
 import { loadCodemodeExecutor } from "./execute.lazy.ts";
@@ -52,6 +59,7 @@ export type CodemodeModelRuntime = Pick<
 export interface CodemodeToolOptions {
 	/** Current metadata read once per script for discovery and declarations. */
 	getAllTools?: () => readonly ToolInfo[];
+	getPendingNamespaces?: () => PendingNamespace[];
 	/**
 	 * Expose the `models` namespace to scripts, backed by the session's model registry
 	 * (`ctx.modelRegistry`). Without it, `models` is not declared.
@@ -115,7 +123,7 @@ export const codemodeToolSystemPromptContribution = {
 
 /** The reference for scripts: globals, tool results, `store()`, the `models` API, and limits. */
 export const CODEMODE_DOCS_PATH =
-	"https://github.com/earendil-works/pi/blob/v1.9.1/packages/coding-agent/docs/codemode.md";
+	"https://github.com/earendil-works/pi/blob/v1.12.0/packages/coding-agent/docs/codemode.md";
 
 /** The fixed part of the description, the same in every session; the details live in {@link CODEMODE_DOCS_PATH}. */
 export function describeScripts(models: boolean): string {
@@ -162,6 +170,7 @@ export function createCodemodeSection(
 	active: ReadonlySet<string>,
 	mode: CodemodeMode,
 	budget: number,
+	pending: readonly PendingNamespace[] = [],
 ): string | undefined {
 	const hidden = (tool: ToolInfo) => mode === "only" && tool.exposure === "direct" && active.has(tool.name);
 	const listed = tools.filter(
@@ -181,7 +190,12 @@ export function createCodemodeSection(
 					...toCodemodeDeclaration(tool, tool.promptGuidelines),
 					namespace: tool.namespace?.name,
 				})),
-			namespaces: [...namespaces.values()],
+			namespaces: [
+				...namespaces.values(),
+				...pending
+					.filter(({ namespace }) => !namespace.listedIn && !namespaces.has(namespace.name))
+					.map(({ namespace }) => ({ ...namespace, pending: true })),
+			],
 		},
 		budget,
 		new Set(listed.filter(hidden).map((tool) => tool.name)),
@@ -236,19 +250,10 @@ function prepareCodemodeLoadout(loadout: ToolLoadout, options: CodemodeToolOptio
 	};
 }
 
-/** Script globals that list or look up tools and namespaces, which the script may then call by any name. */
-export const CODEMODE_DISCOVERY_PATTERN = /\b(api\s*\(|(searchTools|describeNamespace|describeTool|ALL_TOOLS)\b)/;
-
-/**
- * The tools a script may call (`ToolDefinition.reachesTools`): every tool when it uses a discovery
- * global, else the words of its source with dotted chains joined by `__`, as the sandbox resolves
- * them, so `tools.mcp__docs__search`, `tools.mcp.docs.search` and `tools["mcp__docs__" + name]`
- * all name the `mcp__docs` namespace.
- */
-function getScriptReach(code: unknown): "all" | readonly string[] {
-	if (typeof code !== "string") return [];
-	if (CODEMODE_DISCOVERY_PATTERN.test(code)) return "all";
-	return (code.match(/\w+(?:\s*\.\s*\w+)*/g) ?? []).map((chain) => chain.replace(/\s*\.\s*/g, "__"));
+function directCallError(name: string, loadout: ToolLoadout): string | undefined {
+	if (loadout.declared.some((tool) => tool.name === name)) return undefined;
+	if (!loadout.callable.some((tool) => tool.name === name)) return undefined;
+	return `Tool ${name} is not available as a direct tool call: call it from a ${CODEMODE_TOOL_NAME} script, as \`await tools.${toCodemodeIdentifier(name)}(args)\``;
 }
 
 export function createCodemodeToolDefinition(
@@ -264,7 +269,8 @@ export function createCodemodeToolDefinition(
 		// Scripts must not start other scripts.
 		exposure: "model-only",
 		prepareLoadout: (loadout) => prepareCodemodeLoadout(loadout, options),
-		reachesTools: (input) => getScriptReach(input.code),
+		directCallError,
+		reachesTools: () => [],
 		// Capable models write the script as raw text instead of a JSON-escaped string.
 		constrainedSampling: { type: "grammar", variants: { openai_lark: CODEMODE_SOURCE_GRAMMAR } },
 		// The sandbox (worker, QuickJS wasm) loads on the first call, not at startup.

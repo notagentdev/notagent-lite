@@ -2,7 +2,7 @@ import type { AuthEvent, AuthPrompt, AuthType } from "@earendil-works/pi-ai";
 import type { Component } from "@notagent-lite/tui";
 import type { SessionRuntime } from "../../core/index.ts";
 import type { ExtensionUIContext } from "../../extensions/index.ts";
-import { defaultModelPerProvider, resolveModelScopeFromModels } from "../../models/index.ts";
+import { defaultModelPerProvider, recommendedModel, resolveModelScopeFromModels } from "../../models/index.ts";
 import {
 	createLoginSelector,
 	type DialogContext,
@@ -92,7 +92,9 @@ async function completeLogin(runtime: SessionRuntime, provider: string, name: st
 	const settings = runtime.settingsManager;
 	const saved = settings.getDefaultProvider() === provider ? settings.getDefaultModel() : undefined;
 	const defaultModel =
-		saved ?? (Object.hasOwn(defaultModelPerProvider, provider) ? defaultModelPerProvider[provider] : undefined);
+		saved ??
+		recommendedModel(runtime.modelRuntime, provider) ??
+		(Object.hasOwn(defaultModelPerProvider, provider) ? defaultModelPerProvider[provider] : undefined);
 	if (!defaultModel)
 		return `${action}, but no default model is configured for provider "${provider}". Use /model to select a model.`;
 	const available = runtime.modelRuntime.getAvailableSnapshot();

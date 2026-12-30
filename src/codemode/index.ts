@@ -77,6 +77,7 @@ export function createCodemodeExtension(options: CodemodeExtensionOptions = {}):
 					},
 					models: options.models ?? true,
 					getAllTools: pi.getAllTools,
+					getPendingNamespaces: pi.getPendingNamespaces,
 					getMode,
 					getListedTools: () => listed,
 				}),
@@ -99,7 +100,7 @@ export function createCodemodeExtension(options: CodemodeExtensionOptions = {}):
 			);
 			const budget = options.inlineBudget ?? settings.inlineBudget ?? SettingsManager.codemodeDefaults.inlineBudget;
 			const section = active.has(CODEMODE_TOOL_NAME)
-				? createCodemodeSection(tools, active, getMode(), budget)
+				? createCodemodeSection(tools, active, getMode(), budget, pi.getPendingNamespaces())
 				: undefined;
 			if (section) sections[CODEMODE_TOOL_NAME] = section;
 			else delete sections[CODEMODE_TOOL_NAME];

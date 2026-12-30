@@ -1,5 +1,10 @@
 import { readFile } from "node:fs/promises";
-import { type ProviderCompat, ProviderCompatSchema } from "@earendil-works/pi-ai/providers/compat-schema";
+import {
+	type ProviderCompat,
+	ProviderCompatSchema,
+	type SystemOneCompat,
+	SystemOneCompatSchema,
+} from "@earendil-works/pi-ai/providers/compat-schema";
 import {
 	type ModelCost,
 	ModelCostSchema,
@@ -51,13 +56,40 @@ const modelFields = {
 	headers: Type.Optional(headers),
 	compat: Type.Optional(compat),
 };
-const model = Type.Object({
-	...modelFields,
+const nonChatFields = {
+	name: modelFields.name,
+	input: modelFields.input,
+	inputLimits: modelFields.inputLimits,
+	headers: modelFields.headers,
+};
+const nonChat = {
+	...nonChatFields,
 	id: text,
 	api: Type.Optional(text),
 	baseUrl: Type.Optional(text),
 	cost: Type.Optional(cost),
+};
+const output = Type.Array(Type.Union([Type.Literal("text"), Type.Literal("image")]), {
+	contains: Type.Literal("image"),
 });
+const classifierCompat = Type.Optional(Type.Unsafe<SystemOneCompat>(SystemOneCompatSchema));
+const model = Type.Union([
+	Type.Object({ ...nonChat, type: Type.Literal("image"), output: Type.Optional(output) }),
+	Type.Object({
+		...nonChat,
+		type: Type.Literal("classifier"),
+		contextWindow: Type.Number({ exclusiveMinimum: 0 }),
+		compat: classifierCompat,
+	}),
+	Type.Object({
+		type: Type.Optional(Type.Literal("chat")),
+		...modelFields,
+		id: text,
+		api: Type.Optional(text),
+		baseUrl: Type.Optional(text),
+		cost: Type.Optional(cost),
+	}),
+]);
 const override = Type.Object({ ...modelFields, cost: Type.Optional(partialCost) });
 const provider = Type.Object({
 	name: Type.Optional(text),
@@ -70,6 +102,23 @@ const provider = Type.Object({
 	authHeader: Type.Optional(Type.Boolean()),
 	models: Type.Optional(Type.Array(model)),
 	modelOverrides: Type.Optional(Type.Record(Type.String(), override)),
+	imageModelOverrides: Type.Optional(
+		Type.Record(
+			Type.String(),
+			Type.Object({ ...nonChatFields, cost: Type.Optional(partialCost), output: Type.Optional(output) }),
+		),
+	),
+	classifierModelOverrides: Type.Optional(
+		Type.Record(
+			Type.String(),
+			Type.Object({
+				...nonChatFields,
+				cost: Type.Optional(partialCost),
+				contextWindow: modelFields.contextWindow,
+				compat: classifierCompat,
+			}),
+		),
+	),
 });
 const providerSchema = Compile(provider);
 const config = Compile(
@@ -96,7 +145,10 @@ export function validateModelProvider(id: string, entry: unknown, hasBuiltin: bo
 	if (entry.oauth && !entry.baseUrl) throw new Error(`Provider "${id}" requires baseUrl for Radius OAuth`);
 	for (const definition of entry.models ?? []) {
 		if (hasBuiltin || entry.oauth) continue;
-		if (!(definition.api ?? entry.api) || !(definition.baseUrl ?? entry.baseUrl)) {
+		if (
+			!(definition.api ?? (!definition.type || definition.type === "chat" ? entry.api : undefined)) ||
+			!(definition.baseUrl ?? entry.baseUrl)
+		) {
 			throw new Error(`Model "${id}/${definition.id}" requires api and baseUrl`);
 		}
 	}
@@ -107,9 +159,17 @@ export function providerCredentialEnvironment(
 	provider: Pick<UserProvider, "apiKey" | "headers"> & {
 		models?: readonly Pick<ModelOverride, "headers">[];
 		modelOverrides?: Record<string, ModelOverride>;
+		imageModelOverrides?: UserProvider["imageModelOverrides"];
+		classifierModelOverrides?: UserProvider["classifierModelOverrides"];
 	},
 ): string[] {
-	const headers = [provider, ...(provider.models ?? []), ...Object.values(provider.modelOverrides ?? {})];
+	const headers = [
+		provider,
+		...(provider.models ?? []),
+		...Object.values(provider.modelOverrides ?? {}),
+		...Object.values(provider.imageModelOverrides ?? {}),
+		...Object.values(provider.classifierModelOverrides ?? {}),
+	];
 	const values = [provider.apiKey, ...headers.flatMap(({ headers }) => Object.values(headers ?? {}))];
 	return values.flatMap((value) =>
 		!value || value.startsWith("!")

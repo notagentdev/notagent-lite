@@ -1,7 +1,7 @@
 {
 	"name": "@notagent-lite/tui",
-	"version": "1.6.0",
-	"description": "Terminal UI library with differential rendering. A patched fork of @earendil-works/pi-tui 1.6.0 (MIT, Mario Zechner); the fixes are listed in PATCHES.md.",
+	"version": "1.12.0",
+	"description": "Terminal UI library with differential rendering. A patched fork of @earendil-works/pi-tui 1.12.0 (MIT, Mario Zechner). See PATCHES.md.",
 	"license": "MIT",
 	"type": "module",
 	"main": "dist/index.js",

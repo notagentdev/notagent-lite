@@ -34,6 +34,7 @@ import {
 } from "../resources/index.ts";
 import { type CustomMessage, estimateTokens, type SessionManager } from "../session/index.ts";
 import { ChangeRecorder, ShellTaskManager, taskNotification } from "../tools/index.ts";
+import { RadiusBilling } from "./billing.ts";
 import { ClaudeHooks } from "./claude-hooks.ts";
 import { CompactionBackoff } from "./compaction-control.ts";
 import type { CreateSessionRuntimeOptions, SessionDependencies } from "./create.ts";
@@ -89,6 +90,7 @@ export class Generation {
 	readonly shellTasks?: ShellTaskManager;
 	sendTaskNotice?: (message: ReturnType<typeof taskNotification>) => Promise<void>;
 	readonly events: SessionEvents;
+	readonly billing = new RadiusBilling();
 	private readonly inventory: ToolCatalog;
 	private toolsDirty = false;
 	readonly queue: InputQueue;

@@ -131,6 +131,7 @@ export {
 	runPrintMode,
 	runRpcMode,
 } from "./modes/index.ts";
+export { WINDOWS_BASH_COMMAND_VAR as SHELL_COMMAND_ENV_VAR } from "./process/index.ts";
 export {
 	type BuildSystemPromptOptions,
 	formatSkillsForPrompt,

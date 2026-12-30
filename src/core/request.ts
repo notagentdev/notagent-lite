@@ -197,6 +197,15 @@ export function streamRequest(
 			return awaitPolicy(() => runner.emitBeforeProviderHeaders(input), options.signal);
 		},
 		onResponse: async (response, physical) => {
+			const prior = generation.billing.pool(generation.model);
+			const switched = generation.billing.observe(physical, response);
+			if (switched || generation.billing.pool(generation.model) !== prior)
+				generation.events.emit({
+					type: "billing_changed",
+					warning: switched
+						? "Radius membership credits are exhausted. This model is now using pay-as-you-go credits."
+						: undefined,
+				});
 			generation.notifyExtension({
 				type: "after_provider_response",
 				status: response.status,

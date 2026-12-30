@@ -253,6 +253,28 @@ export class ToolCatalog {
 		return entry.tool;
 	}
 
+	private loadout?: ToolLoadout;
+
+	directCallError(name: string): string | undefined {
+		const loadout = this.loadout;
+		if (!loadout) return undefined;
+		for (const active of this.active) {
+			const registration = this.entries.get(active)?.registration;
+			if (!registration?.definition.directCallError) continue;
+			try {
+				const message = registration.definition.directCallError(name, loadout);
+				if (typeof message === "string") return message;
+			} catch (error) {
+				this.runner.emitError({
+					extensionPath: registration.sourceInfo.path,
+					event: "direct_call_error",
+					error: String(error),
+				});
+			}
+		}
+		return undefined;
+	}
+
 	private prepare(): void {
 		const entries = [...this.entries.values()];
 		const exposure = (name: string) => this.getDefinition(name)?.exposure ?? "direct";
@@ -289,6 +311,7 @@ export class ToolCatalog {
 			getNamespace: (name) => this.getDefinition(name)?.namespace,
 			getPromptGuidelines: (name) => this.getDefinition(name)?.promptGuidelines ?? [],
 		};
+		this.loadout = loadout;
 		const descriptions = new Map<string, string>();
 		const hidden = new Set<string>();
 		for (const {

@@ -191,3 +191,22 @@ describe("model scopes and thinking", () => {
 		).toBe("medium");
 	});
 });
+
+it("uses the provider's recommended model only when no explicit or saved selection applies", () => {
+	const provider = fauxProvider({ provider: "radius", models: [{ id: "balanced" }, { id: "recommended" }] }).provider;
+	const available = provider.getModels();
+	const options = { modelRuntime: { getProvider: () => ({ ...provider, getDefaultModelId: () => "recommended" }) } };
+	expect(selectInitialModel(options, available).model?.id).toBe("recommended");
+	expect(
+		selectInitialModel({ ...options, defaultProvider: "radius", defaultModelId: "balanced" }, available).model?.id,
+	).toBe("balanced");
+	expect(
+		selectInitialModel({ ...options, session: { provider: "radius", modelId: "balanced" } }, available).model?.id,
+	).toBe("balanced");
+	expect(
+		selectInitialModel(
+			options,
+			available.filter((m) => m.id === "balanced"),
+		).model?.id,
+	).toBe("balanced");
+});

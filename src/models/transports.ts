@@ -3,6 +3,7 @@ import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messag
 import { azureOpenAIResponsesApi } from "@earendil-works/pi-ai/api/azure-openai-responses.lazy";
 import { bedrockConverseStreamApi } from "@earendil-works/pi-ai/api/bedrock-converse-stream.lazy";
 import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
+import { googleInteractionsApi } from "@earendil-works/pi-ai/api/google-interactions.lazy";
 import { googleVertexApi } from "@earendil-works/pi-ai/api/google-vertex.lazy";
 import { mistralConversationsApi } from "@earendil-works/pi-ai/api/mistral-conversations.lazy";
 import { openAICodexResponsesApi } from "@earendil-works/pi-ai/api/openai-codex-responses.lazy";
@@ -16,6 +17,7 @@ export const transportFactories: Readonly<Record<string, () => ProviderStreams>>
 	"azure-openai-responses": azureOpenAIResponsesApi,
 	"bedrock-converse-stream": bedrockConverseStreamApi,
 	"google-generative-ai": googleGenerativeAIApi,
+	"google-interactions": googleInteractionsApi,
 	"google-vertex": googleVertexApi,
 	"mistral-conversations": mistralConversationsApi,
 	"openai-codex-responses": openAICodexResponsesApi,

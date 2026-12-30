@@ -594,3 +594,132 @@ it("never loads a tool whose parameter names providers reject through tool_searc
 	await runtime.prompt("find the search tools");
 	expect(requestTools(payloads[1]).map(({ name }) => name)).toEqual(["tool_search", "text_search"]);
 });
+
+it("starts a script before pending tools arrive, then discovers and invokes the late tool through the live catalog", async () => {
+	const ready = Promise.withResolvers<void>();
+	const replaced = Promise.withResolvers<void>();
+	const { runtime, payloads } = await fixture(
+		[
+			call(
+				'const before=await api({query:"search"}); await tools.unlock({}); return [before, await api("docs"), await tools.DOCS.Search({})];',
+			),
+			fauxAssistantMessage("done"),
+		],
+		{
+			payload: true,
+			activeTools: ["codemode", "unlock"],
+			extensions: [
+				codemode,
+				(pi) => {
+					pi.registerPendingNamespace({ name: "docs" }, replaced.promise);
+					pi.registerPendingNamespace({ name: "docs" }, ready.promise);
+					replaced.resolve();
+					pi.registerTool({
+						name: "unlock",
+						label: "unlock",
+						description: "unlock",
+						parameters: Type.Object({}),
+						async execute() {
+							expect(pi.getPendingNamespaces().map((n) => n.namespace.name)).toEqual(["docs"]);
+							pi.registerTool({
+								name: "docs__search",
+								label: "search",
+								description: "Late search tool",
+								namespace: { name: "docs" },
+								exposure: "codemode",
+								parameters: Type.Object({}),
+								async execute() {
+									return { content: [{ type: "text", text: "late result" }], details: {} };
+								},
+							});
+							ready.resolve();
+							return { content: [], details: {} };
+						},
+					});
+				},
+			],
+		},
+	);
+	try {
+		await runtime.prompt("search");
+		const answer = text(result(required(payloads.at(-1))));
+		expect(answer).toContain("connecting");
+		expect(answer).toContain("Late search tool");
+		expect(answer).toContain("late result");
+	} finally {
+		ready.resolve();
+	}
+});
+
+it("reports why a pending namespace failed without exposing a hidden tool", async () => {
+	const ready = Promise.withResolvers<void>();
+	const { runtime, payloads } = await fixture(
+		[call("await tools.unlock({});return await tools.docs.search({})"), fauxAssistantMessage("done")],
+		{
+			payload: true,
+			activeTools: ["codemode", "unlock"],
+			extensions: [
+				codemode,
+				(pi) => {
+					pi.registerPendingNamespace({ name: "docs" }, ready.promise);
+					pi.registerTool({
+						name: "unlock",
+						label: "unlock",
+						description: "unlock",
+						parameters: Type.Object({}),
+						async execute() {
+							ready.reject(new Error("fixture unavailable"));
+							return { content: [], details: {} };
+						},
+					});
+					pi.registerTool({
+						name: "docs__search",
+						label: "search",
+						description: "search",
+						exposure: "hidden",
+						parameters: Type.Object({}),
+						async execute() {
+							throw new Error("hidden execution");
+						},
+					});
+				},
+			],
+		},
+	);
+	await runtime.prompt("search");
+	const answer = text(result(required(payloads.at(-1))));
+	expect(answer).toContain("docs failed to connect: fixture unavailable");
+	expect(answer).not.toContain("hidden execution");
+});
+
+it("explains direct calls of script-only tools and keeps ordinary missing-tool errors", async () => {
+	const { runtime, payloads } = await fixture(
+		[
+			fauxAssistantMessage([fauxToolCall("docs__search", {}), fauxToolCall("unknown", {})]),
+			fauxAssistantMessage("done"),
+		],
+		{
+			payload: true,
+			activeTools: ["codemode"],
+			extensions: [
+				codemode,
+				(pi) => {
+					pi.registerTool({
+						name: "docs__search",
+						label: "search",
+						description: "search",
+						parameters: Type.Object({}),
+						exposure: "codemode",
+						async execute() {
+							throw new Error("unexpected direct execution");
+						},
+					});
+				},
+			],
+		},
+	);
+	await runtime.prompt("search");
+	const messages = required(payloads.at(-1));
+	expect(text(result(messages, "docs__search"))).toContain("await tools.docs__search(args)");
+	expect(text(result(messages, "unknown"))).toContain("Tool unknown not found");
+});

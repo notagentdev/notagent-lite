@@ -79,9 +79,25 @@ function mergeCompat(base: Model<Api>["compat"], override: Model<Api>["compat"])
 	return result;
 }
 
-function withOverride(model: Model<Api>, override: ModelOverride): Model<Api> {
+function mergeInputLimits(model: AnyModel, override: Pick<ModelOverride, "inputLimits">) {
 	const baseImages = model.inputLimits?.images;
 	const images = override.inputLimits?.images;
+	return model.inputLimits || override.inputLimits
+		? {
+				...model.inputLimits,
+				...override.inputLimits,
+				images:
+					baseImages || images
+						? {
+								...baseImages,
+								...images,
+								resize: baseImages?.resize || images?.resize ? { ...baseImages?.resize, ...images?.resize } : undefined,
+							}
+						: undefined,
+			}
+		: undefined;
+}
+function withOverride(model: Model<Api>, override: ModelOverride): Model<Api> {
 	const sampling: SamplingParamsByThinkingLevel = {};
 	for (const level of THINKING_LEVELS) {
 		const base = model.samplingParamsByThinkingLevel?.[level];
@@ -91,26 +107,16 @@ function withOverride(model: Model<Api>, override: ModelOverride): Model<Api> {
 	return {
 		...model,
 		...override,
+		id: model.id,
+		type: model.type,
+		api: model.api,
+		provider: model.provider,
+		baseUrl: model.baseUrl,
 		cost: { ...model.cost, ...override.cost },
 		compat: mergeCompat(model.compat, override.compat),
 		headers: mergeHeaders(model.headers, override.headers),
 		thinkingLevelMap: { ...model.thinkingLevelMap, ...override.thinkingLevelMap },
-		inputLimits:
-			model.inputLimits || override.inputLimits
-				? {
-						...model.inputLimits,
-						...override.inputLimits,
-						images:
-							baseImages || images
-								? {
-										...baseImages,
-										...images,
-										resize:
-											baseImages?.resize || images?.resize ? { ...baseImages?.resize, ...images?.resize } : undefined,
-									}
-								: undefined,
-					}
-				: undefined,
+		inputLimits: mergeInputLimits(model, override),
 		promptCache:
 			model.promptCache || override.promptCache ? { ...model.promptCache, ...override.promptCache } : undefined,
 		samplingParams: { ...model.samplingParams, ...override.samplingParams },
@@ -172,6 +178,36 @@ function fromExtension(
 	return { ...definition, ...transport, provider };
 }
 
+const modelKey = (model: { id: string; type?: string }) => `${model.type ?? "chat"}:${model.id}`;
+const classifierApis = new Set([
+	"typesafe-system-one",
+	"cloudflare-workers-ai-system-one",
+	"openai-decisions",
+	"llama-cpp-classify",
+	"pi-decision",
+]);
+const imageApis = new Set(["openrouter-images", "openrouter-chat-images", "pi-image"]);
+function checkApi(api: string, type: string) {
+	const expected = classifierApis.has(api)
+		? "classifier"
+		: imageApis.has(api)
+			? "image"
+			: Object.hasOwn(transportFactories, api)
+				? "chat"
+				: undefined;
+	if (expected && expected !== type)
+		throw new InvalidUserModel(`API ${api} requires a ${expected} model, received ${type}`);
+}
+function getOverride(user: UserProvider | undefined, model: AnyModel) {
+	const overrides =
+		model.type === "classifier"
+			? user?.classifierModelOverrides
+			: model.type === "image"
+				? user?.imageModelOverrides
+				: user?.modelOverrides;
+	return overrides && Object.hasOwn(overrides, model.id) ? overrides[model.id] : undefined;
+}
+
 function composeCatalog(
 	id: string,
 	base: Provider | undefined,
@@ -182,9 +218,35 @@ function composeCatalog(
 	native?: boolean,
 ): readonly AnyModel[] {
 	const chat = original.filter((model) => isModelType(model, "chat"));
-	const added = new Map<string, Model<Api>>();
+	const added = new Map<string, AnyModel>();
 	for (const definition of user?.models ?? []) {
-		if (native && chat.some((model) => model.id === definition.id)) continue;
+		const key = modelKey(definition);
+		const existing = original.find((model) => modelKey(model) === key);
+		if (native && existing) continue;
+		if (definition.type === "image" || definition.type === "classifier") {
+			const api = definition.api ?? existing?.api;
+			const baseUrl = definition.baseUrl ?? user?.baseUrl ?? existing?.baseUrl ?? base?.baseUrl ?? original[0]?.baseUrl;
+			if (!api || !baseUrl) throw new InvalidUserModel(`Model "${id}/${definition.id}" requires api and baseUrl`);
+			checkApi(api, definition.type);
+			const common = {
+				provider: id,
+				id: definition.id,
+				api,
+				baseUrl,
+				name: definition.name ?? definition.id,
+				input: definition.input ?? ["text" as const],
+				inputLimits: definition.inputLimits,
+				cost: definition.cost ?? ZERO_COST,
+				headers: definition.headers,
+			};
+			added.set(
+				key,
+				definition.type === "image"
+					? { ...common, type: "image", output: definition.output ?? ["image"] }
+					: { ...common, type: "classifier", contextWindow: definition.contextWindow, compat: definition.compat },
+			);
+			continue;
+		}
 		const transport = userModelTransport(
 			id,
 			definition,
@@ -192,7 +254,8 @@ function composeCatalog(
 			user?.baseUrl ?? base?.baseUrl,
 			chat,
 		);
-		added.set(definition.id, {
+		checkApi(transport.api, "chat");
+		added.set(key, {
 			name: definition.id,
 			reasoning: false,
 			input: ["text"],
@@ -206,16 +269,15 @@ function composeCatalog(
 		});
 	}
 	let models = original.map((model) => {
+		const key = modelKey(model);
+		const replacement = added.get(key);
+		if (replacement && !native) {
+			added.delete(key);
+			return replacement;
+		}
+		if (native) return model;
 		if (isModelType(model, "chat")) {
-			const replacement = added.get(model.id);
-			if (replacement && !native) {
-				added.delete(model.id);
-				return replacement;
-			}
-			if (native) {
-				added.delete(model.id);
-				return model;
-			}
+			if (user?.api) checkApi(user.api, "chat");
 			if (user)
 				return {
 					...model,
@@ -249,9 +311,31 @@ function composeCatalog(
 		];
 	}
 	return models.map((model) => {
-		const override =
-			user?.modelOverrides && Object.hasOwn(user.modelOverrides, model.id) ? user.modelOverrides[model.id] : undefined;
-		return isModelType(model, "chat") && override ? withOverride(model, override) : model;
+		const override = getOverride(user, model);
+		if (!override) return model;
+		if (isModelType(model, "chat")) return withOverride(model, override);
+		const merged = {
+			...model,
+			...override,
+			id: model.id,
+			type: model.type,
+			api: model.api,
+			provider: model.provider,
+			baseUrl: model.baseUrl,
+			cost: { ...model.cost, ...override.cost },
+			inputLimits: mergeInputLimits(model, override),
+			headers: mergeHeaders(model.headers, override.headers),
+		};
+		if (model.type === "classifier") {
+			const custom = user?.classifierModelOverrides?.[model.id];
+			return {
+				...merged,
+				type: "classifier" as const,
+				contextWindow: custom?.contextWindow ?? model.contextWindow,
+				compat: { ...model.compat, ...custom?.compat },
+			};
+		}
+		return { ...merged, type: "image" as const, output: user?.imageModelOverrides?.[model.id]?.output ?? model.output };
 	});
 }
 
@@ -279,18 +363,26 @@ export function composeProvider(
 	let current = extension;
 	let oauthCredential: OAuthCredentials | undefined;
 	const baseApis = new Set<string>();
-	const nativeChatIds = new Set<string>();
+	const nativeIds = new Set<string>();
+	const baseImages = new Set<string>();
+	const baseClassifiers = new Set<string>();
 	const buildCatalog = (config: ProviderConfigInput | undefined) => {
 		const original = base?.getAllModels?.() ?? base?.getModels() ?? [];
 		return { original, models: composeCatalog(id, base, original, user, config, oauthCredential, native) };
 	};
 	const publishCatalog = ({ original, models }: ReturnType<typeof buildCatalog>) => {
 		baseApis.clear();
-		nativeChatIds.clear();
+		nativeIds.clear();
+		baseImages.clear();
+		baseClassifiers.clear();
+		for (const api of base?.chatApis ?? []) baseApis.add(api);
+		for (const api of base?.imageApis ?? []) baseImages.add(api);
+		for (const api of base?.classifierApis ?? []) baseClassifiers.add(api);
 		for (const model of original) {
-			if (!isModelType(model, "chat")) continue;
-			baseApis.add(model.api);
-			if (native) nativeChatIds.add(model.id);
+			if (native) nativeIds.add(modelKey(model));
+			if (model.type === "classifier") baseClassifiers.add(model.api);
+			else if (model.type === "image") baseImages.add(model.api);
+			else baseApis.add(model.api);
 		}
 		catalog = models;
 		chat = undefined;
@@ -300,19 +392,23 @@ export function composeProvider(
 		return catalog ?? publishCatalog(buildCatalog(current));
 	};
 	const getConfiguredModelHeaders = (model: AnyModel): Record<string, string> | undefined => {
-		if (!user?.models && !user?.modelOverrides && !current?.models) return undefined;
+		if (
+			!user?.models &&
+			!user?.modelOverrides &&
+			!user?.imageModelOverrides &&
+			!user?.classifierModelOverrides &&
+			!current?.models
+		)
+			return undefined;
 		allModels();
 		const definition = current?.models?.find(
 			(entry) => entry.id === model.id && (entry.type ?? "chat") === (model.type ?? "chat"),
 		);
 		const userDefinition =
-			!current?.models && !nativeChatIds.has(model.id)
-				? user?.models?.find((entry) => entry.id === model.id)
+			!current?.models && !nativeIds.has(modelKey(model))
+				? user?.models?.findLast((entry) => modelKey(entry) === modelKey(model))
 				: undefined;
-		const override =
-			isModelType(model, "chat") && user?.modelOverrides && Object.hasOwn(user.modelOverrides, model.id)
-				? user.modelOverrides[model.id]
-				: undefined;
+		const override = getOverride(user, model);
 		const headers = mergeHeaders(definition?.headers ?? userDefinition?.headers, override?.headers);
 		return Object.keys(headers).length ? headers : undefined;
 	};
@@ -431,6 +527,7 @@ export function composeProvider(
 			},
 		},
 		getAllModels: allModels,
+		getDefaultModelId: extension?.getDefaultModelId?.bind(extension) ?? base?.getDefaultModelId?.bind(base),
 		getModels: () => {
 			chat ??= allModels().filter((model) => isModelType(model, "chat"));
 			return chat;
@@ -486,22 +583,24 @@ export function composeProvider(
 
 		fetchDeferred: base?.fetchDeferred?.bind(base),
 		cancelDeferred: base?.cancelDeferred?.bind(base),
-		generateImages: extension?.images
-			? (model, context, options) => {
-					const implementation = extension.images?.[model.api];
-					if (implementation) return implementation.generateImages(model, context, options);
-					if (base?.generateImages) return base.generateImages(model, context, options);
-					throw new Error(`No image implementation registered for API "${model.api}"`);
-				}
-			: base?.generateImages?.bind(base),
-		classify: extension?.classifiers
-			? (model, context, options) => {
-					const implementation = extension.classifiers?.[model.api];
-					if (implementation) return implementation.classify(model, context, options);
-					if (base?.classify) return base.classify(model, context, options);
-					throw new Error(`No classifier implementation registered for API "${model.api}"`);
-				}
-			: base?.classify?.bind(base),
+		async generateImages(model, context, options) {
+			allModels();
+			const custom = Object.hasOwn(extension?.images ?? {}, model.api) && extension?.images?.[model.api];
+			if (custom) return custom.generateImages(model, context, options);
+			if (base?.generateImages && baseImages.has(model.api)) return base.generateImages(model, context, options);
+			const implementation = (await import("@earendil-works/pi-ai/compat")).getImagesApiProvider(model.api);
+			if (!implementation) throw new Error(`No image implementation registered for API "${model.api}"`);
+			return implementation.generateImages(model, context, options);
+		},
+		async classify(model, context, options) {
+			allModels();
+			const custom = Object.hasOwn(extension?.classifiers ?? {}, model.api) && extension?.classifiers?.[model.api];
+			if (custom) return custom.classify(model, context, options);
+			if (base?.classify && baseClassifiers.has(model.api)) return base.classify(model, context, options);
+			const implementation = (await import("@earendil-works/pi-ai/compat")).getClassifierApiProvider(model.api);
+			if (!implementation) throw new Error(`No classifier implementation registered for API "${model.api}"`);
+			return implementation.classify(model, context, options);
+		},
 	};
 	return {
 		provider,

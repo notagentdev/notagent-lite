@@ -1,4 +1,9 @@
-# Fork patches for pi-tui 1.6.0
+# Fork patches for pi-tui 1.12.0
+
+The fork started at 1.6.0. The 1.12.0 merge adds adaptive frame scheduling, cached editor layout,
+trigger-aware completion, Markdown link options, resize anchoring and nested container reuse.
+It keeps the local main-screen renderer, tracked paste spans, bounded input buffering and the
+100-step / 8 MiB undo budget. The upstream ports below record when features first landed.
 
 | Finding | Files | Change | Regression coverage |
 | --- | --- | --- | --- |

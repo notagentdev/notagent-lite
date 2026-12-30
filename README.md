@@ -6,7 +6,22 @@ It is the small sibling of [notagent](https://github.com/notagentdev/notagent) a
 notagent-lite keeps the core small: four default tools, one session file per conversation, no plugin
 pile. Features that not every user needs, such as sub-agents, stay in extensions.
 
-## What's new in 0.1.14
+## What's new in 0.1.15
+
+- **Pi 1.12.0.** The Pi libraries and terminal UI fork now track [Pi 1.12.0](https://github.com/earendil-works/pi/releases/tag/v1.12.0).
+  The built-in catalog keeps all 1,687 previous entries and adds 177, including Gemini Helium
+  and Cloudflare Clef 2. See [Quick start](#quick-start) for Google AI Ultra sign-in.
+- **Model routing.** Chat, image and classifier models can share an ID on the same provider,
+  including when a virtual router handles chat. Configure them separately in
+  [`models.json`](COMPATIBILITY.md#pi-1120-baseline). Radius can recommend a default model
+  and warns when billing switches from membership credits to pay-as-you-go.
+- **MCP and code mode.** Scripts can start while servers connect. Calling a tool on a pending
+  server waits for that server. The server list in the system prompt stays stable as tools arrive.
+- **Terminal UI.** Rendering adapts to the cost of recent frames. Markdown links can open
+  local files, and `@file` completion still attaches file contents to your prompt.
+
+<details>
+<summary>Changes in 0.1.14</summary>
 
 - **Hook configuration.** If `ConfigChange` rejects a file change, the session keeps the last
   approved settings for that file through `/reload` and edits to other files. If a plugin hook
@@ -19,6 +34,8 @@ pile. Features that not every user needs, such as sub-agents, stay in extensions
   made by `updatedInput`. The session keeps the model's original call.
 - **Output and timeouts.** Links to long hook outputs still point to the original files after
   `/reload`. Fractional timeouts round up to the next whole millisecond.
+
+</details>
 
 <details>
 <summary>Changes in 0.1.13</summary>
@@ -88,9 +105,15 @@ Sign in with `/login` in the interactive mode or with `notagent-lite auth`. API 
 environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and the other variables pi-ai reads) also work.
 Credentials are stored in `~/.notagent-lite/agent/auth.json`.
 
-The models come from pi-ai's catalog with three changes: Claude Opus 5.6 and Claude Sonnet 5.6 are added to
-Anthropic, Amazon Bedrock and the gateways that list them, GPT-6.3 Astra is added to OpenAI and the Codex plan, and
-GPT models before GPT-6 are left out. After a sign-in to Anthropic or Amazon Bedrock, the default model is Claude Opus
+The Pi 1.12.0 catalog includes Claude 5.6, GPT-6.3 Astra, Gemini Helium and Cloudflare Clef 2.
+notagent-lite keeps older catalog entries including `o3` and `o3-pro` while filtering GPT models before GPT-6.
+An entry in the catalog does not guarantee that the provider still serves it.
+For the Google AI Ultra plan, configure your own Google Desktop OAuth client with
+`NOTAGENT_GOOGLE_AI_ULTRA_CLIENT_ID` and `NOTAGENT_GOOGLE_AI_ULTRA_CLIENT_SECRET` before starting
+the app, then use `/login`. Radius displays `(sub)` or `(payg)` alongside cost when the gateway reports
+a credit pool. The app warns when a model moves from membership to pay-as-you-go credits.
+
+After a sign-in to Anthropic or Amazon Bedrock, the default model is Claude Opus
 5.6 unless you saved another one. Anthropic requires 30-day data retention for Opus 5.6.
 
 The built-in ClinePass provider uses `CLINE_API_KEY` or a Cline API key entered through `/login`:
@@ -149,10 +172,14 @@ right after `/login`. A `baseUrl` in `models.json` moves Ollama or LM Studio to 
   pi packages (`notagent-lite install npm:<package>`), not from pi's own directories. What is supported is
   listed in [COMPATIBILITY.md](COMPATIBILITY.md).
 - **MCP, code mode and tool search** as built-in extensions. Configure servers in
-  `~/.notagent-lite/agent/mcp.json`; manage them with `/mcp` or `notagent-lite mcp`. A server can ask you for
-  input in a form or send you to a web page. In a multi-select form, enter the displayed labels.
+  `~/.notagent-lite/agent/mcp.json` and manage them with `/mcp` or `notagent-lite mcp`.
+  Code mode starts while indirect servers connect and waits when a script calls one.
+  A server can ask you for input in a form or send you to a web page.
+  In a multi-select form, enter the displayed labels.
   If a comma makes the selection ambiguous, the form asks for a JSON list. For example,
   `["Paris, Texas"]` selects one entry and `["Paris", "Texas"]` selects two.
+- **Markdown links.** Open links to existing files in terminals with hyperlink support.
+  Enable **Show link URLs** in `/settings` to see link targets as well.
 - **Sessions.** An append-only JSONL tree in pi's format under `~/.notagent-lite/agent/sessions/`.
   `/resume`, `/tree` and `/fork` navigate it. `/fork` and `/tree` put the chosen prompt back into the editor with
   its images. A restored text attachment remains editable. To read the latest version from disk,
@@ -197,6 +224,7 @@ When a setting has the wrong type, the loader reports its path and keeps valid s
 - `claudeHooks` chooses which hooks of a Claude Code installation run here too: `{"user": true}` for `~/.claude`,
   `{"project": true}` for `.claude` in a trusted project, `{"plugins": ["<directory>"]}` for plugins. Default: none.
 - `disableAllHooks` turns off every hook.
+- `markdown.showLinkUrls` prints link targets beside clickable Markdown links.
 - `websocketConnectTimeoutMs` limits the time to open a WebSocket to a provider.
 - `httpProxy` and `httpIdleTimeoutMs` from pi are accepted but have no effect yet.
 
@@ -267,7 +295,7 @@ the two files have unstaged changes. `git commit --no-verify` skips it too.
 
 ```
 src/             the agent (docs/ARCHITECTURE.md describes the modules and their layering)
-packages/tui/    fork of @earendil-works/pi-tui 1.6.0, changes in PATCHES.md
+packages/tui/    fork of @earendil-works/pi-tui 1.12.0, changes in PATCHES.md
 test/            vitest suites, one directory per module
 docs/spec/       specifications: chat look, context folding, hooks, goals, background tasks,
                  file changes of shell commands, experimental features

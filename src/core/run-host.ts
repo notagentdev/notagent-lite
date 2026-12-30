@@ -340,6 +340,8 @@ export class SessionRunHost implements RunHost {
 		return committed;
 	};
 
+	missingToolError = (name: string) => this.generation.catalog.directCallError(name);
+
 	resolveTool: RunHost["resolveTool"] = (name) =>
 		this.exposedTools.has(name) ? this.generation.catalog.resolve(name) : undefined;
 	beforeToolCall: NonNullable<RunHost["beforeToolCall"]> = (...args) =>

@@ -84,6 +84,9 @@ export class Notices {
 
 	event(event: RuntimeEvent): void {
 		switch (event.type) {
+			case "billing_changed":
+				if (event.warning) this.show(event.warning, "warning");
+				break;
 			case "hook_diagnostic": {
 				const { diagnostic } = event;
 				const text = diagnostic.message.startsWith(`${diagnostic.event} hook`)

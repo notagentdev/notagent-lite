@@ -3,14 +3,35 @@
 The notagent-lite loader maps both `@earendil-works/pi-coding-agent` and
 `@mariozechner/pi-coding-agent` to the notagent-lite package entry. Current and legacy
 pi-ai, pi-agent-core, pi-tui and TypeBox specifiers use the host’s modules.
-The table covers the 157 value exports in pi 1.6.0. “Adapter” includes cases
-where notagent-lite exposes its native implementation with a caller-visible difference.
+The [package table](#package-exports) covers all 158 runtime exports of
+[@earendil-works/pi-coding-agent 1.12.0](https://github.com/earendil-works/pi/blob/v1.12.0/packages/coding-agent/src/index.ts).
+Of these, 26 are marked “same”, 80 are adapters and 52 are unavailable at the package root.
+“Adapter” includes native implementations with a caller-visible difference.
 TypeScript consumers use the notagent-lite declarations for host-specific types. The pi `questionnaire.ts`
 example needs to handle an unavailable `custom<T>()` result before reading its fields.
 
+## Pi 1.12.0 baseline
+
+The five Pi libraries and the [patched TUI fork](packages/tui/PATCHES.md) track
+[Pi 1.12.0](https://github.com/earendil-works/pi/releases/tag/v1.12.0). The historical
+[extension audit](docs/audit/03-extension-surface.md) and example fixtures describe Pi 1.6.0.
+The additional runtime export since that audit is `SHELL_COMMAND_ENV_VAR`.
+
+In `models.json`, chat, image and classifier models can share an ID on one provider. Use
+`modelOverrides`, `imageModelOverrides` and `classifierModelOverrides` respectively.
+[Pi’s configuration examples](https://github.com/earendil-works/pi/blob/v1.12.0/packages/coding-agent/docs/models.md#declare-decision-and-image-models)
+show how to set the model type and API. Extension implementations take precedence over built-in
+transports. Provider recommendations from `getDefaultModelId()` are considered after explicit,
+restored, scoped and saved selections.
+
+The editor supports `AutocompleteItem.trigger` for plain-path completion. The interactive
+`@file` provider keeps its prefix because it requests attachment of the file contents.
+Markdown links to existing files resolve against the session working directory. Turn on
+**Show link URLs** in `/settings` to print targets beside clickable links.
+
 ## Providers
 
-notagent-lite adds ClinePass (`cline-pass`) to the provider catalog of pi-ai 1.9.1. It uses the
+notagent-lite adds ClinePass (`cline-pass`) to the provider catalog of pi-ai 1.12.0. It uses the
 OpenAI chat-completions API and authenticates with `CLINE_API_KEY` or a key saved through `/login`.
 notagent-lite also adds Ollama (`ollama`), LM Studio (`lmstudio`) and a custom OpenAI-compatible server
 (`custom`), ported from notagent. They use the chat-completions API, have no static catalog and list the models
@@ -20,12 +41,11 @@ runtimes. A local runtime that is not running offers no models; a remote custom 
 an error. pi has a llama.cpp extension instead. Dynamic catalogs (these three and Radius) are refreshed at startup
 for configured providers, with a 15-second limit and not with `--offline`, and for one provider after `/login`;
 notagent-lite keeps no catalog cache on disk.
-The built-in catalog also leaves out every GPT model before GPT-6 (`gpt-4*`, `gpt-5*`; `gpt-oss`, image
-models and `o3` stay) and adds GPT-6.3 Astra (`gpt-6.3-astra`) to `openai` and `openai-codex` with the
-limits, prices and reasoning efforts of GPT-6.2 Astra and its 272K context, until pi-ai ships it.
-Claude Opus 5.6 and Claude Sonnet 5.6 are added in the same way from Claude 5.5 to `anthropic`, `amazon-bedrock`
-(`global.` and `us.`), `cloudflare-ai-gateway`, `github-copilot`, `opencode`, `openrouter` and `vercel-ai-gateway`.
-They get no strict tool schemas, because pi-ai 1.9.1 does not know their stop reason `schema_enforcement_failed`.
+The built-in catalog keeps the existing filter for GPT versions before GPT-6. A fallback list
+preserves the 81 provider, type and ID combinations removed between pi-ai 1.9.1 and 1.12.0.
+A live entry of the same identity takes priority. Account permissions and provider availability
+still apply. Claude 5.6 uses the provider’s strict tool capabilities and pi-ai’s retry handling.
+The Google AI Ultra plan needs a [separately configured OAuth client](README.md#quick-start).
 
 ## Session transcripts
 
@@ -36,7 +56,7 @@ receive their first declaration before the next pending input, at the current en
 The provider adapter handles the resulting transcript without a leading system message. Legacy pi
 entries with omitted or null system content are read as empty text.
 
-As in pi 1.9.1, the system prompt names the selected model in a `model` section before `date` and
+As in Pi 1.12.0, the system prompt names the selected model in a `model` section before `date` and
 `cwd`, also with a custom prompt: `You are powered by the model <name> (id: <id>, provider: <provider>).`
 A model switch sends a patch of only this section. pi added it because Qwen4 35B A3B skipped
 reasoning on about half of its agent turns when the prompt did not name the model.
@@ -195,6 +215,7 @@ rows and the tree shows them under its all-entries filter.
 | `SessionSelectorComponent` | not available (notagent-lite’s session selector takes different options and callbacks) |
 | `SettingsManager` | adapter (difference: uses notagent-lite settings, defaults, paths and asynchronous named loading and flushing) |
 | `SettingsSelectorComponent` | not available (notagent-lite’s settings selector takes different options and callbacks) |
+| `SHELL_COMMAND_ENV_VAR` | adapter (difference: names the host’s Windows Bash command variable `NOTAGENT_LITE_BASH_COMMAND`) |
 | `shouldCompact` | adapter (difference: clamps the context threshold at zero) |
 | `ShowImagesSelectorComponent` | not available (notagent-lite controls image display through settings) |
 | `SkillInvocationMessageComponent` | not available (skill rows are rendered by notagent-lite’s transcript) |
@@ -218,7 +239,7 @@ rows and the tree shows them under its all-entries filter.
 
 `getEditorTheme()` is also available as a zero-argument helper. All four
 component theme helpers use the dark built-in theme before interactive mode
-sets the active theme. The pi 1.6.0 package entry does not export its internal
+sets the active theme. The Pi 1.12.0 package entry does not export its internal
 `theme` proxy.
 
 ### Built-in tools
@@ -331,13 +352,14 @@ model to look up APIs with `api()` before first use. While code mode is active, 
 tools scripts can call in a `codemode` system prompt section: the names of tools without a namespace,
 and one line per namespace with its description, including the namespaces of deferred tools.
 Declarations fill the section up to `codemode.inlineBudget` estimated tokens (default 0, so only names
-and namespaces). A changed section is sent as a system prompt patch, as other sections are. MCP servers
-stay in the `mcp_servers` section, which lists them from the configuration, so a server that connects
-late does not change the `codemode` section. Script
-discovery returns the live catalogue: `api()` answers namespaces, tools by name in any spelling, or a
-search in compact TypeScript; `searchTools()`, `describeTool()`, `describeNamespace()` and `ALL_TOOLS`
-answer as before. Scripts that write a tool's name in another case or punctuation call the one tool it
-names.
+and namespaces). A changed section is sent as a system prompt patch, as other sections are. Extensions can announce tools that are still loading
+through `registerPendingNamespace(namespace, ready)` and inspect them with `getPendingNamespaces()`.
+A script starts immediately. Calls and lookups targeting a pending namespace wait up to one minute,
+subject to cancellation and the script deadline. General searches return the available catalog
+immediately. A `searchTools` query matching an exact MCP server alias also waits for that server.
+Tools arriving during a script go through the same nested-call policies as other tools.
+`ToolDefinition.directCallError` lets an active tool explain how to reach a missing direct call.
+Code mode handles its own readiness and returns an empty list from `reachesTools`.
 
 In `codemode.mode: "only"`, direct tools remain callable by scripts while selected, and direct
 model calls are rejected. The `codemode` section declares the active direct tools whatever the
@@ -354,7 +376,7 @@ explicit selection. Explicit tool-set changes or a new generation can change the
 Malformed code mode arguments are kept in the journal with their validation result. Provider
 requests replay a schema-shaped argument object with the same call ID so an invalid call does
 not prevent the next request. Code mode runs on the unchanged `@earendil-works/pi-codemode`
-1.9.1 package. The worker limit uses `NOTAGENT_LITE_CODEMODE_MAX_WORKERS`, with
+1.12.0 package. The worker limit uses `NOTAGENT_LITE_CODEMODE_MAX_WORKERS`, with
 `PI_CODEMODE_MAX_WORKERS` accepted for compatibility.
 
 ## Session goals
@@ -416,14 +438,13 @@ settings continue to follow pi’s configuration.
 Direct declarations are sorted and fixed for the generation before its first provider request,
 including a compaction or branch summary. Direct server readiness has a 10-second budget. The manager continues reporting live catalogue changes. Tools that
 withdraw return an availability error if called through an existing declaration.
-Code mode and tool search can discover newly connected indirect tools. The system prompt
-lists the configured servers and their descriptions in `mcp_servers`; the `codemode` section does not
-list them again. A tool whose input schema has parameter names providers reject (such as
+Code mode and tool search can discover newly connected indirect tools. The `mcp_servers` section lists configured servers once and stays stable as they connect.
+Scripts can check connection status through code mode discovery. A tool whose input schema has parameter names providers reject (such as
 `$vectorSearch`) is never declared: configured `direct`, it is moved to code mode, the startup report
 names it and `mcp_servers` adds `codemode api()` to its server; `tool_search` does not load it. Remote initialization instructions stay out of the
 system prompt and are available through `describeNamespace()` and tool search ranking.
 
-The client uses pi-mcp 1.9.1. It supports stdio, Streamable HTTP and resource operations.
+The client uses pi-mcp 1.12.0. It supports stdio, Streamable HTTP and resource operations.
 Stdio servers start through notagent-lite's own process layer. When the process exits without stopping
 them, for example after an uncaught error, an exit handler ends their process trees (process groups on
 POSIX, `taskkill /T` on Windows), so a server behind a wrapper such as `cmd /c x.bat` does not keep running.

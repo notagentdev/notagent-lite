@@ -498,3 +498,11 @@ it("keeps valid global and project choices when unrelated values are invalid", a
 	for (const key of ["defaultModel", "experimental.quietShell", "retry.maxDelayMs", "terminal.showImages"])
 		expect(diagnostics).toContainEqual(expect.stringContaining(key));
 });
+
+it("defaults to compact clickable links and preserves other Markdown settings", () => {
+	const manager = SettingsManager.inMemory({ markdown: { codeBlockIndent: "    " } });
+	expect(manager.getShowLinkUrls()).toBe(false);
+	manager.setShowLinkUrls(true);
+	expect(manager.getShowLinkUrls()).toBe(true);
+	expect(manager.getCodeBlockIndent()).toBe("    ");
+});

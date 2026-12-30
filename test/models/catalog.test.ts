@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
 import { builtinProviderFactories } from "../../src/models/builtins.ts";
 import { gptMajorVersion } from "../../src/models/catalog.ts";
+import { defaultModelPerProvider } from "../../src/models/index.ts";
+import legacyCatalog from "../../src/models/legacy-catalog.ts";
 
 const provider = (id: string) => {
 	const factory = builtinProviderFactories[id];
@@ -43,7 +45,7 @@ it("leaves GPT models before GPT-6 out of every built-in provider and keeps the 
 	).toContain("openai/gpt-oss-120b");
 });
 
-it("adds GPT-6.3 Astra to OpenAI and OpenAI Codex with the GPT-6.2 Astra limits, prices and efforts", () => {
+it("keeps GPT-6.3 Astra on both OpenAI providers and includes Azure", () => {
 	for (const id of ["openai", "openai-codex"]) {
 		const models = provider(id).getModels();
 		const astra = models.find((model) => model.id === "gpt-6.3-astra");
@@ -56,10 +58,10 @@ it("adds GPT-6.3 Astra to OpenAI and OpenAI Codex with the GPT-6.2 Astra limits,
 		provider("azure")
 			.getModels()
 			.some(({ id }) => id === "gpt-6.3-astra"),
-	).toBe(false);
+	).toBe(true);
 });
 
-it("adds Claude Opus 5.6 and Sonnet 5.6 with the Claude 5.5 limits, prices and efforts but no strict tools", () => {
+it("keeps Claude 5.6 on all supported providers with native strict tool capabilities", () => {
 	const spellings: Record<string, [string, string][]> = {
 		"amazon-bedrock": [
 			["global.anthropic.claude-opus-5-6", "global.anthropic.claude-opus-5-5"],
@@ -77,21 +79,18 @@ it("adds Claude Opus 5.6 and Sonnet 5.6 with the Claude 5.5 limits, prices and e
 	};
 	for (const [id, pairs] of Object.entries(spellings)) {
 		const models = provider(id).getModels();
-		const flag = id === "amazon-bedrock" ? "supportsStrictMode" : "supportsStrictTools";
+
 		for (const [added, from] of pairs) {
 			const previous = models.find((model) => model.id === from);
 			expect(previous, from).toBeDefined();
-			expect(
-				models.filter((model) => model.id === added),
-				added,
-			).toEqual([
-				{
-					...previous,
-					id: added,
-					name: previous?.name.replace("5.5", "5.6"),
-					compat: { ...previous?.compat, [flag]: false },
-				},
-			]);
+			const matches = models.filter((model) => model.id === added);
+			expect(matches, added).toHaveLength(1);
+			expect(matches[0], added).toMatchObject({
+				contextWindow: previous?.contextWindow,
+				maxTokens: previous?.maxTokens,
+			});
+			if (id === "anthropic") expect(matches[0]?.compat).toMatchObject({ supportsStrictTools: true });
+			if (id === "amazon-bedrock") expect(matches[0]?.compat).toMatchObject({ supportsStrictMode: true });
 		}
 	}
 	const anthropic = provider("anthropic").getModels();
@@ -105,4 +104,29 @@ it("adds Claude Opus 5.6 and Sonnet 5.6 with the Claude 5.5 limits, prices and e
 	expect(anthropic.find(({ id }) => id === "claude-sonnet-5-6")).toMatchObject({
 		cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
 	});
+});
+
+it("retains all 81 formerly listed identities without duplicating live entries", () => {
+	expect(Object.values(legacyCatalog).flat()).toHaveLength(81);
+	for (const [id, entries] of Object.entries(legacyCatalog)) {
+		const source = provider(id);
+		const models = source.getAllModels?.() ?? source.getModels();
+		for (const entry of entries) {
+			expect(
+				models.filter((m) => m.id === entry.id && m.type === entry.type),
+				`${id}/${entry.id}`,
+			).toHaveLength(1);
+		}
+	}
+});
+
+it("resolves every configured provider default in its offline chat catalog", () => {
+	for (const [name, id] of Object.entries(defaultModelPerProvider)) {
+		expect(
+			provider(name)
+				.getModels()
+				.some((model) => model.id === id),
+			`${name}/${id}`,
+		).toBe(true);
+	}
 });

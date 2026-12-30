@@ -12,6 +12,7 @@ import { deepseekProvider } from "@earendil-works/pi-ai/providers/deepseek";
 import { fireworksProvider } from "@earendil-works/pi-ai/providers/fireworks";
 import { githubCopilotProvider } from "@earendil-works/pi-ai/providers/github-copilot";
 import { googleProvider } from "@earendil-works/pi-ai/providers/google";
+import { googleAiUltraProvider } from "@earendil-works/pi-ai/providers/google-ai-ultra";
 import { googleVertexProvider } from "@earendil-works/pi-ai/providers/google-vertex";
 import { groqProvider } from "@earendil-works/pi-ai/providers/groq";
 import { huggingfaceProvider } from "@earendil-works/pi-ai/providers/huggingface";
@@ -62,6 +63,24 @@ const catalogFactories: Readonly<Record<string, () => Provider>> = {
 	fireworks: fireworksProvider,
 	"github-copilot": githubCopilotProvider,
 	google: googleProvider,
+	"google-ai-ultra": () => {
+		const clientId = process.env.NOTAGENT_GOOGLE_AI_ULTRA_CLIENT_ID?.trim();
+		const clientSecret = process.env.NOTAGENT_GOOGLE_AI_ULTRA_CLIENT_SECRET?.trim();
+		const provider = googleAiUltraProvider({ clientId: clientId ?? "", clientSecret: clientSecret ?? "" });
+		if (clientId && clientSecret) return provider;
+		const missing = async (): Promise<never> => {
+			throw new Error(
+				"Google AI Ultra requires this app’s Google Desktop OAuth client. Set NOTAGENT_GOOGLE_AI_ULTRA_CLIENT_ID and NOTAGENT_GOOGLE_AI_ULTRA_CLIENT_SECRET.",
+			);
+		};
+		const oauth = provider.auth.oauth;
+		return oauth
+			? {
+					...provider,
+					auth: { ...provider.auth, oauth: { ...oauth, login: missing, refresh: missing, toAuth: missing } },
+				}
+			: provider;
+	},
 	"google-vertex": googleVertexProvider,
 	groq: groqProvider,
 	huggingface: huggingfaceProvider,
@@ -84,7 +103,7 @@ const catalogFactories: Readonly<Record<string, () => Provider>> = {
 	"qwen-token-plan-cn": qwenTokenPlanCnProvider,
 	"qwen-token-plan-individual": qwenTokenPlanIndividualProvider,
 	"qwen-token-plan-individual-cn": qwenTokenPlanIndividualCnProvider,
-	radius: radiusProvider,
+	radius: () => radiusProvider({ gateway: process.env.PI_RADIUS_GATEWAY?.trim() || undefined }),
 	together: togetherProvider,
 	typesafe: typesafeProvider,
 	"vercel-ai-gateway": vercelAIGatewayProvider,
@@ -151,6 +170,7 @@ const authAliases: Readonly<Record<string, string[]>> = {
 // These credential sources are consumed by the streaming implementation or its SDK,
 // including values that the provider's auth check only reads conditionally.
 const streamCredentialNames = [
+	"NOTAGENT_GOOGLE_AI_ULTRA_CLIENT_SECRET",
 	"AWS_ACCESS_KEY_ID",
 	"AWS_SECRET_ACCESS_KEY",
 	"AWS_SESSION_TOKEN",
